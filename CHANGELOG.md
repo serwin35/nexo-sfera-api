@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-11-30) - delivery method of a customer order (ZK) and the SposobyDostaw dictionary
+- `GET /api/dictionary/delivery-methods`: `id`, `name`, `isActive` from `ISposobyDostaw` (typed). The entity has no active
+  flag: a method deleted while used on documents goes to the recycle bin, so `isActive` = not in the recycle bin.
+- `POST /api/customer-orders` takes an optional `deliveryMethodId`, set on `Dokument.SposobDostawy` after the customer and
+  the recipient (setting the recipient puts its default method on the ZK, `DokumentPart.UstawDomyslnySposobDostawy`).
+  An unknown or inactive id does not block the order: the ZK is created without a delivery method (the default is
+  cleared) and the response `message` says so.
+- `PUT /api/customer-orders/{id}` takes an optional `deliveryMethodId`. An unknown or inactive id returns 400 before any
+  field is set, so nothing is saved. The update still sets only the fields sent; lines and amounts are not touched.
+- ZK responses (`POST`, `PUT`, `GET /{id}`, `by-number`) carry `deliveryMethodId` and `deliveryMethodName`, always
+  present (null = no method), read typed in `OrderReader.EnrichHeader`.
+- Checked in the IL of SDK 62.0.0.9537, not against a database: a ZK carries a delivery method
+  (`CzyDokumentOkreslaSposobDostawy`), a method with a required parcel number only warns on a ZK
+  (`BrakNumeruPrzesylkiOstrzezenie`, not blocking), and no edit rule of an open ZK covers the field.
+- All fields are optional; a client without them works as before. No configuration or environment change.
+
 ### Added (2026-11-20) - stock at a date, the next document number; free-quantity fixed
 - `GET /api/inventory/stock-at-date?symbol=&warehouse=&date=` (read only): `IMagazynier.IloscWolna(D)`,
   `IloscWolna(D 23:59:59)`, `IloscDostepna(D)` and today's `StanyMagazynowe.IloscDostepna` (what the stock pre-check

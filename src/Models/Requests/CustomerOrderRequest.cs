@@ -90,6 +90,13 @@ public class CreateCustomerOrderRequest
     public string? Notes { get; set; }
 
     /// <summary>
+    /// Delivery method (<c>id</c> from <c>GET /api/dictionary/delivery-methods</c>), set after the customer and the recipient,
+    /// whose default method Subiekt applies. An unknown or inactive id does not block the order: it is created without a
+    /// delivery method and the response message says so. Not sent: Subiekt's default stays, as before.
+    /// </summary>
+    public int? DeliveryMethodId { get; set; }
+
+    /// <summary>
     /// Order line items
     /// </summary>
     [Required]
@@ -213,6 +220,12 @@ public class UpdateCustomerOrderRequest
     /// Status ID
     /// </summary>
     public int? StatusId { get; set; }
+
+    /// <summary>
+    /// Delivery method (<c>id</c> from <c>GET /api/dictionary/delivery-methods</c>). An unknown or inactive id returns 400
+    /// and nothing is saved. Not sent: the delivery method is not changed.
+    /// </summary>
+    public int? DeliveryMethodId { get; set; }
 }
 
 /// <summary>

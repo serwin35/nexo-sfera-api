@@ -510,6 +510,17 @@ public class PaymentMethodDto
     public bool IsDefault { get; set; }
 }
 
+/// <summary>
+/// Delivery method (SposobDostawy). <see cref="IsActive"/> is false for a method in the recycle bin (deleted while used on
+/// documents); such a method is not accepted as <c>deliveryMethodId</c>.
+/// </summary>
+public class DeliveryMethodDto
+{
+    public int Id { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public bool IsActive { get; set; }
+}
+
 public enum PaymentMethodType
 {
     Cash = 0,

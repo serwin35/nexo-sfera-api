@@ -93,6 +93,10 @@ public class CustomerOrderDto
     public int? PriceLevelId { get; set; }
     public string? PriceLevelName { get; set; }
 
+    /// <summary>Delivery method (<c>Dokument.SposobDostawy</c>); null when the order has none.</summary>
+    public int? DeliveryMethodId { get; set; }
+    public string? DeliveryMethodName { get; set; }
+
     // Amounts
     public decimal TotalNet { get; set; }
     public decimal TotalGross { get; set; }

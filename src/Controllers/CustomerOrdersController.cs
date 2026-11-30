@@ -314,10 +314,17 @@ public class CustomerOrdersController : ControllerBase
             }
 
             _logger.LogInformation("Created customer order {Id} ({Number})", outcome.OrderId, outcome.Order?.Number);
+            var message = "Customer order created successfully";
+            if (outcome.Notes.Count > 0)
+            {
+                _logger.LogWarning("Customer order {Id} created with notes: {Notes}", outcome.OrderId, string.Join(" ", outcome.Notes));
+                message += "; " + string.Join(" ", outcome.Notes);
+            }
+
             return CreatedAtAction(
                 nameof(GetCustomerOrder),
                 new { id = outcome.OrderId },
-                ApiResponse<CustomerOrderDto>.Ok(outcome.Order!, "Customer order created successfully"));
+                ApiResponse<CustomerOrderDto>.Ok(outcome.Order!, message));
         }
         catch (Exception ex)
         {
@@ -343,11 +350,23 @@ public class CustomerOrdersController : ControllerBase
 
                 if (zamowienieDane == null) return (false, "not_found", (CustomerOrderDto?)null, new List<string>());
 
+                var deliveryMethod = request.DeliveryMethodId is int deliveryMethodId
+                    ? DeliveryMethods.FindActive(_sferaService.GetSfera(), deliveryMethodId)
+                    : null;
+
                 using (var zamowienie = zamowienia.Znajdz(zamowienieDane))
                 {
                     if (zamowienie == null) return (false, "not_found", (CustomerOrderDto?)null, new List<string>());
 
                     dynamic dane = zamowienie.Dane;
+
+                    // First: an unknown or inactive method refuses the update before any field is set (nothing is saved).
+                    var deliveryError = DeliveryMethods.Apply(request.DeliveryMethodId, deliveryMethod,
+                        method => { dane.SposobDostawy = method; }, refuseUnknown: true);
+                    if (deliveryError != null)
+                    {
+                        return (false, "invalid_delivery_method", (CustomerOrderDto?)null, new List<string> { deliveryError });
+                    }
 
                     if (request.DeadlineDate.HasValue)
                     {
@@ -396,6 +415,10 @@ public class CustomerOrdersController : ControllerBase
             if (code == "not_found")
             {
                 return NotFound(ApiResponse<CustomerOrderDto>.Error($"Customer order with ID {id} not found"));
+            }
+            if (code == "invalid_delivery_method")
+            {
+                return BadRequest(ApiResponse<CustomerOrderDto>.Error("Invalid customer order update; nothing was saved", errors));
             }
             if (code == "save_failed")
             {

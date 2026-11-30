@@ -167,6 +167,11 @@ Membership is `Podmiot.Grupy`, a many-to-many `ICollection<Grupa>`. `Podmiot.Gru
 - ZK: `IZamowieniaOdKlientow` (`Utworz`, `Znajdz(encja | Expression)`) and `IZamowienieOdKlienta` (`Pozycje`,
   `UstawTerminRealizacji`, `Przelicz`, `Usun`, `WypelnijNaPodstawieZKRoznicowo`).
 - Closing: through a status with `StatusDokumentu.Zamkniety`.
+- Delivery method: `Dokument.SposobDostawy`. A ZK is one of the documents that carry one
+  (`DokumentExtensions.CzyDokumentOkreslaSposobDostawy`: DS, KDS, WZ, KWZ, ZK, OE). Setting the recipient puts its default
+  method on the document (`DokumentPart.UstawDomyslnySposobDostawy`). The dictionary is `ISposobyDostaw`
+  (`IObiektyBiznesowe<ISposobDostawy, SposobDostawy, ISposobyDostawDane>`), with no active flag: a used method is
+  deactivated into the recycle bin (`IsInRecycleBin`). Read from the IL in COD-3974.
 - ZD: `IZamowieniaDoDostawcow` and `IZamowienieDoDostawcy.WypelnijNaPodstawieZK`.
 - Offers: `IOferty`.
 
@@ -175,6 +180,7 @@ Membership is `Podmiot.Grupy`, a many-to-many `ICollection<Grupa>`. `Podmiot.Gru
 | ZK read | `GET /api/customer-orders`, `/{id}`, `/by-number`, `/{id}/realization` | detail read (typed `OrderReader`). The list is partial: totals 0; date, status and closed filters return empty | H: order sync uses `/api/documents` |
 | ZK create | `POST /api/customer-orders` | partial: 500 when `issueDate` is sent (`DataWystawienia`); line price, discount and manual lines silently dropped | **H: `PushShopOrderToNexoJob`** (write flag) |
 | ZK header edit | `PUT /api/customer-orders/{id}` | partial: `statusId` accepted and ignored | M |
+| ZK delivery method | `deliveryMethodId` on `POST` / `PUT /api/customer-orders`, `deliveryMethodId` / `deliveryMethodName` in the ZK response, `GET /api/dictionary/delivery-methods` | **added in COD-3974** (not yet run against a database) | H: delivery method of shop orders in Subiekt (WolfFire COD-2795) |
 | ZK close | `POST /{id}/close` | **broken: returns 200 without closing** | M |
 | ZK delete | `DELETE /{id}` | write | L |
 | ZD create / read | `POST /api/orders/supplier`, `GET` | broken: 500 when a date or price is sent; read lines are empty | M-H: replenishment is exported to CSV and ordered by hand |

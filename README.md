@@ -465,6 +465,28 @@ curl -X POST http://localhost:5000/api/assembly/from-order-line -H "Content-Type
 - `POST /api/payments/*` z niepustym `documentIdsToSettle` → `400` (rozliczanie nie jest obsługiwane).
 - Cache danych SDK między żądaniami tylko przez `ISferaService.GetTenantState` (per baza + operator + magazyn + oddział).
 
+### Sposób dostawy zamówienia od klienta (ZK)
+
+```bash
+# słownik SposobyDostaw: id, name, isActive (false = sposób w koszu Subiekta)
+GET /api/dictionary/delivery-methods
+
+# ZK ze sposobem dostawy (id ze słownika)
+POST /api/customer-orders   { "customerId": 123, "deliveryMethodId": 4, "items": [ ... ] }
+
+# zmiana samego sposobu na istniejącym ZK (pozostałe pola i pozycje bez zmian)
+PUT /api/customer-orders/4567   { "deliveryMethodId": 5 }
+```
+
+- Odpowiedzi `POST`, `PUT` i `GET /api/customer-orders/{id}` mają `deliveryMethodId` i `deliveryMethodName`
+  (`Dokument.SposobDostawy`). Klucze są zawsze obecne; `null` znaczy, że ZK nie ma sposobu.
+- `POST`: sposób jest ustawiany po nabywcy i odbiorcy, bo Subiekt wpisuje wtedy domyślny sposób odbiorcy albo
+  konfiguracji. Nieznane albo nieaktywne `deliveryMethodId` nie blokuje zapisu: ZK powstaje bez sposobu, a `message`
+  odpowiedzi to opisuje. Bez pola zostaje domyślny sposób Subiekta, jak dotąd.
+- `PUT`: nieznane albo nieaktywne `deliveryMethodId` → `400`, nic nie jest zapisywane. Bez pola sposób się nie zmienia.
+  Odmowę zapisu przez Subiekta zwraca `400` z błędami Sfery.
+- Sposób z wymaganym numerem przesyłki daje na ZK tylko ostrzeżenie Subiekta, które nie blokuje zapisu.
+
 ### Stan opłacenia faktury i terminy płatności
 
 `GET /api/documents/{id}` zwraca `settlement` (rozrachunek dokumentu — źródło prawdy o zapłacie), `payments`
