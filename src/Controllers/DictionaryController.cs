@@ -9,7 +9,7 @@ using NexoSferaApi.Helpers;
 namespace NexoSferaApi.Controllers;
 
 /// <summary>
-/// Dictionary data endpoints (VAT rates, Units, Categories, Price levels, Currencies, Payment methods)
+/// Dictionary data endpoints (VAT rates, Units, Categories, Price levels, Currencies, Payment methods, Delivery methods)
 /// </summary>
 [ApiController]
 [Route("api/dictionary")]
@@ -1489,6 +1489,33 @@ public class DictionaryController : ControllerBase
             5 => PaymentMethodType.ElectronicPayment,
             _ => PaymentMethodType.Other
         };
+    }
+
+    #endregion
+
+    #region Delivery Methods
+
+    /// <summary>
+    /// Get all delivery methods (SposobyDostaw)
+    /// </summary>
+    /// <remarks>
+    /// The <c>id</c> is what <c>deliveryMethodId</c> of <c>POST</c>/<c>PUT /api/customer-orders</c> takes.
+    /// <c>isActive</c> is false for a method in the recycle bin; such a method is not accepted on an order.
+    /// </remarks>
+    [HttpGet("delivery-methods")]
+    [ProducesResponseType(typeof(ApiResponse<List<DeliveryMethodDto>>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetDeliveryMethods()
+    {
+        try
+        {
+            var result = await _sferaService.ExecuteWithLockAsync(() => DeliveryMethods.List(_sferaService.GetSfera()));
+            return Ok(ApiResponse<List<DeliveryMethodDto>>.Ok(result));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error getting delivery methods");
+            return StatusCode(500, ApiResponse<List<DeliveryMethodDto>>.Error("Error retrieving delivery methods"));
+        }
     }
 
     #endregion

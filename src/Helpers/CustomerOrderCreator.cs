@@ -22,18 +22,26 @@ namespace NexoSferaApi.Helpers;
 /// the document is created. Any problem returns errors and nothing is created; a refused <c>Zapisz()</c> discards the
 /// document. Must run on the SDK thread.
 /// </para>
+/// <para>
+/// The one exception is <c>deliveryMethodId</c>: an unknown or inactive id leaves the ZK without a delivery method and
+/// adds a note to <see cref="Outcome{TDto}.Notes"/> (see <see cref="DeliveryMethods"/>).
+/// </para>
 /// </remarks>
 public static class CustomerOrderCreator
 {
     /// <summary>Most lines in one request.</summary>
     public const int MaxItems = 500;
 
-    /// <summary>Result of <see cref="Create"/>. <see cref="OrderId"/> is set only when the ZK was saved.</summary>
+    /// <summary>
+    /// Result of <see cref="Create"/>. <see cref="OrderId"/> is set only when the ZK was saved. <see cref="Notes"/> are
+    /// problems that did not stop the save (an unknown <c>deliveryMethodId</c>).
+    /// </summary>
     public sealed class Outcome<TDto>
     {
         public int? OrderId { get; set; }
         public TDto? Order { get; set; }
         public List<string> Errors { get; } = new();
+        public List<string> Notes { get; } = new();
     }
 
     /// <summary>Request validation that needs no SDK access. One message per problem, prefixed with the JSON path.</summary>
@@ -112,6 +120,11 @@ public static class CustomerOrderCreator
         var products = ResolveProducts(sfera, request.Items, errors);
         if (errors.Count > 0) return outcome;
 
+        // An unknown delivery method does not block the order (DeliveryMethods.Apply leaves it without one).
+        var deliveryMethod = request.DeliveryMethodId is int deliveryMethodId
+            ? DeliveryMethods.FindActive(sfera, deliveryMethodId)
+            : null;
+
         using var zk = sfera.ZamowieniaOdKlientow().UtworzZamowienieOdKlienta();
         var dane = zk.Dane;
 
@@ -125,6 +138,11 @@ public static class CustomerOrderCreator
         if (!string.IsNullOrEmpty(request.Title)) dane.Tytul = request.Title;
         if (!string.IsNullOrEmpty(request.Notes)) dane.Uwagi = request.Notes;
         ApplyLegacyOptions(zk, sfera, request);
+
+        // After the customer and the recipient: setting them puts their default delivery method on the ZK.
+        var deliveryNote = DeliveryMethods.Apply(request.DeliveryMethodId, deliveryMethod,
+            method => dane.SposobDostawy = method, refuseUnknown: false);
+        if (deliveryNote != null) outcome.Notes.Add(deliveryNote + " The order was created without a delivery method.");
 
         var fromNet = (int)dane.WyliczenieVAT == (int)WyliczeniaVAT.Netto;
         for (var i = 0; i < request.Items.Count; i++)

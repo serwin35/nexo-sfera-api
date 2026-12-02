@@ -238,7 +238,10 @@ public static class OrderReader
             .ThenBy(r => r.LineId);
     }
 
-    /// <summary>Overwrites the order header fields the dynamic mapper read from missing members.</summary>
+    /// <summary>
+    /// Overwrites the order header fields the dynamic mapper read from missing members, and sets the delivery method
+    /// (<c>SposobDostawy</c>), which the dynamic mapper does not read.
+    /// </summary>
     public static void EnrichHeader(CustomerOrderDto dto, object entity)
     {
         if (entity is not Dokument order) return;
@@ -262,6 +265,10 @@ public static class OrderReader
             dto.StatusSymbol = SdkMember.Text(() => status.Mnemonik) ?? dto.StatusSymbol;
             dto.IsClosed = SdkMember.Read(() => status.Zamkniety, null) ?? dto.IsClosed;
         }
+
+        var deliveryMethod = SdkMember.Read(() => order.SposobDostawy, null);
+        dto.DeliveryMethodId = deliveryMethod == null ? null : SdkMember.Read<int?>(() => deliveryMethod.Id, null);
+        dto.DeliveryMethodName = deliveryMethod == null ? null : SdkMember.Text(() => deliveryMethod.Nazwa);
 
         var header = SdkMember.Read(() => order.Naglowek, null);
         if (header != null)
