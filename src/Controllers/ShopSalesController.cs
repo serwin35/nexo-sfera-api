@@ -111,7 +111,7 @@ public class ShopSalesController : ControllerBase
     /// </summary>
     /// <remarks>
     /// 404 only after a search that worked; 503 when the search failed (never read as "not found"). 409 when several
-    /// documents carry the key; <c>data</c> lists them.
+    /// documents carry the key, or one carries it in another letter case; <c>data</c> lists them.
     /// </remarks>
     [HttpGet("by-reference/{key}")]
     [ProducesResponseType(typeof(ApiResponse<ShopSaleDocumentDto>), StatusCodes.Status200OK)]
@@ -143,13 +143,14 @@ public class ShopSalesController : ControllerBase
             return SearchFailed(string.Empty);
         }
 
-        if (lookup.Matches.Count > 1)
+        // Several documents, or one whose key differs in case (the database compares keys without case).
+        if (lookup.Matches.Count > 0 && lookup.Document == null)
         {
             return Conflict(new ApiResponse<List<ShopSaleExistingDocumentDto>>
             {
                 Success = false,
                 Data = lookup.Matches,
-                Message = "Several documents carry the key",
+                Message = "Several documents carry the key, or one carries it in another letter case",
             });
         }
 

@@ -103,8 +103,8 @@ public static class ShopSaleCreator
         switch (ShopSaleRules.Decide(holders, sale))
         {
             case ShopSaleDecision.Replay:
-                logger.LogInformation("[{Tag}] {Key}: already on {Symbol} {Id}; replayed", Tag, sale.ReferenceKey, holders[0].DocumentType, holders[0].Id);
-                var replayed = DocumentByReference.Read(existing[0]);
+                logger.LogInformation("[{Tag}] {Key}: already on {Symbol} {Id}; replayed", Tag, sale.ReferenceKey, holders[0].Symbol, holders[0].Id);
+                var replayed = DocumentByReference.Map(existing[0]);
                 replayed.Replayed = true;
                 return ShopSaleOutcome.Replay(replayed);
             case ShopSaleDecision.Conflict:
@@ -158,15 +158,15 @@ public static class ShopSaleCreator
         using var document = sale.Type == ShopSaleDocumentType.Invoice
             ? sfera.DokumentySprzedazy().UtworzFaktureSprzedazy()
             : sfera.DokumentySprzedazy().UtworzParagon();
-        var dane = document.Dane;
+        var header = document.Dane;
 
-        dane.Magazyn = warehouse;
+        header.Magazyn = warehouse;
         if (customer != null)
         {
             // The SDK way (as sales-invoice): it sets the buyer with its addresses and roles, not only Dokument.Podmiot.
             var buyer = document.PodmiotyDokumentu.SprobujUstawicNabywceWedlugId(customer.Id);
             // The navigation, not PodmiotId: the foreign key of an unsaved entity may not be fixed up yet.
-            var kept = SdkMember.Read(() => dane.Podmiot == null ? (int?)null : dane.Podmiot.Id, null);
+            var kept = SdkMember.Read(() => header.Podmiot == null ? (int?)null : header.Podmiot.Id, null);
             if (!buyer.Wynik)
             {
                 reasons.Add($"customerId: Nexo did not set contractor {customer.Id} as the buyer: {buyer.Komunikat ?? "no reason given"}.");
@@ -179,18 +179,18 @@ public static class ShopSaleCreator
         }
 
         // After the buyer: setting the buyer may put the buyer's default calculation on the document.
-        dane.OperacjePrzeliczaniaPozycji = OperacjePrzeliczaniaPozycji.Brutto_ID;
-        dane.SynchronizacjaDatySprzedazy = (byte)SynchronizacjaDatySprzedazy.Brak;
-        dane.DataSprzedazy = sale.SaleDate;
-        dane.NumerReferencyjny = sale.ReferenceKey;
+        header.OperacjePrzeliczaniaPozycji = OperacjePrzeliczaniaPozycji.Brutto_ID;
+        header.SynchronizacjaDatySprzedazy = (byte)SynchronizacjaDatySprzedazy.Brak;
+        header.DataSprzedazy = sale.SaleDate;
+        header.NumerReferencyjny = sale.ReferenceKey;
         if (sale.ExternalNumber != null)
         {
-            dane.NumerZewnetrzny = sale.ExternalNumber;
+            header.NumerZewnetrzny = sale.ExternalNumber;
         }
 
         if (sale.Notes != null)
         {
-            dane.Uwagi = sale.Notes;
+            header.Uwagi = sale.Notes;
         }
 
         var lines = new List<(ShopSaleLine Line, PozycjaDokumentu Position)>();
@@ -221,20 +221,20 @@ public static class ShopSaleCreator
         document.Przelicz();
 
         // WyliczenieVAT is a stored column Nexo derives from this plugin, so before the save the plugin is what to read back.
-        if (dane.OperacjePrzeliczaniaPozycji != OperacjePrzeliczaniaPozycji.Brutto_ID)
+        if (header.OperacjePrzeliczaniaPozycji != OperacjePrzeliczaniaPozycji.Brutto_ID)
         {
             reasons.Add("document: Nexo did not keep the calculation from gross (OperacjePrzeliczaniaPozycji).");
         }
 
-        if (dane.DataSprzedazy.Date != sale.SaleDate)
+        if (header.DataSprzedazy.Date != sale.SaleDate)
         {
-            reasons.Add($"saleDate: Nexo kept {dane.DataSprzedazy:yyyy-MM-dd}, the request {sale.SaleDate:yyyy-MM-dd}.");
+            reasons.Add($"saleDate: Nexo kept {header.DataSprzedazy:yyyy-MM-dd}, the request {sale.SaleDate:yyyy-MM-dd}.");
         }
 
         // Read what Nexo computed, never the price this method wrote (Cena.BruttoPrzedRabatem).
         reasons.AddRange(ShopSaleRules.PriceMismatches(
             lines.Select(entry => (entry.Line, entry.Position.Cena.BruttoPoRabacie, entry.Position.Wartosc.BruttoPoRabacie))));
-        reasons.AddRange(ShopSaleRules.TotalMismatches(sale.TotalGross, dane.Wartosc.BruttoPoRabacie, dane.KwotaDoZaplaty));
+        reasons.AddRange(ShopSaleRules.TotalMismatches(sale.TotalGross, header.Wartosc.BruttoPoRabacie, header.KwotaDoZaplaty));
 
         // Service cards (personalisation, shipping) have no stock; an unreadable kind is checked like goods.
         var services = products.Values
@@ -244,39 +244,42 @@ public static class ShopSaleCreator
         var demand = ShopSaleRules.GoodsDemand(sale.Lines, services);
         if (demand.Count > 0)
         {
-            var magazynier = sfera.PodajObiektTypu<IMagazynier>();
-            var free = demand.Keys.ToDictionary(id => id, id => StockAtDate.Free(magazynier, now, products[id], warehouse));
+            var stock = sfera.PodajObiektTypu<IMagazynier>();
+            var free = demand.Keys.ToDictionary(id => id, id => StockAtDate.Free(stock, now, products[id], warehouse));
             reasons.AddRange(ShopSaleRules.StockShortages(demand, free, products.ToDictionary(entry => entry.Key, entry => entry.Value.Symbol)));
         }
 
-        // A payment Nexo put there before this one (the buyer's default) is kept in the check, so it refuses the document.
-        var payments = dane.PlatnosciDokumentow.ToList();
+        // The payment is for what the shop charged; the totals above already refuse a document Nexo totals differently.
+        var added = new List<PlatnoscDokumentu>();
         if (!document.Platnosci.CzyMoznaDodacPlatnosc(paymentForm))
         {
             reasons.Add($"payment.methodId: Nexo does not allow payment form {sale.Payment.MethodId} on this document.");
         }
         else if (sale.Payment.Paid)
         {
-            payments.Add(document.Platnosci.DodajPlatnoscNatychmiastowa(paymentForm, sale.TotalGross));
+            added.Add(document.Platnosci.DodajPlatnoscNatychmiastowa(paymentForm, sale.TotalGross));
         }
         else
         {
             foreach (var deferred in document.Platnosci.DodajPlatnoscOdroczona(paymentForm, sale.TotalGross))
             {
                 deferred.Termin = sale.Payment.DueDate;
-                payments.Add(deferred);
+                added.Add(deferred);
             }
         }
 
+        // Read back after the add: the document's payments as Nexo holds them now (a default from the buyer's card, one
+        // Nexo changed or removed), plus the ones just added in case the collection does not list them before the save.
+        var payments = header.PlatnosciDokumentow.Concat(added).Distinct().ToList();
         reasons.AddRange(ShopSaleRules.PaymentMismatches(
-            payments.Distinct()
+            payments
                 .Select(p => (SdkMember.Read(() => p.FormaPlatnosci == null ? (int?)null : p.FormaPlatnosci.Id, null), p.KwotaDokumentu, p.Termin))
                 .ToList(),
             sale.Payment,
             sale.TotalGross));
 
         // Last before the save, as on sales-invoice: the form is read back, a refusal is a reason.
-        if (sale.InvoiceForm != null && InvoiceForm.Apply(dane, sale.InvoiceForm) is string formRefusal)
+        if (sale.InvoiceForm != null && InvoiceForm.Apply(header, sale.InvoiceForm) is string formRefusal)
         {
             reasons.Add(formRefusal + ".");
         }
@@ -308,15 +311,21 @@ public static class ShopSaleCreator
             return Refuse(logger, sale, errors);
         }
 
-        var created = DocumentByReference.Read(dane);
+        var created = DocumentByReference.Map(header);
         created.Replayed = false;
-        logger.LogInformation("[{Tag}] {Key}: created {Symbol} {Id} {Number}", Tag, sale.ReferenceKey, created.DocumentType, created.Id, created.FullNumber);
-        var calculation = SdkMember.Read<int?>(() => dane.WyliczenieVAT, null);
+        logger.LogInformation("[{Tag}] {Key}: created {Symbol} {Id} {Number}", Tag, sale.ReferenceKey, created.Symbol, created.Id, created.FullNumber);
+        // Saved by now, so these are errors in the log for the W-4 trials, not refusals: the save might recalculate.
+        var calculation = SdkMember.Read<int?>(() => header.WyliczenieVAT, null);
         if (calculation != (int)WyliczeniaVAT.Brutto)
         {
-            // Saved by now; the prices and totals were checked, so this is for the W-4 trials, not a refusal.
-            logger.LogWarning("[{Tag}] {Key}: {Symbol} {Id} saved with WyliczenieVAT {Calculation}, not gross", Tag, sale.ReferenceKey,
-                created.DocumentType, created.Id, calculation);
+            logger.LogError("[{Tag}] {Key}: {Symbol} {Id} saved with WyliczenieVAT {Calculation}, not gross", Tag, sale.ReferenceKey,
+                created.Symbol, created.Id, calculation);
+        }
+
+        if (ShopSaleRules.TotalMismatches(sale.TotalGross, created.TotalGross, created.AmountToPay) is { Count: > 0 } drift)
+        {
+            logger.LogError("[{Tag}] {Key}: {Symbol} {Id} totals changed on save: {Drift}", Tag, sale.ReferenceKey,
+                created.Symbol, created.Id, string.Join(" | ", drift));
         }
 
         return ShopSaleOutcome.Saved(created);

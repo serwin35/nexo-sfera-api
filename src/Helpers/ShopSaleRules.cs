@@ -84,7 +84,7 @@ public static class ShopSaleRules
     public const string Paid = "paid";
     public const string Due = "due";
 
-    private static readonly Regex Reference = new(@"^[A-Za-z0-9:_-]{1,50}$", RegexOptions.CultureInvariant);
+    private static readonly Regex Reference = new($"^[A-Za-z0-9:_-]{{1,{MaxReferenceLength}}}$", RegexOptions.CultureInvariant);
     private static readonly Regex QuantityText = new(@"^\d{1,9}(\.\d{1,4})?$", RegexOptions.CultureInvariant);
     private static readonly Regex PriceText = new(@"^\d{1,9}(\.\d{1,2})?$", RegexOptions.CultureInvariant);
 
@@ -320,8 +320,9 @@ public static class ShopSaleRules
     }
 
     /// <summary>
-    /// The decision on the documents that already carry the key. One document of the same type is a replay; for FS the
-    /// buyer must match too, while a PA request names no buyer, so only the type counts. Anything else is a conflict.
+    /// The decision on the documents that already carry the key. One document with exactly this key (the database
+    /// compares keys without case), the same type and the same buyer is a replay; a PA request names no buyer, so the PA
+    /// must have none either. Anything else is a conflict.
     /// </summary>
     public static ShopSaleDecision Decide(IReadOnlyList<ShopSaleExistingDocumentDto> existing, ShopSale sale)
     {
@@ -336,9 +337,11 @@ public static class ShopSaleRules
         }
 
         var document = existing[0];
-        var sameType = string.Equals(document.DocumentType?.Trim(), sale.Symbol, StringComparison.OrdinalIgnoreCase);
-        var sameBuyer = sale.Type == ShopSaleDocumentType.Receipt || document.CustomerId == sale.CustomerId;
-        return sameType && sameBuyer ? ShopSaleDecision.Replay : ShopSaleDecision.Conflict;
+        var sameKey = string.Equals(document.ReferenceKey, sale.ReferenceKey, StringComparison.Ordinal);
+        var sameType = string.Equals(document.Symbol?.Trim(), sale.Symbol, StringComparison.OrdinalIgnoreCase);
+        return sameKey && sameType && document.CustomerId == sale.CustomerId
+            ? ShopSaleDecision.Replay
+            : ShopSaleDecision.Conflict;
     }
 
     /// <summary>

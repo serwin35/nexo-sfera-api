@@ -25,14 +25,20 @@ public static class DocumentByReference
         /// <summary>The search failed: nothing is known about the key.</summary>
         public bool SearchFailed { get; init; }
 
-        /// <summary>Every document with the key (up to <see cref="Limit"/>), by id.</summary>
+        /// <summary>Every document with the key in any letter case (up to <see cref="Limit"/>), by id.</summary>
         public List<ShopSaleExistingDocumentDto> Matches { get; init; } = new();
 
-        /// <summary>The document when exactly one has the key.</summary>
+        /// <summary>
+        /// The document when exactly one carries the key, in exactly this case. Null with one match means the key differs
+        /// in case: a conflict, not this key's document.
+        /// </summary>
         public ShopSaleDocumentDto? Document { get; init; }
     }
 
-    /// <summary>The documents with <paramref name="key"/>, by id. Throws when the search fails.</summary>
+    /// <summary>
+    /// The documents with <paramref name="key"/>, by id. The database collation ignores case, so a key that differs only in
+    /// case is found too; callers compare <c>NumerReferencyjny</c> exactly. Throws when the search fails.
+    /// </summary>
     public static List<Dokument> Find(Uchwyt sfera, string key) =>
         sfera.Dokumenty().Dane.Wszystkie()
             .Where(d => d.NumerReferencyjny == key)
@@ -49,10 +55,11 @@ public static class DocumentByReference
         try
         {
             var found = Find(sfera, key);
+            var exact = found.Count == 1 && string.Equals(found[0].NumerReferencyjny, key, StringComparison.Ordinal);
             return new ReferenceLookup
             {
                 Matches = found.Select(Summary).ToList(),
-                Document = found.Count == 1 ? Read(found[0]) : null,
+                Document = exact ? Map(found[0]) : null,
             };
         }
         catch (Exception ex)
@@ -70,22 +77,23 @@ public static class DocumentByReference
     {
         Id = document.Id,
         FullNumber = Text(document.NumerWewnetrzny?.PelnaSygnatura),
-        DocumentType = Text(document.Symbol),
+        Symbol = Text(document.Symbol),
+        ReferenceKey = document.NumerReferencyjny,
         CustomerId = document.PodmiotId,
         IsCanceled = Canceled(document),
     };
 
     /// <summary>
-    /// The document with its lines, as <c>POST shop-sale</c> and <c>GET by-reference</c> return it. Throws when a member
-    /// cannot be read: a client links and settles on these values, so none falls back to 0, null or an empty list. Only
-    /// <c>invoiceForm</c> is best effort (null when unavailable), as on every document response.
+    /// The document with its lines, as <c>POST shop-sale</c> (saved or replayed) and <c>GET by-reference</c> return it.
+    /// Throws when a member cannot be read: a client links and settles on these values, so none falls back to 0, null or
+    /// an empty list. Only <c>invoiceForm</c> is best effort (null when unavailable), as on every document response.
     /// </summary>
-    public static ShopSaleDocumentDto Read(Dokument document) => new()
+    public static ShopSaleDocumentDto Map(Dokument document) => new()
     {
         Id = document.Id,
         FullNumber = Text(document.NumerWewnetrzny?.PelnaSygnatura),
-        DocumentType = Text(document.Symbol),
-        ReferenceKey = Text(document.NumerReferencyjny),
+        Symbol = Text(document.Symbol),
+        ReferenceKey = document.NumerReferencyjny,
         CustomerId = document.PodmiotId,
         IssueDate = Day(document.DataWydaniaWystawienia),
         SaleDate = document is DokumentHandlowy trade ? Day(trade.DataSprzedazy) : null,

@@ -13,10 +13,10 @@ public sealed class ShopSaleDocumentDto
     /// <summary>The full number, for example <c>FS 2026/12/24</c> (<c>NumerWewnetrzny.PelnaSygnatura</c>).</summary>
     public string? FullNumber { get; set; }
 
-    /// <summary>The Nexo document symbol: <c>FS</c> or <c>PA</c> for documents of this endpoint.</summary>
-    public string? DocumentType { get; set; }
+    /// <summary>The Nexo document type symbol (<c>Dokument.Symbol</c>): <c>FS</c> or <c>PA</c> for documents of this endpoint.</summary>
+    public string? Symbol { get; set; }
 
-    /// <summary>The key, <c>Dokument.NumerReferencyjny</c>.</summary>
+    /// <summary>The key as stored, <c>Dokument.NumerReferencyjny</c>.</summary>
     public string? ReferenceKey { get; set; }
 
     /// <summary>The buyer (<c>Dokument.PodmiotId</c>); null on a receipt without a buyer.</summary>
@@ -82,7 +82,14 @@ public sealed class ShopSaleExistingDocumentDto
 
     public string? FullNumber { get; set; }
 
-    public string? DocumentType { get; set; }
+    /// <summary>The Nexo document type symbol (<c>Dokument.Symbol</c>).</summary>
+    public string? Symbol { get; set; }
+
+    /// <summary>
+    /// The key as stored. The database compares it without case, so it can differ in case from the requested key; such a
+    /// document is a conflict, never a replay.
+    /// </summary>
+    public string? ReferenceKey { get; set; }
 
     public int? CustomerId { get; set; }
 

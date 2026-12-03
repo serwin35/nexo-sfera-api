@@ -10,7 +10,7 @@ jednym żądaniem z kluczem idempotencji. Źródło: ADR COD-3982 rew. 5, sekcja
 
 | Pole | Wymagane | Reguła |
 |---|---|---|
-| `referenceKey` | tak | 1–50 znaków `A-Z a-z 0-9 : _ -`, zapis w `Dokument.NumerReferencyjny`. Format `wfshop:{id}:{n}` należy do WolfFire, most go nie wymusza |
+| `referenceKey` | tak | 1–50 znaków `A-Z a-z 0-9 : _ -`, zapis w `Dokument.NumerReferencyjny`. Format `wfshop:{id}:{n}` należy do WolfFire, most go nie wymusza. Klucze porównywane są dokładnie, z wielkością liter |
 | `documentType` | tak | `FS` albo `PA` |
 | `customerId` | FS: tak, PA: nie | ID podmiotu Nexo. Przy PA pole jest odrzucane |
 | `warehouseSymbol` | tak | symbol magazynu Nexo, np. `MG` |
@@ -32,9 +32,9 @@ Koperta jak wszędzie w moście: `success`, `data`, `message`, `errors`.
 | Kod | Znaczenie | Co robi klient |
 |---|---|---|
 | `201` | dokument zapisany, `data.replayed: false`, nagłówek `Location` z odczytem po kluczu | zapisuje powiązanie |
-| `200` | klucz jest już na dokumencie tego samego typu (przy FS także tego samego nabywcy), `data.replayed: true`; nic nie powstało | zapisuje powiązanie z tym dokumentem; patrz `isCanceled` niżej |
+| `200` | dokładnie ten klucz jest już na dokumencie tego samego typu i tego samego nabywcy (przy PA: bez nabywcy), `data.replayed: true`; nic nie powstało | zapisuje powiązanie z tym dokumentem; patrz `isCanceled` niżej |
 | `400` | żądanie ma zły kształt; nic nie dotarło do Nexo; `errors` nazywa pola | poprawia żądanie, nie ponawia bez zmian |
-| `409` | klucz jest na innym typie, u innego nabywcy albo na kilku dokumentach; `data` to lista (`id`, `fullNumber`, `documentType`, `customerId`, `isCanceled`); nic nie powstało | kolejka ręczna |
+| `409` | klucz jest na innym typie, u innego nabywcy (także na PA z nabywcą), na kilku dokumentach albo na dokumencie z kluczem innej wielkości liter; `data` to lista (`id`, `fullNumber`, `symbol`, `referenceKey`, `customerId`, `isCanceled`); nic nie powstało | kolejka ręczna |
 | `422` | Nexo nie wystawi dokumentu tak, jak go zamówiono; `errors` to wszystkie przyczyny; nic nie zapisano, numer nie został zużyty | kolejka ręczna z przyczynami |
 | `503` | wyszukanie klucza się nie udało; nic nie próbowano | ponowienie później |
 | `500` | wynik nieznany (wyjątek w trakcie albo przy `Zapisz()`); szczegóły tylko w logu mostu | **najpierw** `GET by-reference`, dopiero potem ewentualne ponowienie |
@@ -70,7 +70,7 @@ Klucz w ścieżce zakodowany (`wfshop%3A1234%3A1`).
 |---|---|
 | `200` | dokładnie jeden dokument z kluczem: `data` jak w `POST` (bez `replayed`) |
 | `404` | wyszukanie się udało i żaden dokument nie ma klucza |
-| `409` | kilka dokumentów ma klucz; `data` to lista |
+| `409` | kilka dokumentów ma klucz albo jeden ma go w innej wielkości liter (baza porównuje klucze bez wielkości liter); `data` to lista |
 | `503` | wyszukanie się nie udało. **Nie** oznacza „brak dokumentu” |
 | `400` | klucz, którego most nie zapisałby (reguła z tabeli żądania) |
 
@@ -79,7 +79,7 @@ na innym dokumencie też daje konflikt.
 
 ## Dokument w odpowiedzi
 
-`id`, `fullNumber`, `documentType` (`FS`/`PA`), `referenceKey`, `customerId`, `issueDate`, `saleDate`
+`id`, `fullNumber`, `symbol` (`FS`/`PA`), `referenceKey`, `customerId`, `issueDate`, `saleDate`
 (`yyyy-MM-dd`), `externalNumber`, `totalNet`, `totalGross`, `amountToPay`, `invoiceForm`, `isCanceled`, `replayed`
 (tylko `POST`), `items[]` (`id`, `lp`, `itemRef`, `productId`, `quantity`, `priceGross`, `valueGross`).
 

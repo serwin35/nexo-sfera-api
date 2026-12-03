@@ -231,6 +231,8 @@ Odpowiedzi listowe (`PagedResponse<T>`):
 ```
 
 Błędy: `success: false` + `message`/`errors`, status HTTP 400/404/500. (Część starszych endpointów zwraca jeszcze surowe obiekty — trwa ujednolicanie.)
+Sprzedaż sklepu (`shop-sale`, `by-reference`) używa też `409` (w `data` lista dokumentów z kluczem), `422` (odmowa Nexo,
+nic nie zapisano) i `503` (nie udało się przeszukać kluczy): [docs/shop-sale.md](docs/shop-sale.md).
 
 ### Paginacja i filtrowanie
 
@@ -414,8 +416,8 @@ curl -X POST http://localhost:5000/api/documents/shop-sale \
 curl http://localhost:5000/api/documents/by-reference/wfshop%3A1234%3A1 -H "Authorization: Bearer your-api-key"
 ```
 
-- Klucz trafia do `Dokument.NumerReferencyjny`. Ten sam klucz z tym samym typem (i nabywcą przy FS) daje `200` z
-  `replayed: true` i tym samym dokumentem; inny typ albo nabywca daje `409`. Drugi dokument nie powstaje.
+- Klucz trafia do `Dokument.NumerReferencyjny`. Ten sam klucz z tym samym typem i nabywcą (przy PA: bez nabywcy) daje
+  `200` z `replayed: true` i tym samym dokumentem; inny typ albo nabywca daje `409`. Drugi dokument nie powstaje.
 - „Wszystko albo nic”: nieznany produkt, magazyn albo forma płatności, inna cena po `Przelicz()` (rabat, promocja,
   cena sztywna), brak stanu albo odmowa `Zapisz()` dają `422` z listą przyczyn, bez zapisu i bez zużycia numeru.
 - `sales-invoice` i `receipt` działają jak dotąd. Pełny kontrakt: [docs/shop-sale.md](docs/shop-sale.md).

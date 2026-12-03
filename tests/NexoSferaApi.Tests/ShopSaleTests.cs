@@ -207,8 +207,8 @@ public sealed class ShopSaleRulesTests
         Assert.Equal(new[] { "body: the request is required." }, ShopSaleRules.Validate(null, Today).Errors);
     }
 
-    private static ShopSaleExistingDocumentDto Existing(string type, int? customerId, bool canceled = false) =>
-        new() { Id = 501, FullNumber = $"{type} 2026/12/1", DocumentType = type, CustomerId = customerId, IsCanceled = canceled };
+    private static ShopSaleExistingDocumentDto Existing(string type, int? customerId, bool canceled = false, string key = "wfshop:1234:1") =>
+        new() { Id = 501, FullNumber = $"{type} 2026/12/1", Symbol = type, ReferenceKey = key, CustomerId = customerId, IsCanceled = canceled };
 
     [Fact]
     public void AKeyNobodyHoldsIsCreated()
@@ -238,7 +238,14 @@ public sealed class ShopSaleRulesTests
     }
 
     [Fact]
-    public void AReceiptIsReplayedByTypeAlone()
+    public void AKeyStoredInAnotherCaseIsAConflict()
+    {
+        // The database compares NumerReferencyjny without case, so the search finds it; it is still another key.
+        Assert.Equal(ShopSaleDecision.Conflict, ShopSaleRules.Decide(new[] { Existing("FS", 77, key: "WFSHOP:1234:1") }, Sale(ValidInvoice())));
+    }
+
+    [Fact]
+    public void AReceiptIsReplayedOnlyWithoutABuyer()
     {
         var request = ValidInvoice();
         request.DocumentType = "PA";
@@ -247,7 +254,7 @@ public sealed class ShopSaleRulesTests
         var sale = Sale(request);
 
         Assert.Equal(ShopSaleDecision.Replay, ShopSaleRules.Decide(new[] { Existing("PA", null) }, sale));
-        Assert.Equal(ShopSaleDecision.Replay, ShopSaleRules.Decide(new[] { Existing("PA", 12) }, sale));
+        Assert.Equal(ShopSaleDecision.Conflict, ShopSaleRules.Decide(new[] { Existing("PA", 12) }, sale));
         Assert.Equal(ShopSaleDecision.Conflict, ShopSaleRules.Decide(new[] { Existing("FS", null) }, sale));
     }
 
@@ -406,7 +413,7 @@ public sealed class ShopSaleContractTests : IClassFixture<NexoApiFactory>, IDisp
     {
         Id = 9001,
         FullNumber = "FS 2026/12/24",
-        DocumentType = "FS",
+        Symbol = "FS",
         ReferenceKey = "wfshop:1234:1",
         CustomerId = 77,
         IssueDate = "2026-12-03",
@@ -520,7 +527,7 @@ public sealed class ShopSaleContractTests : IClassFixture<NexoApiFactory>, IDisp
     {
         _sfera.Respond = () => ShopSaleOutcome.Conflicting(new List<ShopSaleExistingDocumentDto>
         {
-            new() { Id = 501, FullNumber = "PA 2026/12/7", DocumentType = "PA", CustomerId = null, IsCanceled = false },
+            new() { Id = 501, FullNumber = "PA 2026/12/7", Symbol = "PA", ReferenceKey = "wfshop:1234:1", CustomerId = null, IsCanceled = false },
         });
 
         var response = await Post(Body());
@@ -531,7 +538,7 @@ public sealed class ShopSaleContractTests : IClassFixture<NexoApiFactory>, IDisp
         Assert.False(json.GetProperty("success").GetBoolean());
         Assert.Equal(501, holder.GetProperty("id").GetInt32());
         Assert.Equal("PA 2026/12/7", holder.GetProperty("fullNumber").GetString());
-        Assert.Equal("PA", holder.GetProperty("documentType").GetString());
+        Assert.Equal("PA", holder.GetProperty("symbol").GetString());
     }
 
     [Fact]
@@ -592,7 +599,7 @@ public sealed class ShopSaleContractTests : IClassFixture<NexoApiFactory>, IDisp
     {
         _sfera.Respond = () => new DocumentByReference.ReferenceLookup
         {
-            Matches = new List<ShopSaleExistingDocumentDto> { new() { Id = 9001, DocumentType = "FS", CustomerId = 77 } },
+            Matches = new List<ShopSaleExistingDocumentDto> { new() { Id = 9001, Symbol = "FS", ReferenceKey = "wfshop:1234:1", CustomerId = 77 } },
             Document = Document(null),
         };
 
@@ -600,7 +607,7 @@ public sealed class ShopSaleContractTests : IClassFixture<NexoApiFactory>, IDisp
         var data = (await Json(response)).GetProperty("data");
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Equal("FS", data.GetProperty("documentType").GetString());
+        Assert.Equal("FS", data.GetProperty("symbol").GetString());
         Assert.Equal(77, data.GetProperty("customerId").GetInt32());
         Assert.False(data.GetProperty("isCanceled").GetBoolean());
         Assert.False(data.TryGetProperty("replayed", out _));
@@ -631,6 +638,20 @@ public sealed class ShopSaleContractTests : IClassFixture<NexoApiFactory>, IDisp
 
         Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
         Assert.Equal(2, (await Json(response)).GetProperty("data").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task OneDocumentWithTheKeyInAnotherCaseIs409()
+    {
+        _sfera.Respond = () => new DocumentByReference.ReferenceLookup
+        {
+            Matches = new List<ShopSaleExistingDocumentDto> { new() { Id = 1, Symbol = "FS", ReferenceKey = "WFSHOP:1234:1" } },
+        };
+
+        var response = await _client.GetAsync("/api/documents/by-reference/wfshop:1234:1");
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal("WFSHOP:1234:1", Assert.Single((await Json(response)).GetProperty("data").EnumerateArray()).GetProperty("referenceKey").GetString());
     }
 
     [Fact]
