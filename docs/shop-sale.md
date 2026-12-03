@@ -88,6 +88,10 @@ na innym dokumencie też daje konflikt.
   z zamrożonego żądania.
 - `200` z `replayed: true` i `isCanceled: true` **nie** jest wystawioną sprzedażą: dokument z tym kluczem anulowano.
   O „Wystaw ponownie” z kolejnym numerem klucza decyduje klient.
+- Żadne pole dokumentu nie spada do wartości domyślnej (`0`, `null`, pusta lista), gdy odczytu nie da się wykonać:
+  odpowiedź jest wtedy `503` (odczyt po kluczu) albo `500` (wynik nieznany po zapisie). Wyjątek: `invoiceForm` jest
+  `null`, gdy formy nie da się odczytać, jak w każdej odpowiedzi z dokumentem mostu. `isCanceled: null` znaczy dokument
+  bez statusu.
 
 ## Ograniczenia
 
