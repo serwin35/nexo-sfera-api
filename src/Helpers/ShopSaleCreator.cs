@@ -88,9 +88,11 @@ public static class ShopSaleCreator
     public static ShopSaleOutcome Create(Uchwyt sfera, ShopSale sale, DateTime now, ILogger logger)
     {
         List<Dokument> existing;
+        List<ShopSaleExistingDocumentDto> holders;
         try
         {
             existing = DocumentByReference.Find(sfera, sale.ReferenceKey);
+            holders = existing.Select(DocumentByReference.Summary).ToList();
         }
         catch (Exception ex)
         {
@@ -98,7 +100,6 @@ public static class ShopSaleCreator
             return ShopSaleOutcome.SearchFailure();
         }
 
-        var holders = existing.Select(DocumentByReference.Summary).ToList();
         switch (ShopSaleRules.Decide(holders, sale))
         {
             case ShopSaleDecision.Replay:

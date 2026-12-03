@@ -40,77 +40,80 @@ public static class DocumentByReference
             .Take(Limit)
             .ToList();
 
-    /// <summary>The search of <c>GET by-reference</c>: a failed search is reported, never returned as "not found".</summary>
+    /// <summary>
+    /// The search of <c>GET by-reference</c>: a failed search or read is reported, never returned as "not found" or as a
+    /// document with default values.
+    /// </summary>
     public static ReferenceLookup Lookup(Uchwyt sfera, string key, ILogger logger)
     {
-        List<Dokument> found;
         try
         {
-            found = Find(sfera, key);
+            var found = Find(sfera, key);
+            return new ReferenceLookup
+            {
+                Matches = found.Select(Summary).ToList(),
+                Document = found.Count == 1 ? Read(found[0]) : null,
+            };
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "[shop-sale] Searching documents by key {Key} failed", key);
+            logger.LogError(ex, "[shop-sale] Reading documents by key {Key} failed", key);
             return new ReferenceLookup { SearchFailed = true };
         }
-
-        return new ReferenceLookup
-        {
-            Matches = found.Select(Summary).ToList(),
-            Document = found.Count == 1 ? Read(found[0]) : null,
-        };
     }
 
-    /// <summary>What a 409 and <see cref="ShopSaleRules.Decide"/> need: id, number, type, buyer and cancellation.</summary>
+    /// <summary>
+    /// What a 409 and <see cref="ShopSaleRules.Decide"/> need: id, number, type, buyer and cancellation. Throws when a member
+    /// cannot be read: the decision is never taken on a default value.
+    /// </summary>
     public static ShopSaleExistingDocumentDto Summary(Dokument document) => new()
     {
         Id = document.Id,
-        FullNumber = SdkMember.Text(() => document.NumerWewnetrzny.PelnaSygnatura),
-        DocumentType = SdkMember.Text(() => document.Symbol),
-        CustomerId = SdkMember.Read(() => document.PodmiotId, null),
+        FullNumber = Text(document.NumerWewnetrzny?.PelnaSygnatura),
+        DocumentType = Text(document.Symbol),
+        CustomerId = document.PodmiotId,
         IsCanceled = Canceled(document),
     };
 
-    /// <summary>The document with its lines, as <c>POST shop-sale</c> and <c>GET by-reference</c> return it.</summary>
-    public static ShopSaleDocumentDto Read(Dokument document)
+    /// <summary>
+    /// The document with its lines, as <c>POST shop-sale</c> and <c>GET by-reference</c> return it. Throws when a member
+    /// cannot be read: a client links and settles on these values, so none falls back to 0, null or an empty list. Only
+    /// <c>invoiceForm</c> is best effort (null when unavailable), as on every document response.
+    /// </summary>
+    public static ShopSaleDocumentDto Read(Dokument document) => new()
     {
-        var dto = new ShopSaleDocumentDto
-        {
-            Id = document.Id,
-            FullNumber = SdkMember.Text(() => document.NumerWewnetrzny.PelnaSygnatura),
-            DocumentType = SdkMember.Text(() => document.Symbol),
-            ReferenceKey = SdkMember.Text(() => document.NumerReferencyjny),
-            CustomerId = SdkMember.Read(() => document.PodmiotId, null),
-            IssueDate = Day(SdkMember.Read(() => document.DataWydaniaWystawienia, null)),
-            SaleDate = document is DokumentHandlowy trade ? Day(SdkMember.Read<DateTime?>(() => trade.DataSprzedazy, null)) : null,
-            ExternalNumber = SdkMember.Text(() => document.NumerZewnetrzny),
-            TotalNet = SdkMember.Read(() => document.Wartosc.NettoPoRabacie, 0m),
-            TotalGross = SdkMember.Read(() => document.Wartosc.BruttoPoRabacie, 0m),
-            AmountToPay = SdkMember.Read(() => document.KwotaDoZaplaty, 0m),
-            InvoiceForm = InvoiceForm.Read(document).Form,
-            IsCanceled = Canceled(document),
-        };
-
-        var positions = SdkMember.Read(() => document.Pozycje.OrderBy(p => p.LP).ToList(), new List<PozycjaDokumentu>());
-        foreach (var position in positions)
-        {
-            dto.Items.Add(new ShopSaleDocumentItemDto
+        Id = document.Id,
+        FullNumber = Text(document.NumerWewnetrzny?.PelnaSygnatura),
+        DocumentType = Text(document.Symbol),
+        ReferenceKey = Text(document.NumerReferencyjny),
+        CustomerId = document.PodmiotId,
+        IssueDate = Day(document.DataWydaniaWystawienia),
+        SaleDate = document is DokumentHandlowy trade ? Day(trade.DataSprzedazy) : null,
+        ExternalNumber = Text(document.NumerZewnetrzny),
+        TotalNet = document.Wartosc.NettoPoRabacie,
+        TotalGross = document.Wartosc.BruttoPoRabacie,
+        AmountToPay = document.KwotaDoZaplaty,
+        InvoiceForm = InvoiceForm.Read(document).Form,
+        IsCanceled = Canceled(document),
+        Items = document.Pozycje
+            .OrderBy(position => position.LP)
+            .Select(position => new ShopSaleDocumentItemDto
             {
                 Id = position.Id,
-                Lp = SdkMember.Read(() => position.LP, 0),
-                ItemRef = SdkMember.Text(() => position.NumerReferencyjny),
-                ProductId = SdkMember.Read(() => position.AsortymentAktualnyId, null),
-                Quantity = SdkMember.Read(() => position.Ilosc, 0m),
-                PriceGross = SdkMember.Read(() => position.Cena.BruttoPoRabacie, 0m),
-                ValueGross = SdkMember.Read(() => position.Wartosc.BruttoPoRabacie, 0m),
-            });
-        }
+                Lp = position.LP,
+                ItemRef = Text(position.NumerReferencyjny),
+                ProductId = position.AsortymentAktualnyId,
+                Quantity = position.Ilosc,
+                PriceGross = position.Cena.BruttoPoRabacie,
+                ValueGross = position.Wartosc.BruttoPoRabacie,
+            })
+            .ToList(),
+    };
 
-        return dto;
-    }
+    /// <summary>Invalidated (<c>StatusDokumentu.Uniewazniony</c>); null for a document without a status.</summary>
+    private static bool? Canceled(Dokument document) => document.StatusDokumentu?.Uniewazniony;
 
-    private static bool? Canceled(Dokument document) =>
-        SdkMember.Read(() => document.StatusDokumentu == null ? (bool?)null : document.StatusDokumentu.Uniewazniony, null);
+    private static string? Text(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     private static string? Day(DateTime? value) =>
         value?.ToString(StockAtDate.DateFormat, CultureInfo.InvariantCulture);
