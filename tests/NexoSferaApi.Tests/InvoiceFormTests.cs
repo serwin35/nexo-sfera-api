@@ -151,6 +151,15 @@ public sealed class InvoiceFormTests
     {
         Assert.Equal(carried, InvoiceForm.CarriedToCorrection(correctedForm));
     }
+
+    [Fact]
+    public void TheRefusalNamesEveryEndpointThatAppliesAForm()
+    {
+        // Clients match the text of the time when only sales-invoice applied the form.
+        Assert.StartsWith("invoiceForm is supported only by POST /api/documents/sales-invoice", InvoiceForm.Unsupported);
+        Assert.Equal("invoiceForm is supported only by POST /api/documents/sales-invoice and POST /api/documents/shop-sale",
+            InvoiceForm.Unsupported);
+    }
 }
 
 /// <summary>HTTP contract of <c>invoiceForm</c>: advertised, refused where it is not applied. No request reaches the SDK.</summary>
@@ -199,15 +208,6 @@ public sealed class InvoiceFormContractTests(NexoApiFactory factory) : IClassFix
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Contains("documentNumber needs issueDate", json);
         Assert.DoesNotContain("invoiceForm", json);
-    }
-
-    [Fact]
-    public void TheRefusalNamesEveryEndpointThatAppliesAForm()
-    {
-        // Clients match the text of the time when only sales-invoice applied the form.
-        Assert.StartsWith("invoiceForm is supported only by POST /api/documents/sales-invoice", InvoiceForm.Unsupported);
-        Assert.Equal("invoiceForm is supported only by POST /api/documents/sales-invoice and POST /api/documents/shop-sale",
-            InvoiceForm.Unsupported);
     }
 
     [Fact]
