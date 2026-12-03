@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-03) - shop sale document with an idempotency key
+- `POST /api/documents/shop-sale`: one FS (`UtworzFaktureSprzedazy`) or PA (`UtworzParagon`) for one shop order,
+  without a ZK, typed (lookups by id in SQL), in one work item on the SDK thread. `referenceKey` goes to
+  `Dokument.NumerReferencyjny`; the same key with the same type (and buyer for FS) returns 200 with `replayed: true` and
+  that document, another type or buyer (or several documents with the key) returns 409, and nothing is created.
+- All-or-nothing: an unknown warehouse, buyer, product or payment form, a payment form that does not fit `paid`/`due`,
+  another price or line value after `Przelicz()` (a discount, a promotion or a fixed price is refused, never zeroed),
+  other document totals, missing free stock (`IMagazynier.IloscWolna`; service cards are not checked), not exactly one
+  payment of the requested form for the whole amount, or a refused `Zapisz()` return 422 with every reason; nothing is
+  saved and no number is used. The document is calculated from gross, lines are in the base unit of the card, and the
+  sale date is not synchronised with the issue date. `issueDate` and `documentNumber` are refused (400).
+- `GET /api/documents/by-reference/{key}`: the document with the key (type, buyer, `isCanceled`, lines with `itemRef`);
+  404 only after a search that worked, 503 when the search failed, 409 for several documents.
+- No exception text in any response of the two routes; a `Zapisz()` that threw is a 500 pointing to the key read.
+- `GET /api/documents/capabilities` lists `"invoiceForm": ["sales-invoice", "shop-sale"]`; the refusal on other routes
+  names both and still starts with the old text.
+- `sales-invoice`, `receipt` and the MCP tools are unchanged. Contract: `docs/shop-sale.md`.
+- Why: WolfFire issues FS/PA for shop orders directly (ADR COD-3982, variant B). The old path needed a ZK push and
+  `realize-orders`, had no idempotency key, and skipped unknown products without an error.
+
 ### Added (2026-11-30) - delivery method of a customer order (ZK) and the SposobyDostaw dictionary
 - `GET /api/dictionary/delivery-methods`: `id`, `name`, `isActive` from `ISposobyDostaw` (typed). The entity has no active
   flag: a method deleted while used on documents goes to the recycle bin, so `isActive` = not in the recycle bin.

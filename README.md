@@ -369,7 +369,7 @@ curl -X POST http://localhost:5000/api/documents/sales-invoice \
   }'
 ```
 
-**Forma faktury (`invoiceForm`)** - tylko `POST /api/documents/sales-invoice` (`GET /api/documents/capabilities` → `invoiceForm`):
+**Forma faktury (`invoiceForm`)** - tylko `POST /api/documents/sales-invoice` i `POST /api/documents/shop-sale` (FS) (`GET /api/documents/capabilities` → `invoiceForm`):
 `"Papierowa"` (faktura papierowa, niepodlegająca wysyłce do KSeF) albo `"KSEF"`, bez względu na wielkość liter. Most ustawia
 `Dokument.FormaFaktury` tuż przed `Zapisz()` i odczytuje ją z powrotem; gdy faktura nie przyjmuje formy (`OkreslaFormeFaktury`
 = false) albo Nexo zostawia inną, zwraca 400 i nic nie zapisuje (numer podany wprost wraca do serii). Bez pola - forma domyślna
@@ -391,6 +391,34 @@ curl -X POST http://localhost:5000/api/documents/receipt \
     ]
   }'
 ```
+
+### Sprzedaż sklepu: FS albo PA bez ZK, z kluczem idempotencji
+
+```bash
+curl -X POST http://localhost:5000/api/documents/shop-sale \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer your-api-key" \
+  -d '{
+    "referenceKey": "wfshop:1234:1",
+    "documentType": "FS",
+    "customerId": 77,
+    "warehouseSymbol": "MG",
+    "saleDate": "2026-12-01",
+    "items": [ { "productId": 10, "quantity": "2", "priceGross": "12.30", "itemRef": "line-1" } ],
+    "payment": { "methodId": 5, "status": "paid" },
+    "invoiceForm": "KSEF",
+    "externalNumber": "ABCDEF"
+  }'
+
+# wynik niepewny (timeout, 500): najpierw odczyt po kluczu, potem ewentualne ponowienie
+curl http://localhost:5000/api/documents/by-reference/wfshop%3A1234%3A1 -H "Authorization: Bearer your-api-key"
+```
+
+- Klucz trafia do `Dokument.NumerReferencyjny`. Ten sam klucz z tym samym typem (i nabywcą przy FS) daje `200` z
+  `replayed: true` i tym samym dokumentem; inny typ albo nabywca daje `409`. Drugi dokument nie powstaje.
+- „Wszystko albo nic”: nieznany produkt, magazyn albo forma płatności, inna cena po `Przelicz()` (rabat, promocja,
+  cena sztywna), brak stanu albo odmowa `Zapisz()` dają `422` z listą przyczyn, bez zapisu i bez zużycia numeru.
+- `sales-invoice` i `receipt` działają jak dotąd. Pełny kontrakt: [docs/shop-sale.md](docs/shop-sale.md).
 
 ### Dokumenty magazynowe (WZ / PZ / RW / PW / MM)
 

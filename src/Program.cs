@@ -80,7 +80,7 @@ MapEnvironmentToConfiguration(builder.Configuration);
 builder.Services.AddControllers(options =>
 {
     options.Filters.Add(new NexoSferaApi.Filters.DocumentNumberFieldFilter());
-    // invoiceForm likewise: only sales-invoice applies it (AppliesInvoiceForm).
+    // invoiceForm likewise: only sales-invoice and shop-sale apply it (AppliesInvoiceForm).
     options.Filters.Add(new NexoSferaApi.Filters.InvoiceFormFieldFilter());
 });
 builder.Services.AddRouting(options => options.LowercaseUrls = true);
