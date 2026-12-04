@@ -402,6 +402,55 @@ public class WarehouseDocumentsController : ControllerBase
     }
 
     /// <summary>
+    /// Moves one line of a saved PZ to another product card with the same quantity and net price (a receipt booked on
+    /// the wrong card).
+    /// </summary>
+    /// <remarks>
+    /// All or nothing: refused unless the line holds <c>expectedProductSymbol</c>, both products share the unit, and every
+    /// other line and the receipt's totals come out unchanged. Nexo refuses the save when the old line's stock was already
+    /// issued. Dry run unless <c>apply</c>; after a save the response lists the PZ's stock dates.
+    /// </remarks>
+    [HttpPost("{id}/line-product")]
+    [ProducesResponseType(typeof(ApiResponse<ReceiptLineProductDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<ReceiptLineProductDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<ReceiptLineProductDto>), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<ApiResponse<ReceiptLineProductDto>>> ReplaceReceiptLineProduct(int id, [FromBody] ReceiptLineProductRequest request)
+    {
+        ReceiptLineProductDto result;
+        try
+        {
+            result = await _sferaService.ExecuteWithLockAsync(() =>
+                ReceiptLineProduct.Replace(_sferaService.GetSfera(), id, request));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[line-product] {Id}: failed; with apply the outcome is unknown", id);
+            return StatusCode(500, ApiResponse<ReceiptLineProductDto>.Error(
+                "Line product change failed; with apply, read the document before retrying", new List<string> { ex.Message }));
+        }
+
+        if (result.NotFound)
+        {
+            return NotFound(ApiResponse<ReceiptLineProductDto>.Error(result.Refusals.First(), result.Refusals));
+        }
+
+        if (result.Refusals.Count > 0 || result.CanSave == false || (request.Apply && !result.Saved))
+        {
+            return BadRequest(new ApiResponse<ReceiptLineProductDto>
+            {
+                Success = false,
+                Data = result,
+                Message = "Line product not changed",
+                Errors = result.Refusals.Concat(result.Errors).ToList(),
+            });
+        }
+
+        _logger.LogInformation("[line-product] {Id} {Number}: line {Line} {Before} -> {After}, apply {Apply}",
+            id, result.FullNumber, result.LineId, result.ProductBefore, result.ProductAfter, request.Apply);
+        return Ok(ApiResponse<ReceiptLineProductDto>.Ok(result, request.Apply ? "Line product changed" : "Dry run: the change can be saved"));
+    }
+
+    /// <summary>
     /// Create external release (WZ - Wydanie zewnętrzne)
     /// </summary>
     /// <remarks>

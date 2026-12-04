@@ -558,6 +558,34 @@ public class ReservationChangeDto
 }
 
 /// <summary>Outcome of POST /api/warehouse-documents/{id}/receipt-date.</summary>
+/// <summary>POST /api/warehouse-documents/{id}/line-product: one PZ line moved to another product card.</summary>
+public class ReceiptLineProductDto
+{
+    public int Id { get; set; }
+    public string? FullNumber { get; set; }
+    public bool NotFound { get; set; }
+    public int LineId { get; set; }
+    public string? ProductBefore { get; set; }
+    public string? ProductAfter { get; set; }
+    public decimal Quantity { get; set; }
+    public decimal PriceNet { get; set; }
+    public decimal TotalNetBefore { get; set; }
+    public decimal TotalNetAfter { get; set; }
+    public decimal TotalGrossBefore { get; set; }
+    public decimal TotalGrossAfter { get; set; }
+    /// <summary>Every line before and after the change: id, product, quantity x net price = net / gross value.</summary>
+    public List<string> LinesBefore { get; set; } = new();
+    public List<string> LinesAfter { get; set; } = new();
+    public bool? CanSave { get; set; }
+    public bool Saved { get; set; }
+    /// <summary>After a save: the new line's id.</summary>
+    public int? NewLineId { get; set; }
+    /// <summary>After a save: distinct days the PZ's goods entered stock (<c>Przychody.Data</c>).</summary>
+    public List<DateTime> StockDates { get; set; } = new();
+    public List<string> Refusals { get; set; } = new();
+    public List<string> Errors { get; set; } = new();
+}
+
 public class ReceiptDateDto
 {
     public int Id { get; set; }

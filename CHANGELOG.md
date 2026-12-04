@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-04) - move a PZ line to another product card
+- `POST /api/warehouse-documents/{id}/line-product` with `lineId`, `expectedProductSymbol`, `newProductSymbol`,
+  `apply` (dry run by default). For a receipt booked on the wrong card: PZ MG/2024/08/31 (MBC, FVS/18/08/2024) took
+  4 pairs of KONG Original SDX2 size 10 in on KONG PRO SDX2P size 10 (`MBCUDRH02960_10` at the Original's price), so
+  the ILUO transfer of RW MG/24/10/000002 found no `MBCUDRH02966_10` on 15.10.2024.
+- Nexo has no call that changes a line's product: the line is removed (`Dokument.Pozycje.Remove`) and the new product
+  added with the old quantity and net price, then `Przelicz()`. All or nothing: refused when the line holds another
+  product than expected, the units differ, the line has a discount, or anything besides that line's product changes
+  (other lines, the moved line's quantity, price and values, the receipt's net and gross totals). Nexo refuses the save
+  itself when the old line's stock was already issued. The response lists every line before and after, and after a
+  save the new line's id and the PZ's stock dates.
+
 ### Fixed (2026-12-04) - a correction edits the lines Nexo holds; dry run for corrections
 - After #87 the receipt return of ILUO ZPA 24/09/000001 (full return of two positions) was refused by the new
   read-back: both positions stayed at 1. `WycofajKorekty` leaves Nexo's lines in place (unchanged) and

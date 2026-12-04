@@ -391,6 +391,24 @@ public class CreateRwFromOrderRequest
     public bool ReserveNumber { get; set; } = false;
 }
 
+/// <summary>POST /api/warehouse-documents/{id}/line-product: move one PZ line to another product card.</summary>
+public class ReceiptLineProductRequest
+{
+    /// <summary>Id of the PZ line (<c>PozycjaDokumentu.Id</c>).</summary>
+    public int LineId { get; set; }
+
+    /// <summary>The product the line holds now; refused when it holds another (a stale line id).</summary>
+    [MaxLength(100)]
+    public string ExpectedProductSymbol { get; set; } = "";
+
+    /// <summary>The product the line moves to, with the same quantity and net price.</summary>
+    [MaxLength(100)]
+    public string NewProductSymbol { get; set; } = "";
+
+    /// <summary>False (default): a dry run, the change is discarded.</summary>
+    public bool Apply { get; set; }
+}
+
 /// <summary>POST /api/warehouse-documents/{id}/receipt-date: date a saved PZ on the day its goods entered stock.</summary>
 public class ReceiptDateRequest
 {
