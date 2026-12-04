@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-04) - `issue-stock` sees the WZ an invoice already has, and says why it cannot issue
+- `alreadyIssued` also reads `Dokument.DokumentyPowiazane`: Nexo links the automatic WZ there, and
+  `DokumentyRealizujace` came back empty for invoices that had one. FS 2024/06/27 (WZ MG/2024/06/43, warehouse cost 0)
+  was reported as not issued, so an apply could have issued its goods twice.
+- An invoice whose status already creates automatic documents but has no linked WZ is refused instead of saved again.
+- `shortages` lists the cards whose free quantity on the invoice date (`IMagazynier.IloscWolna`) is below the invoice
+  quantity, and refuses the issue up front, dry run included. Nexo refused FS 2024/06/16 with `Zapisz() = false` and no
+  validation message.
+- `warehouseDate` (optional) dates the WZ later than the invoice: `DokumentHandlowy.DataMagazynowa` with
+  `SynchronizacjaDatyMagazynowej` = `Brak`; stock is checked on that day; not before the invoice date, not after today.
+  For goods delivered after an invoice issued ahead (FS 2024/06/16: WZ on 19.06.2024, owner 4.12.2026).
+
 ### Fixed (2026-12-04) - every sales invoice issues its goods (WZ)
 - Historical sales invoices (issue date over 30 days back) default to status 15 "Wydany towar i wykonane usługi" instead
   of 4 "Bez rezerwacji", and `PominAutomatyczny` / `WylaczKontroleRealizacji` are set only for a status without automatic

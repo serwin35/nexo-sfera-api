@@ -6969,8 +6969,11 @@ public class DocumentsController : ControllerBase
     /// <remarks>
     /// Historical invoices used to be created with status 4 "Bez rezerwacji" (no automatic documents), so they never issued
     /// stock. Dry run unless <c>apply</c>. Nothing changes for an invoice that already issued (<c>alreadyIssued</c>: a
-    /// realising document or a warehouse cost) or has no stock-tracked line (<c>nothingToIssue</c>), so a dry run also
-    /// checks a new invoice. Nexo refuses the save when the stock on the invoice date is short; nothing is saved then.
+    /// linked WZ or a warehouse cost) or has no stock-tracked line (<c>nothingToIssue</c>), so a dry run also checks a new
+    /// invoice. Cards short of free stock on the invoice date are listed in <c>shortages</c> and refuse the issue, dry run
+    /// included: Nexo itself refuses such a save without a validation message. An invoice whose status already creates
+    /// automatic documents but has no WZ is refused for a look in Subiekt. <c>warehouseDate</c> dates the WZ later than the
+    /// invoice (goods delivered after an invoice issued ahead); stock is then checked on that day.
     /// </remarks>
     [HttpPost("{id}/issue-stock")]
     [ProducesResponseType(typeof(ApiResponse<StockIssueDto>), StatusCodes.Status200OK)]
@@ -6982,7 +6985,7 @@ public class DocumentsController : ControllerBase
         try
         {
             result = await _sferaService.ExecuteWithLockAsync(() =>
-                InvoiceStockIssue.Issue(_sferaService.GetSfera(), id, request.StatusId, request.Apply));
+                InvoiceStockIssue.Issue(_sferaService.GetSfera(), id, request.StatusId, request.WarehouseDate, request.Apply));
         }
         catch (Exception ex)
         {

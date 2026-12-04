@@ -441,6 +441,12 @@ public class IssueStockRequest
     /// <summary>Status that creates automatic documents with an issue effect; default 15 "Wydany towar i wykonane usługi".</summary>
     public int? StatusId { get; set; }
 
+    /// <summary>
+    /// Date of the WZ (<c>DokumentHandlowy.DataMagazynowa</c>, date synchronisation off), for goods delivered after the
+    /// invoice; default the invoice date. Not before the invoice date, not after today.
+    /// </summary>
+    public DateTime? WarehouseDate { get; set; }
+
     /// <summary>False (default): a dry run, the change is discarded.</summary>
     public bool Apply { get; set; }
 }

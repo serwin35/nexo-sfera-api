@@ -516,7 +516,7 @@ public class StockIssueDto
     public string? Symbol { get; set; }
     public DateTime? IssueDate { get; set; }
     public bool NotFound { get; set; }
-    /// <summary>True when the invoice already issued its goods (a realising document or a warehouse cost).</summary>
+    /// <summary>True when the invoice already issued its goods (a linked WZ or a warehouse cost).</summary>
     public bool AlreadyIssued { get; set; }
 
     /// <summary>True when no line is a stock-tracked product (services only): there is nothing to issue.</summary>
@@ -532,6 +532,10 @@ public class StockIssueDto
     public decimal WarehouseCostAfter { get; set; }
     public List<string> IssuingDocumentsBefore { get; set; } = new();
     public List<string> IssuingDocumentsAfter { get; set; } = new();
+    /// <summary>Day the WZ is dated: the request's <c>warehouseDate</c>, else the invoice date.</summary>
+    public DateTime? WarehouseDate { get; set; }
+    /// <summary>Cards short of free stock on that day; any shortage refuses the issue before a save.</summary>
+    public List<string> Shortages { get; set; } = new();
     public List<string?> Statuses { get; set; } = new();
     public List<string> Refusals { get; set; } = new();
     public List<string> Errors { get; set; } = new();
