@@ -671,6 +671,22 @@ Trzy odczyty, które niczego nie zapisują ani nie rezerwują (wymagają klucza 
     ani nie uruchamia zdarzeń korekty), więc seria wynika z daty i magazynu, a `basis` to mówi.
   - Odpowiedź: `fullNumber`, `sequence` i `basis`.
 
+### Partie: kto wziął dostawę i zamiana dostawy na wydaniu
+
+- `GET /api/inventory/lot-trace?symbol=SYM&warehouse=MG` (tylko odczyt, SQL w transakcji wycofywanej na końcu): każdy
+  przychód karty (`Przychody`) z dokumentem, który go przyjął, i każdym rozchodem (`Rozchody.PrzychodZrodlowy_Id`),
+  który z niego wziął, z dokumentem wydania (przez `Wydania`) albo rezerwacji (przez `Rezerwacje`) i ilością, która
+  została (`remaining`). Mówi, czemu dokument z datą wsteczną nie ma wolnego stanu: starą dostawę zabrał późniejszy
+  rozchód albo rezerwacja.
+- `POST /api/inventory/lot-swap` `{ "issueId": <Rozchody.Id>, "toReceiptId": <Przychody.Id>, "quantity": 2,
+  "apply": false }`: przenosi część wydania na inną dostawę tej samej karty i magazynu przez egzekutor Nexo
+  (`IMagazynier.Znajdz(Wydanie)`, `IWydanie.Wycofaj` z obecnej dostawy, `IWydanie.Zadysponuj` z nowej,
+  `IMagazynier.Zapisz`). Dokument, data i ilość zostają; koszt magazynowy wydania idzie za nową dostawą.
+  - Bez `apply: true` tylko sprawdza (nic nie wywołuje na egzekutorze).
+  - Odmowa (400): rezerwacja zamiast wydania, ilość większa niż rozchód, inna karta albo magazyn, ta sama dostawa,
+    dostawa późniejsza niż rozchód.
+  - Do czego: migracja ILUO, gdy późniejsze wydanie zabrało starą dostawę i blokuje dokument z datą wsteczną.
+
 ### Statusy dokumentów w odpowiedziach
 
 ```json

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-04) - lot trace and lot swap for back-dated documents
+- `GET /api/inventory/lot-trace?symbol=&warehouse=MG`: per receipt of a card, the document that brought it in and
+  every issue or reservation that took from it (`Rozchody.PrzychodZrodlowy_Id`), read only.
+- `POST /api/inventory/lot-swap`: moves part of an issue from its receipt to another receipt of the same card and
+  warehouse through `IWydanie.Wycofaj` / `IWydanie.Zadysponuj` and `IMagazynier.Zapisz`; dry run unless `apply`.
+  Refused for reservations, a larger quantity, another card or warehouse, the same receipt, or a later receipt.
+
 ### Added (2026-12-03) - shop sale document with an idempotency key
 - `POST /api/documents/shop-sale`: one FS (`UtworzFaktureSprzedazy`) or PA (`UtworzParagon`) for one shop order,
   without a ZK, typed (lookups by id in SQL), in one work item on the SDK thread. `referenceKey` goes to
