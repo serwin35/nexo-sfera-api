@@ -108,7 +108,7 @@ public static class ReceiptDate
     }
 
     /// <summary>Distinct days of the stock receipts (<c>Przychody</c>) made by the PZ's lines, read only.</summary>
-    private static List<DateTime> StockDates(Uchwyt sfera, InsERT.Moria.ModelDanych.Dokument header)
+    internal static List<DateTime> StockDates(Uchwyt sfera, InsERT.Moria.ModelDanych.Dokument header)
     {
         var intakeIds = header.Pozycje
             .Select(p => SdkMember.Read<int?>(() => p.Przyjecie.Id, null))
