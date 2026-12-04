@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-04) - sales documents calculated from gross
+- `POST /api/documents/sales-invoice` and `POST /api/documents/receipt` with `calculatePricesFromGross` set the typed
+  `Dokument.OperacjePrzeliczaniaPozycji = OperacjePrzeliczaniaPozycji.Brutto_ID` after the buyer (as the shop sale does)
+  and refuse to save when Nexo does not keep it. The invoice path only tried guessed property names, which never
+  existed, and the receipt had no such option: ILUO documents calculated from gross came out a few grosze off
+  (FS 2024/06/32: 26 × 160,00 = 4160,00 gross in ILUO, 4159,96 from net).
+- A receipt line with both prices takes the gross price when the receipt is calculated from gross.
+- `GET /api/documents/capabilities` lists the endpoints under `grossCalculation`.
+
 ### Added (2026-12-04) - lot trace and lot swap for back-dated documents
 - `GET /api/inventory/lot-trace?symbol=&warehouse=MG`: per receipt of a card, the document that brought it in and
   every issue or reservation that took from it (`Rozchody.PrzychodZrodlowy_Id`), read only.
