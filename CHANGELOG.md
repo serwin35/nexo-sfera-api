@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-04) - every sales invoice issues its goods (WZ)
+- Historical sales invoices (issue date over 30 days back) default to status 15 "Wydany towar i wykonane usługi" instead
+  of 4 "Bez rezerwacji", and `PominAutomatyczny` / `WylaczKontroleRealizacji` are set only for a status without automatic
+  documents. Nexo creates the WZ on save and refuses the invoice when that day's stock is short. Before, these invoices
+  never issued stock (June 2024 ILUO imports: `goodsCostWarehouse` 0, no WZ). `statusId` 4/11/17 still skip the WZ on
+  purpose.
+- `PATCH /api/documents/{id}` with `statusId` sets `Dokument.StatusDokumentu`; it wrote a non-existent `Dokument.Status`.
+
+### Added (2026-12-04) - WZ for a saved invoice, reservations of a saved order
+- `POST /api/documents/{id}/issue-stock` (`statusId`, default 15; `apply`): moves a saved FS to a status that creates
+  automatic documents, so Nexo issues the goods on save; reports the status, warehouse cost and realising documents before
+  and after. Nothing changes for an invoice that already issued (`alreadyIssued`) or has only services
+  (`nothingToIssue`), so a dry run also checks a new invoice.
+- `GET /api/documents/capabilities` lists `stockIssue` (`sales-invoice`, `{id}/issue-stock`), so a client can refuse to
+  create invoices on a bridge that still skips the WZ.
+- `POST /api/documents/{id}/reservations` (`action` `release` | `restore`, optional `symbols`, `apply`): releases
+  (`IDokumentRezerwujacy.ZwolnijRezerwacje`) or restores (`ZwiekszRezerwacjeDoMaksimum`) the reservations of a saved
+  reserving document such as a ZK, for back-dated documents that need a delivery a later order holds.
+
 ### Fixed (2026-12-04) - edits of saved documents
 - `PATCH /api/documents/{id}` opens the document through its business object (`IDokumenty.Znajdz`); it called a
   non-existent `Edytuj` and never edited anything ("'Dokumenty' does not contain a definition for 'Edytuj'"), and read a
