@@ -407,4 +407,52 @@ public sealed class SalesCorrectionContractTests(NexoApiFactory factory) : IClas
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", NexoApiFactory.ApiKey);
         return client;
     }
+
+    private static readonly SalesCorrectionWriter.OriginalPayment DeferredTransfer = new(2, true);
+
+    [Fact]
+    public void AnInvoiceCorrectionWithoutPaymentsDefersTheRefundByTheInvoicesForm()
+    {
+        // KFS 24/10/000001 of FS 2024/01/9: Przelew (2), deferred, 2500.00 back, Nexo added no payment.
+        var (formId, error) = SalesCorrectionWriter.InvoiceRefundForm(-2500m, 0m, new[] { DeferredTransfer });
+
+        Assert.Null(error);
+        Assert.Equal(2, formId);
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(-2500, -2500)]
+    [InlineData(-2500, 2500)]
+    public void ACorrectionNexoAlreadyCoversNeedsNoRefund(double toRefund, double paid)
+    {
+        var (formId, error) = SalesCorrectionWriter.InvoiceRefundForm((decimal)toRefund, (decimal)paid, new[] { DeferredTransfer });
+
+        Assert.Null(error);
+        Assert.Null(formId);
+    }
+
+    [Fact]
+    public void APartlyCoveredRefundIsRefusedNotCompleted()
+    {
+        var (formId, error) = SalesCorrectionWriter.InvoiceRefundForm(-2500m, -1000m, new[] { DeferredTransfer });
+
+        Assert.Null(formId);
+        Assert.StartsWith("refund: Nexo set payments of 1000", error);
+        Assert.EndsWith("not completed by the bridge", error);
+    }
+
+    [Fact]
+    public void AnInvoicePaidAtOnceOrByTwoFormsIsRefused()
+    {
+        var atOnce = SalesCorrectionWriter.InvoiceRefundForm(-2500m, 0m, new[] { new SalesCorrectionWriter.OriginalPayment(1, false) });
+        var twoForms = SalesCorrectionWriter.InvoiceRefundForm(-2500m, 0m,
+            new[] { DeferredTransfer, new SalesCorrectionWriter.OriginalPayment(5, true) });
+        var none = SalesCorrectionWriter.InvoiceRefundForm(-2500m, 0m, Array.Empty<SalesCorrectionWriter.OriginalPayment>());
+
+        Assert.Null(atOnce.FormId);
+        Assert.Contains("not paid by a deferred payment", atOnce.Error);
+        Assert.Equal("refund: the corrected invoice has 2 payment forms; the refund's cannot be chosen", twoForms.Error);
+        Assert.Equal("refund: the corrected invoice has 0 payment forms; the refund's cannot be chosen", none.Error);
+    }
 }

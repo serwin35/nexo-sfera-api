@@ -291,6 +291,44 @@ public static class SalesCorrectionWriter
         };
     }
 
+    /// <summary>A payment of the corrected invoice: its form and whether it is deferred (<c>RodzajPlatnosci</c> 3).</summary>
+    public sealed record OriginalPayment(int FormId, bool Deferred);
+
+    /// <summary>
+    /// The payment form an invoice correction's refund is deferred by, or null when none is needed. Nexo does not always
+    /// add it: KFS 24/10/000001 (ILUO) of FS 2024/01/9 (Przelew, deferred, unpaid) was refused with "Suma płatności
+    /// (0,00 PLN) nie jest równa kwocie do zwrotu (2 500,00 PLN)". Only the case that mirrors the invoice is handled: one
+    /// deferred form on the invoice and no payment on the correction yet; anything else is refused, not guessed.
+    /// </summary>
+    public static (int? FormId, string? Error) InvoiceRefundForm(decimal toRefund, decimal paid,
+        IReadOnlyCollection<OriginalPayment> originalPayments)
+    {
+        if (toRefund == 0m || RefundMismatch(paid, toRefund) == null)
+        {
+            return (null, null);
+        }
+
+        if (paid != 0m)
+        {
+            return (null, $"refund: Nexo set payments of {Math.Abs(paid):0.00} for an amount to refund of " +
+                          $"{Math.Abs(toRefund):0.00}; not completed by the bridge");
+        }
+
+        var forms = originalPayments.Select(p => p.FormId).Distinct().ToList();
+        if (forms.Count != 1)
+        {
+            return (null, $"refund: the corrected invoice has {forms.Count} payment forms; the refund's cannot be chosen");
+        }
+
+        if (!originalPayments.All(p => p.Deferred))
+        {
+            return (null, "refund: the corrected invoice was not paid by a deferred payment; only a deferred refund is " +
+                          "added by the bridge");
+        }
+
+        return (forms[0], null);
+    }
+
     /// <summary>
     /// The refund must equal the amount to refund: Nexo refuses the save otherwise ("Suma płatności (0,00 PLN) nie jest
     /// równa kwocie do zwrotu"). Compared without sign, as the SDK may keep either sign on a return. Null when it does.
@@ -443,6 +481,12 @@ public static class SalesCorrectionWriter
             trace.Add(Snapshot("refund", dane));
         }
 
+        if (kind == Kind.InvoiceCorrection && errors.Count == 0)
+        {
+            errors.AddRange(AddDeferredRefund(korekta, original));
+            trace.Add(Snapshot("refund", dane));
+        }
+
         // A KFS of a paper (non-KSeF) invoice stays paper: the SDK does not document that a correction takes the form of
         // the corrected invoice, so it is set here, guarded and read back like invoiceForm on sales-invoice.
         string? carriedForm = kind == Kind.InvoiceCorrection ? InvoiceForm.CarriedToCorrection(original.FormaFaktury) : null;
@@ -520,6 +564,47 @@ public static class SalesCorrectionWriter
 
         // Read back like ShopSaleCreator: the collection may not list the new payment before the save.
         var payments = korekta.Dane.PlatnosciDokumentow.Concat(new[] { added }).Distinct().ToList();
+        var mismatch = RefundMismatch(payments.Sum(p => p.KwotaDokumentu), korekta.Dane.KwotaDoZaplaty);
+        return mismatch == null ? new List<string>() : new List<string> { mismatch };
+    }
+
+    /// <summary>
+    /// Defers the refund of an invoice correction by the corrected invoice's deferred payment form when Nexo left the
+    /// correction without payments (<see cref="InvoiceRefundForm"/>), and checks it covers the amount to refund. Returns
+    /// the reasons it could not (empty when the payments are in place or none is needed).
+    /// </summary>
+    private static List<string> AddDeferredRefund(IKorektaDokumentuSprzedazy korekta, DokumentDS original)
+    {
+        (korekta as IPrzelicz)?.Przelicz();
+        var originalPayments = original.PlatnosciDokumentow
+            .Select(p => new
+            {
+                FormId = SdkMember.Read(() => p.FormaPlatnosci == null ? (int?)null : p.FormaPlatnosci.Id, null),
+                Deferred = SdkMember.Read(() => (int)p.RodzajPlatnosci == 3, false),
+            })
+            .Where(p => p.FormId.HasValue)
+            .Select(p => new OriginalPayment(p.FormId!.Value, p.Deferred))
+            .ToList();
+        var paid = korekta.Dane.PlatnosciDokumentow.Sum(p => p.KwotaDokumentu);
+        var (formId, error) = InvoiceRefundForm(korekta.Dane.KwotaDoZaplaty, paid, originalPayments);
+        if (error != null)
+        {
+            return new List<string> { error };
+        }
+
+        if (formId == null)
+        {
+            return new List<string>();
+        }
+
+        var form = original.PlatnosciDokumentow.Select(p => p.FormaPlatnosci).First(f => f != null && f.Id == formId);
+        if (!korekta.Platnosci.CzyMoznaDodacPlatnosc(form))
+        {
+            return new List<string> { $"refund: Nexo does not allow payment form {form.Nazwa} ({form.Id}) on this correction" };
+        }
+
+        var added = korekta.Platnosci.DodajPlatnoscOdroczona(form);
+        var payments = korekta.Dane.PlatnosciDokumentow.Concat(added).Distinct().ToList();
         var mismatch = RefundMismatch(payments.Sum(p => p.KwotaDokumentu), korekta.Dane.KwotaDoZaplaty);
         return mismatch == null ? new List<string>() : new List<string> { mismatch };
     }
