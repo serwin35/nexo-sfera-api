@@ -294,7 +294,7 @@ public class InventoryLotSwapController : ControllerBase
                 InsERT.Moria.ModelDanych.Rozchod? created = null;
                 try
                 {
-                    wydanie.Wycofaj(request.Quantity, OnlyIssue(wydanieEntity, issueId), true);
+                    wydanie.Wycofaj(request.Quantity, InMemory(RowOf(wydanie.Dane, issueId)), true);
                     created = wydanie.Zadysponuj(request.Quantity, target, rozchod.Data);
                     if (!magazynier.Zapisz())
                     {
@@ -482,25 +482,34 @@ public class InventoryLotSwapController : ControllerBase
                     var returnedWydanie = magazynier.Znajdz(returnedWydanieEntity);
                     var zwrot = magazynier.Znajdz(zwrotEntity);
 
+                    // Rows, receipt and warehouse as the executor's own context holds them (IWydanie.Dane): entities
+                    // read through magazynier.Dane are detached from it, so Wycofaj cannot match or change them.
+                    var reissueRow = RowOf(reissueWydanie.Dane, reissueId);
+                    var sharedReceipt = reissueRow.PrzychodZrodlowy
+                        ?? throw new InvalidOperationException($"Issue {reissueId} has no loaded source receipt");
+                    var warehouse = reissueRow.Magazyn
+                        ?? throw new InvalidOperationException($"Issue {reissueId} has no loaded warehouse");
+                    var returnedRowsInContext = returnedIds.Select(id => RowOf(returnedWydanie.Dane, id)).ToList();
+
                     step = $"issue {reissueId} gives {quantity} back to receipt {shared.Id}";
-                    reissueWydanie.Wycofaj(quantity, OnlyIssue(reissueWydanieEntity, reissueId), true);
-                    foreach (var row in returnedRows)
+                    reissueWydanie.Wycofaj(quantity, InMemory(reissueRow), true);
+                    foreach (var row in returnedRowsInContext)
                     {
                         step = $"return {dto.ReturnId} withdrawn from issue {row.Id}";
-                        zwrot.Wycofaj(row.Ilosc, row, returnDate, magazyn);
+                        zwrot.Wycofaj(row.Ilosc, row, returnDate, warehouse);
                     }
 
-                    foreach (var row in returnedRows)
+                    foreach (var row in returnedRowsInContext)
                     {
-                        step = $"issue {row.Id} gives {row.Ilosc} back to receipt {row.PrzychodZrodlowy?.Id}";
-                        returnedWydanie.Wycofaj(row.Ilosc, OnlyIssue(returnedWydanieEntity, row.Id), true);
+                        step = $"issue {row.Id} gives {row.Ilosc} back to its receipt";
+                        returnedWydanie.Wycofaj(row.Ilosc, InMemory(row), true);
                     }
 
                     step = $"the returned position takes {quantity} from receipt {shared.Id}";
-                    var movedIssue = returnedWydanie.Zadysponuj(quantity, shared, returnedDate);
+                    var movedIssue = returnedWydanie.Zadysponuj(quantity, sharedReceipt, returnedDate);
                     created.Add(movedIssue);
                     step = $"return {dto.ReturnId} adds {quantity} back";
-                    var newReturn = zwrot.DodajPrzychod(quantity, movedIssue, returnDate, magazyn);
+                    var newReturn = zwrot.DodajPrzychod(quantity, movedIssue, returnDate, warehouse);
                     step = $"issue {reissueId}'s position takes {quantity} from the new return receipt";
                     created.Add(reissueWydanie.Zadysponuj(quantity, newReturn, reissue.Data));
                     step = "Zapisz";
@@ -556,16 +565,18 @@ public class InventoryLotSwapController : ControllerBase
         magazynier.Dane.Wydania("Rozchody", "Rozchody.PrzychodZrodlowy", "Rozchody.Przychody", "Rozchody.Magazyn")
             .First(w => w.Id == wydanieId);
 
+    /// <summary>A row of an issue as the executor's context holds it (pass <c>IWydanie.Dane</c>).</summary>
+    private static InsERT.Moria.ModelDanych.Rozchod RowOf(InsERT.Moria.ModelDanych.Wydanie wydanie, int issueId) =>
+        wydanie.Rozchody.FirstOrDefault(r => r.Id == issueId)
+        ?? throw new InvalidOperationException(
+            $"Issue {issueId} is not among the {wydanie.Rozchody.Count} loaded rows of Wydanie {wydanie.Id}");
+
     /// <summary>
-    /// One row of the issue as the ordered query IWydanie.Wycofaj(ilosc, rozchody, czyUsunac) takes. In memory, not a
-    /// store query: Wycofaj calls Reverse() on it, which LINQ to Entities cannot translate.
+    /// One row as the ordered query IWydanie.Wycofaj(ilosc, rozchody, czyUsunac) takes. In memory, not a store query:
+    /// Wycofaj calls Reverse() on it, which LINQ to Entities cannot translate.
     /// </summary>
-    private static IOrderedQueryable<InsERT.Moria.ModelDanych.Rozchod> OnlyIssue(InsERT.Moria.ModelDanych.Wydanie wydanie, int issueId)
-    {
-        var row = wydanie.Rozchody.FirstOrDefault(r => r.Id == issueId)
-            ?? throw new InvalidOperationException($"Issue {issueId} is not a row of Wydanie {wydanie.Id}");
-        return new[] { row }.AsQueryable().OrderBy(r => r.Id);
-    }
+    private static IOrderedQueryable<InsERT.Moria.ModelDanych.Rozchod> InMemory(InsERT.Moria.ModelDanych.Rozchod row) =>
+        new[] { row }.AsQueryable().OrderBy(r => r.Id);
 
     private static IssueFacts IssueFactsOf(InsERT.Moria.ModelDanych.Rozchod r) => new(
         r.Id, r.Ilosc, r.Data, r.PrzychodZrodlowy?.Id, r.PrzychodZrodlowy?.Data, r.Wydanie?.Id, r.Asortyment?.Id,
