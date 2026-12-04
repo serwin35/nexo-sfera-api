@@ -293,7 +293,7 @@ public class InventoryLotSwapController : ControllerBase
                 InsERT.Moria.ModelDanych.Rozchod? created = null;
                 try
                 {
-                    wydanie.Wycofaj(request.Quantity, rozchod.PrzychodZrodlowy, rozchod.Data);
+                    wydanie.Wycofaj(request.Quantity, OnlyIssue(magazynier, issueId), true);
                     created = wydanie.Zadysponuj(request.Quantity, target, rozchod.Data);
                     if (!magazynier.Zapisz())
                     {
@@ -467,27 +467,36 @@ public class InventoryLotSwapController : ControllerBase
                 _logger.LogWarning("RETURNED REISSUE apply: returned issues {Returned} (return {ReturnId}, receipts {Returns}), reissue {Reissue} from receipt {Shared}, quantity {Quantity}",
                     string.Join(",", returnedIds), dto.ReturnId, string.Join(",", returnReceiptIds), reissueId, shared.Id, quantity);
                 var created = new List<InsERT.Moria.ModelDanych.Rozchod>();
+                var step = "open the issues and the return";
                 try
                 {
                     var reissueWydanie = magazynier.Znajdz(reissue.Wydanie);
                     var returnedWydanie = magazynier.Znajdz(anchor.Wydanie);
                     var zwrot = magazynier.Znajdz(returnRows[0].Zwrot);
 
-                    reissueWydanie.Wycofaj(quantity, shared, reissue.Data);
+                    // Withdraw exact Rozchody rows: Wycofaj(ilosc, przychod, data) finds no rows of a saved issue here.
+                    step = $"issue {reissueId} gives {quantity} back to receipt {shared.Id}";
+                    reissueWydanie.Wycofaj(quantity, OnlyIssue(magazynier, reissueId), true);
                     foreach (var row in returnedRows)
                     {
+                        step = $"return {dto.ReturnId} withdrawn from issue {row.Id}";
                         zwrot.Wycofaj(row.Ilosc, row, returnDate, magazyn);
                     }
 
                     foreach (var row in returnedRows)
                     {
-                        returnedWydanie.Wycofaj(row.Ilosc, row.PrzychodZrodlowy, row.Data);
+                        step = $"issue {row.Id} gives {row.Ilosc} back to receipt {row.PrzychodZrodlowy?.Id}";
+                        returnedWydanie.Wycofaj(row.Ilosc, OnlyIssue(magazynier, row.Id), true);
                     }
 
+                    step = $"the returned position takes {quantity} from receipt {shared.Id}";
                     var movedIssue = returnedWydanie.Zadysponuj(quantity, shared, returnedDate);
                     created.Add(movedIssue);
+                    step = $"return {dto.ReturnId} adds {quantity} back";
                     var newReturn = zwrot.DodajPrzychod(quantity, movedIssue, returnDate, magazyn);
+                    step = $"issue {reissueId}'s position takes {quantity} from the new return receipt";
                     created.Add(reissueWydanie.Zadysponuj(quantity, newReturn, reissue.Data));
+                    step = "Zapisz";
                     if (!magazynier.Zapisz())
                     {
                         throw new InvalidOperationException("IMagazynier.Zapisz returned false");
@@ -495,7 +504,7 @@ public class InventoryLotSwapController : ControllerBase
 
                     dto.NewReturnReceiptId = newReturn.Id;
                 }
-                catch (Exception)
+                catch (Exception ex)
                 {
                     var egzekutor = sfera.PodajObiektTypu<InsERT.Moria.EgzekutorMagazynowy.IEgzekutor>();
                     foreach (var disposition in created)
@@ -510,7 +519,7 @@ public class InventoryLotSwapController : ControllerBase
                         }
                     }
 
-                    throw;
+                    throw new InvalidOperationException($"Step '{step}' failed, nothing saved: {ex.Message}", ex);
                 }
 
                 _logger.LogWarning("RETURNED REISSUE saved: returned issues {Returned} now take receipt {Shared}, reissue {Reissue} takes return receipt {NewReturn}",
@@ -534,6 +543,11 @@ public class InventoryLotSwapController : ControllerBase
                 "Returned reissue swap failed; the bridge log has the details", new List<string> { ex.Message }));
         }
     }
+
+    /// <summary>One Rozchody row as the ordered query IWydanie.Wycofaj takes, so exactly that row is withdrawn.</summary>
+    private static IOrderedQueryable<InsERT.Moria.ModelDanych.Rozchod> OnlyIssue(
+        InsERT.Moria.EgzekutorMagazynowy.IMagazynier magazynier, int issueId) =>
+        magazynier.Dane.Rozchody().Where(r => r.Id == issueId).OrderBy(r => r.Id);
 
     private static IssueFacts IssueFactsOf(InsERT.Moria.ModelDanych.Rozchod r) => new(
         r.Id, r.Ilosc, r.Data, r.PrzychodZrodlowy?.Id, r.PrzychodZrodlowy?.Data, r.Wydanie?.Id, r.Asortyment?.Id,
