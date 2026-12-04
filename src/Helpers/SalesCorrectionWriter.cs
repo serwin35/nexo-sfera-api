@@ -231,6 +231,31 @@ public static class SalesCorrectionWriter
             : $"refund: payments {Math.Abs(paid):0.00} differ from the amount to refund {Math.Abs(toRefund):0.00}";
     }
 
+    /// <summary>
+    /// The issue, entry and warehouse dates must stay on the stated day: the entry date sets the number's period, the
+    /// warehouse date the day of the KWZ. Returns the reasons they did not (empty when all did).
+    /// </summary>
+    public static List<string> DateErrors(DateTime requested, DateTime? issued, DateTime? entered, DateTime? warehouse)
+    {
+        var errors = new List<string>();
+        if (issued?.Date != requested.Date)
+        {
+            errors.Add($"issueDate: Nexo moved the issue date to {issued:yyyy-MM-dd}");
+        }
+
+        if (entered?.Date != requested.Date)
+        {
+            errors.Add($"issueDate: Nexo moved the entry date to {entered:yyyy-MM-dd}; the number would take that period");
+        }
+
+        if (warehouse?.Date != requested.Date)
+        {
+            errors.Add($"issueDate: Nexo moved the warehouse date to {warehouse:yyyy-MM-dd}; the KWZ would take that day");
+        }
+
+        return errors;
+    }
+
     /// <summary>Creates and saves the correction; nothing is saved unless every step succeeded.</summary>
     public static Outcome Create(Uchwyt sfera, Kind kind, CreateCorrectionRequest request, ILogger logger)
     {
@@ -270,6 +295,16 @@ public static class SalesCorrectionWriter
         if (request.IssueDate.HasValue)
         {
             dane.DataWydaniaWystawienia = request.IssueDate.Value;
+
+            // Nexo numbers by the entry date: without it ILUO ZPA 24/06/000001 (17.06.2024) became ZW 2026/12/1, entered
+            // and paid on the day of the transfer. The PA path sets it the same way.
+            dane.DataWprowadzenia = request.IssueDate.Value;
+
+            // The warehouse correction (KWZ) Nexo makes on save takes the warehouse date, which a correction inherits
+            // from the corrected document: the KWZ of ZW 2026/12/1 took the goods back on 18.04.2024, the PA's day,
+            // not on the day of the return. ZW 2024/04/1 (entered in Subiekt) has its KWZ on the return day.
+            dane.SynchronizacjaDatyMagazynowej = (byte)SposobSynchronizacjiDatyMagazynowej.Brak;
+            dane.DataMagazynowa = request.IssueDate.Value;
         }
 
         if (!string.IsNullOrEmpty(request.Notes))
@@ -287,9 +322,9 @@ public static class SalesCorrectionWriter
             }
         }
 
-        if (request.IssueDate.HasValue && dane.DataWydaniaWystawienia?.Date != request.IssueDate.Value.Date)
+        if (request.IssueDate.HasValue)
         {
-            errors.Add($"issueDate: Nexo moved the issue date to {dane.DataWydaniaWystawienia:yyyy-MM-dd}");
+            errors.AddRange(DateErrors(request.IssueDate.Value, dane.DataWydaniaWystawienia, dane.DataWprowadzenia, dane.DataMagazynowa));
         }
 
         if (kind == Kind.ReceiptReturn && errors.Count == 0)
