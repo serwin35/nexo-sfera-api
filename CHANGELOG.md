@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-04) - edits of saved documents
+- `PATCH /api/documents/{id}` opens the document through its business object (`IDokumenty.Znajdz`); it called a
+  non-existent `Edytuj` and never edited anything ("'Dokumenty' does not contain a definition for 'Edytuj'"), and read a
+  non-existent `.Dokument` (now `.Dane`). The business object is disposed after the call.
+
+### Added (2026-12-04) - recalculation of a saved FS/PA from gross
+- `POST /api/documents/{id}/recalculate-from-gross` (`lines` by LP with quantity and gross price, `expectedTotalNet`,
+  `expectedTotalGross`, `apply`): sets `OperacjePrzeliczaniaPozycji.Brutto_ID` and the line gross prices, `Przelicz()`,
+  moves a single payment to the new total (`Ustaw100Procent`), and saves only with `apply` when nothing is refused.
+  Number, dates, lines, quantities and stock stay. For the June 2024 ILUO imports saved from net before the fix above.
+
 ### Fixed (2026-12-04) - sales documents calculated from gross
 - `POST /api/documents/sales-invoice` and `POST /api/documents/receipt` with `calculatePricesFromGross` set the typed
   `Dokument.OperacjePrzeliczaniaPozycji = OperacjePrzeliczaniaPozycji.Brutto_ID` after the buyer (as the shop sale does)

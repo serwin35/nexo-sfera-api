@@ -408,3 +408,28 @@ public enum PositionConsolidationMethod
     /// <summary>Consolidate by unit and price</summary>
     ConsolidateByUnitAndPrice = 3
 }
+
+/// <summary>POST /api/documents/{id}/recalculate-from-gross: a saved FS or PA calculated again from gross.</summary>
+public class RecalculateFromGrossRequest
+{
+    /// <summary>Every line of the document by its LP, with its quantity (checked, never changed) and gross unit price.</summary>
+    public List<GrossRecalculationLine> Lines { get; set; } = new();
+
+    /// <summary>Refused (nothing saved) when the recalculated net total differs (to the grosz).</summary>
+    public decimal? ExpectedTotalNet { get; set; }
+
+    /// <summary>Refused (nothing saved) when the recalculated gross total differs (to the grosz).</summary>
+    public decimal? ExpectedTotalGross { get; set; }
+
+    /// <summary>False (default): a dry run, the changes are discarded.</summary>
+    public bool Apply { get; set; }
+}
+
+public class GrossRecalculationLine
+{
+    public int Lp { get; set; }
+
+    public decimal Quantity { get; set; }
+
+    public decimal PriceGross { get; set; }
+}

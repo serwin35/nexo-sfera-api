@@ -857,11 +857,13 @@ public class DocumentsController : ControllerBase
                     return (false, null, $"Document with ID {id} not found", new List<string>());
                 }
 
-                // Open for editing
+                // Open for editing: the business object of the saved document (IDokumenty.Znajdz). The manager has no
+                // Edytuj, so this endpoint never worked before.
                 dynamic dokument;
                 try
                 {
-                    dokument = dokumentyManager.Edytuj(encja);
+                    dokument = SavedSalesDocuments.Open(_sferaService.GetSfera(), id)
+                        ?? throw new InvalidOperationException($"Document with ID {id} not found");
                 }
                 catch (Exception ex)
                 {
@@ -869,6 +871,8 @@ public class DocumentsController : ControllerBase
                     return (false, null, $"Cannot edit document: {ex.Message}", new List<string> { ex.Message });
                 }
 
+                // Disposing the business object unsaved discards its changes.
+                using var openedDocument = dokument as IDisposable;
                 var updateErrors = new List<string>();
 
                 // Update Wystawil (text field - person who issued)
@@ -876,7 +880,7 @@ public class DocumentsController : ControllerBase
                 {
                     try
                     {
-                        dokument.Dokument.Wystawil = request.Wystawil;
+                        dokument.Dane.Wystawil = request.Wystawil;
                         _logger.LogInformation("Updated Wystawil to: {Value}", request.Wystawil);
                     }
                     catch (Exception ex)
@@ -899,7 +903,7 @@ public class DocumentsController : ControllerBase
 
                             if (pracownik != null)
                             {
-                                dokument.Dokument.WystawilaOsoba = pracownik;
+                                dokument.Dane.WystawilaOsoba = pracownik;
                                 _logger.LogInformation("Updated WystawilaOsoba to employee ID: {Id}", request.WystawilaOsobaId.Value);
                             }
                             else
@@ -924,7 +928,7 @@ public class DocumentsController : ControllerBase
                 {
                     try
                     {
-                        if (!DynamicPropertyHelper.TrySetProperty(dokument.Dokument, "Odebral", request.Odebral))
+                        if (!DynamicPropertyHelper.TrySetProperty(dokument.Dane, "Odebral", request.Odebral))
                         {
                             DynamicPropertyHelper.TrySetProperty(dokument.Dane, "Odebral", request.Odebral);
                         }
@@ -1071,7 +1075,7 @@ public class DocumentsController : ControllerBase
                     _logger.LogInformation("Successfully updated document {Id}", id);
 
                     // Return updated document
-                    var updatedDto = MapDocumentToDto(dokument.Dokument);
+                    var updatedDto = MapDocumentToDto(dokument.Dane);
                     return (true, updatedDto, "Document updated successfully", updateErrors);
                 }
                 catch (Exception ex)
@@ -6898,6 +6902,56 @@ public class DocumentsController : ControllerBase
     /// <param name="id">Source document ID</param>
     /// <param name="request">Association request with target document ID</param>
     /// <returns>Success status</returns>
+    /// <summary>
+    /// Recalculates a saved FS or PA from gross (Nexo <c>OperacjePrzeliczaniaPozycji.Brutto_ID</c>) with the gross price of
+    /// every line; the single payment follows the new total. Number, dates, lines, quantities and stock stay.
+    /// </summary>
+    /// <remarks>
+    /// Dry run unless <c>apply</c>: the changes are computed and discarded. Refused, nothing saved, when a line or quantity
+    /// differs from the request, Nexo does not keep the calculation from gross, several payments do not add up, or the totals
+    /// differ from <c>expectedTotalNet</c> / <c>expectedTotalGross</c>.
+    /// </remarks>
+    [HttpPost("{id}/recalculate-from-gross")]
+    [ProducesResponseType(typeof(ApiResponse<GrossRecalculationDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<GrossRecalculationDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<GrossRecalculationDto>), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<ApiResponse<GrossRecalculationDto>>> RecalculateFromGross(int id, [FromBody] RecalculateFromGrossRequest request)
+    {
+        GrossRecalculationDto result;
+        try
+        {
+            result = await _sferaService.ExecuteWithLockAsync(() =>
+                SavedSalesDocuments.RecalculateFromGross(_sferaService.GetSfera(), id, request));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[recalculate-from-gross] {Id}: failed; the outcome is unknown if apply was set", id);
+            return StatusCode(500, ApiResponse<GrossRecalculationDto>.Error(
+                "Recalculation failed; with apply, read the document before retrying", new List<string> { ex.Message }));
+        }
+
+        if (result.NotFound)
+        {
+            return NotFound(ApiResponse<GrossRecalculationDto>.Error(result.Refusals.First(), result.Refusals));
+        }
+
+        if (result.Refusals.Count > 0 || (request.Apply && !result.Saved))
+        {
+            var reasons = result.Refusals.Concat(result.Errors).ToList();
+            return BadRequest(new ApiResponse<GrossRecalculationDto>
+            {
+                Success = false,
+                Data = result,
+                Message = "Not recalculated; nothing saved",
+                Errors = reasons,
+            });
+        }
+
+        _logger.LogInformation("[recalculate-from-gross] {Id} {Number}: {Net}/{Gross} -> {NetAfter}/{GrossAfter}, saved {Saved}",
+            id, result.FullNumber, result.Before?.TotalNet, result.Before?.TotalGross, result.After?.TotalNet, result.After?.TotalGross, result.Saved);
+        return Ok(ApiResponse<GrossRecalculationDto>.Ok(result));
+    }
+
     [HttpPost("{id}/associate")]
     public async Task<ActionResult<ApiResponse<object>>> AssociateDocument(int id, [FromBody] DocumentAssociationRequest request)
     {
