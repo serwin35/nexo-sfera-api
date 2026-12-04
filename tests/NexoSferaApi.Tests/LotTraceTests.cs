@@ -102,4 +102,64 @@ public sealed class LotTraceTests
 
         Assert.NotNull(refusal);
     }
+
+    // WZ 32 issued 3 from two old deliveries and was returned in full the same day; WZ 34 issued 3 from PZ 2026/09/53.
+    private static readonly DateTime Day = DateTime.Parse("2026-09-18");
+
+    private static IssueFacts Returned(int id, decimal qty, int source, int wydanie = 32) =>
+        new(id, qty, Day, source, DateTime.Parse("2024-05-16"), wydanie, 3973, 1, false, false);
+
+    private static IssueFacts Reissue(decimal qty = 3, string receiptDay = "2026-09-16", int source = 53, int wydanie = 34,
+        bool reservation = false, int product = 3973) =>
+        new(129356, qty, Day, source, DateTime.Parse(receiptDay), wydanie, product, 1, reservation, false);
+
+    private static ReturnReceiptFacts Back(int id, decimal qty, int ofIssue, int? zwrot = 7, decimal taken = 0, string? day = null) =>
+        new(id, qty, day == null ? Day : DateTime.Parse(day), ofIssue, zwrot, taken);
+
+    private static string? CheckReissue(IssueFacts? reissue = null, IReadOnlyList<ReturnReceiptFacts>? returns = null,
+        IReadOnlyList<IssueFacts>? returned = null, bool reissueReturned = false) =>
+        ReturnedReissueRules.Check(
+            returned ?? new[] { Returned(1, 1, 10), Returned(2, 2, 11) },
+            returns ?? new[] { Back(101, 1, 1), Back(102, 2, 2) },
+            reissue ?? Reissue(),
+            reissueReturned);
+
+    [Fact]
+    public void AFullyReturnedPositionCanTakeOverTheReissueDelivery() => Assert.Null(CheckReissue());
+
+    [Theory]
+    [InlineData("partly returned")]
+    [InlineData("two returns")]
+    [InlineData("return taken")]
+    [InlineData("return dates differ")]
+    [InlineData("return after reissue")]
+    [InlineData("quantities differ")]
+    [InlineData("reissue receipt later")]
+    [InlineData("same position")]
+    [InlineData("other product")]
+    [InlineData("reissue reservation")]
+    [InlineData("reissue returned")]
+    [InlineData("reissue on returned delivery")]
+    [InlineData("two positions")]
+    public void AReturnedReissueSwapIsRefusedWhenItCannotBeRight(string why)
+    {
+        var refusal = why switch
+        {
+            "partly returned" => CheckReissue(returns: new[] { Back(101, 1, 1), Back(102, 1, 2) }, reissue: Reissue(qty: 3)),
+            "two returns" => CheckReissue(returns: new[] { Back(101, 1, 1, zwrot: 7), Back(102, 2, 2, zwrot: 8) }),
+            "return taken" => CheckReissue(returns: new[] { Back(101, 1, 1), Back(102, 2, 2, taken: 1) }),
+            "return dates differ" => CheckReissue(returns: new[] { Back(101, 1, 1), Back(102, 2, 2, day: "2026-09-19") }),
+            "return after reissue" => CheckReissue(returns: new[] { Back(101, 1, 1, day: "2026-09-18 10:00"), Back(102, 2, 2, day: "2026-09-18 10:00") }),
+            "quantities differ" => CheckReissue(reissue: Reissue(qty: 21)),
+            "reissue receipt later" => CheckReissue(reissue: Reissue(receiptDay: "2026-09-18 08:00")),
+            "same position" => CheckReissue(reissue: Reissue(wydanie: 32)),
+            "other product" => CheckReissue(reissue: Reissue(product: 4000)),
+            "reissue reservation" => CheckReissue(reissue: Reissue(reservation: true)),
+            "reissue returned" => CheckReissue(reissueReturned: true),
+            "reissue on returned delivery" => CheckReissue(reissue: Reissue(source: 101)),
+            _ => CheckReissue(returned: new[] { Returned(1, 1, 10), Returned(2, 2, 11, wydanie: 33) })
+        };
+
+        Assert.NotNull(refusal);
+    }
 }

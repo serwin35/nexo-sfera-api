@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `POST /api/inventory/lot-swap`: moves part of an issue from its receipt to another receipt of the same card and
   warehouse through `IWydanie.Wycofaj` / `IWydanie.Zadysponuj` and `IMagazynier.Zapisz`; dry run unless `apply`.
   Refused for reservations, a larger quantity, another card or warehouse, the same receipt, or a later receipt.
+- `POST /api/inventory/lot-swap/returned-reissue`: a position returned in full (e.g. a WZ corrected to zero) takes over
+  the delivery of its reissue and keeps its return (same `Zwrot`); the reissue takes the new return receipt. One
+  `IMagazynier`, one `Zapisz`; dry run unless `apply`.
+- `POST /api/inventory/cost-correction`: Nexo's warehouse cost correction (KK) for a warehouse and date range.
+- Writes only with `Inventory:LotSwapEnabled` and on databases listed in `Inventory:LotSwapDatabases` (empty by default).
 
 ### Added (2026-12-03) - shop sale document with an idempotency key
 - `POST /api/documents/shop-sale`: one FS (`UtworzFaktureSprzedazy`) or PA (`UtworzParagon`) for one shop order,
