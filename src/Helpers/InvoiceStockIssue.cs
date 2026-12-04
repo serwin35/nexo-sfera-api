@@ -21,7 +21,7 @@ public static class InvoiceStockIssue
     /// <summary>Listed by <c>GET /api/documents/capabilities</c> as <c>stockIssue</c>.</summary>
     public static readonly IReadOnlyList<string> SupportedEndpoints = new[] { "sales-invoice", "{id}/issue-stock" };
 
-    public static StockIssueDto Issue(Uchwyt sfera, int id, int? statusId, bool apply)
+    public static StockIssueDto Issue(Uchwyt sfera, int id, int? statusId, DateTime? warehouseDate, bool apply)
     {
         var result = new StockIssueDto { Id = id };
         var sales = sfera.DokumentySprzedazy();
@@ -91,11 +91,38 @@ public static class InvoiceStockIssue
             return result;
         }
 
-        result.Shortages = Shortages(sfera, header, stockPositions);
+        if (header.DataWydaniaWystawienia is not DateTime issued)
+        {
+            result.Refusals.Add("The invoice has no issue date.");
+            return result;
+        }
+
+        var issueDay = (warehouseDate ?? issued).Date;
+        if (warehouseDate != null)
+        {
+            // The WZ may follow the invoice (goods delivered after an invoice issued ahead, FS 2024/06/16), never precede it.
+            if (issueDay < issued.Date || issueDay > DateTime.Today)
+            {
+                result.Refusals.Add($"warehouseDate {issueDay:yyyy-MM-dd} must be between the invoice date {issued:yyyy-MM-dd} and today.");
+                return result;
+            }
+
+            if (header is not DokumentHandlowy trade)
+            {
+                result.Refusals.Add("Only a trade document carries a warehouse date (DokumentHandlowy.DataMagazynowa).");
+                return result;
+            }
+
+            trade.SynchronizacjaDatyMagazynowej = (byte)SposobSynchronizacjiDatyMagazynowej.Brak;
+            trade.DataMagazynowa = issueDay;
+        }
+
+        result.WarehouseDate = issueDay;
+        result.Shortages = Shortages(sfera, header, stockPositions, issueDay);
         if (result.Shortages.Count > 0)
         {
             // Nexo refuses such a save without a validation message (FS 2024/06/16, 4.12.2026), so say why up front.
-            result.Refusals.Add($"Not enough free stock on {header.DataWydaniaWystawienia:yyyy-MM-dd} for the WZ.");
+            result.Refusals.Add($"Not enough free stock on {issueDay:yyyy-MM-dd} for the WZ.");
             return result;
         }
 
@@ -142,16 +169,10 @@ public static class InvoiceStockIssue
         .Select(d => $"{d.Id} {d.NumerWewnetrzny.PelnaSygnatura} {d.DataWydaniaWystawienia:yyyy-MM-dd}")
         .ToList(), new List<string>());
 
-    /// <summary>Cards whose free quantity on the invoice day (<c>IMagazynier.IloscWolna</c>) is below what the invoice issues.</summary>
-    private static List<string> Shortages(Uchwyt sfera, Dokument header, IReadOnlyCollection<PozycjaDokumentu> stockPositions)
+    /// <summary>Cards whose free quantity on the issue day (<c>IMagazynier.IloscWolna</c>) is below what the invoice issues.</summary>
+    private static List<string> Shortages(Uchwyt sfera, Dokument header, IReadOnlyCollection<PozycjaDokumentu> stockPositions, DateTime day)
     {
-        if (header.DataWydaniaWystawienia is not DateTime issued)
-        {
-            return new List<string> { "The invoice has no issue date, so its free stock cannot be checked." };
-        }
-
         var magazynier = sfera.PodajObiektTypu<IMagazynier>();
-        var day = issued.Date;
         return stockPositions
             .GroupBy(p => p.AsortymentAktualny.Id)
             .Select(g =>
