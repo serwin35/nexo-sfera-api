@@ -55,6 +55,12 @@ public class CreateCorrectionRequest
     public string? Notes { get; set; }
 
     /// <summary>
+    /// Receipt return (ZW) of an existing PA only: the payment form (<c>FormaPlatnosci.Id</c>) the refund is paid by.
+    /// Without it the refund goes back by the form the receipt was paid with, when the receipt has exactly one.
+    /// </summary>
+    public int? RefundPaymentMethodId { get; set; }
+
+    /// <summary>
     /// Correction items (positions to correct)
     /// </summary>
     [Required]

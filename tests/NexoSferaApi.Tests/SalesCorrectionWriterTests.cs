@@ -208,6 +208,57 @@ public sealed class SalesCorrectionWriterTests
     {
         Assert.Equal(symbol, SalesCorrectionWriter.CorrectedSymbol(kind));
     }
+
+    [Fact]
+    public void ARefundGoesBackByTheFormTheReceiptWasPaidWith()
+    {
+        // ZPA 24/06/000001 returns PA 2024/04/30, paid by Przelewy24 / PayNow (100001).
+        Assert.Equal((100001, (string?)null), SalesCorrectionWriter.RefundForm(new[] { 100001 }, null));
+        Assert.Equal((100001, (string?)null), SalesCorrectionWriter.RefundForm(new[] { 100001, 100001 }, null));
+    }
+
+    [Fact]
+    public void AStatedRefundFormWins()
+    {
+        Assert.Equal((1, (string?)null), SalesCorrectionWriter.RefundForm(new[] { 100001 }, 1));
+    }
+
+    [Theory]
+    [InlineData(new int[0], "no payment form")]
+    [InlineData(new[] { 1, 100001 }, "2 payment forms")]
+    public void WithoutOneFormTheRefundFormMustBeStated(int[] forms, string reason)
+    {
+        var (formId, error) = SalesCorrectionWriter.RefundForm(forms, null);
+
+        Assert.Null(formId);
+        Assert.Contains(reason, error);
+        Assert.StartsWith("refundPaymentMethodId:", error);
+    }
+
+    [Theory]
+    [InlineData(199.73, 199.73, true)]
+    [InlineData(-199.73, 199.73, true)]
+    [InlineData(199.73, -199.73, true)]
+    [InlineData(0, 199.73, false)]
+    [InlineData(100, 199.73, false)]
+    [InlineData(0, 0, false)]
+    public void TheRefundMustCoverTheAmountToRefund(double paid, double toRefund, bool covered)
+    {
+        var mismatch = SalesCorrectionWriter.RefundMismatch((decimal)paid, (decimal)toRefund);
+
+        Assert.Equal(covered, mismatch == null);
+    }
+
+    [Fact]
+    public void AnInvoiceCorrectionRefusesARefundForm()
+    {
+        var request = Request(Line(Boots.Id, -1m));
+        request.RefundPaymentMethodId = 1;
+
+        Assert.Contains(SalesCorrectionWriter.CheckRequest(request, SalesCorrectionWriter.Kind.InvoiceCorrection),
+            e => e.StartsWith("refundPaymentMethodId:"));
+        Assert.Empty(SalesCorrectionWriter.CheckRequest(request, SalesCorrectionWriter.Kind.ReceiptReturn));
+    }
 }
 
 /// <summary>The request checks of a correction of an existing document run before the SDK is touched.</summary>
