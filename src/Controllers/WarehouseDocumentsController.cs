@@ -353,12 +353,13 @@ public class WarehouseDocumentsController : ControllerBase
     }
 
     /// <summary>
-    /// Moves a saved external receipt (PZ) to an earlier day of the same month, so its goods are in stock from that day.
+    /// Dates a saved external receipt (PZ) on the day its goods entered stock (<c>Przychody.Data</c>).
     /// </summary>
     /// <remarks>
-    /// For a PZ dated after the goods were already sold (PZ MG/2024/07/38 of 16.07.2024 vs PA 24/07/000014 of 15.07.2024).
-    /// Dry run unless <c>apply</c>. Refused for a later day (issues in between could lose their stock), another month (the
-    /// number carries it) or a document other than PZ. Only <c>DataWydaniaWystawienia</c> changes.
+    /// A header date does not move stock: Nexo keeps the receipts' and the primary cost's own dates, so a PZ moved to
+    /// another day leaves its goods where they were (PZ MG/2024/07/38, 4.12.2026). This only brings a header back in line
+    /// with its stock. Dry run unless <c>apply</c>. Refused for any other day, another month (the number carries it), a PZ
+    /// whose receipts have several dates or none, or a document other than PZ. Only <c>DataWydaniaWystawienia</c> changes.
     /// </remarks>
     [HttpPost("{id}/receipt-date")]
     [ProducesResponseType(typeof(ApiResponse<ReceiptDateDto>), StatusCodes.Status200OK)]

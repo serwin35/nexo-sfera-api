@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-04) - `receipt-date` only follows the stock date
+- `POST /api/warehouse-documents/{id}/receipt-date` no longer claims to move stock: the PZ header date
+  (`DataWydaniaWystawienia`) does not move Nexo's stock receipts (`Przychody.Data`) or the primary receipt cost
+  (`KosztyPrzyjec.Data`), in the SDK or in Subiekt. PZ MG/2024/07/38 moved to 15.07.2024 kept its D4 in stock from
+  16.07 only. The endpoint now accepts only the day the PZ's goods entered stock (`stockDates` in the answer), so it
+  brings a drifted header back in line and never moves the two apart.
+
 ### Added (2026-12-04) - move a PZ to an earlier day of its month
 - `POST /api/warehouse-documents/{id}/receipt-date` with `{date, apply}` sets `Dokument.DataWydaniaWystawienia` of a
   saved external receipt (PZ), so its goods are in stock from that day. Dry run unless `apply`. Refused for a later day

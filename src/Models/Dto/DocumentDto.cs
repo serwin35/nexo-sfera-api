@@ -570,6 +570,8 @@ public class ReceiptDateDto
     public DateTime? IssueDateAfter { get; set; }
     /// <summary>Entry date (<c>DataWprowadzenia</c>), left as it is.</summary>
     public DateTime? EntryDate { get; set; }
+    /// <summary>Distinct days the PZ's goods entered stock (<c>Przychody.Data</c>); the header may only take that day.</summary>
+    public List<DateTime> StockDates { get; set; } = new();
     public bool? CanSave { get; set; }
     public bool Saved { get; set; }
     public List<string> Refusals { get; set; } = new();
