@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-04) - a receipt return (ZW) pays its refund
+- `POST /api/documents/receipt-return` with `originalDocumentId` was refused on save: "Suma płatności (0,00 PLN) nie
+  jest równa kwocie do zwrotu (199,73 PLN) na dokumencie" (ILUO ZPA 24/06/000001). The return had no payment.
+- The ZW now gets an immediate payment of the whole amount to refund, by the payment form the corrected PA was paid
+  with (as ZW 2024/04/1 went back by Przelewy24 like PA 2024/02/23), or by `refundPaymentMethodId` when stated. A PA
+  paid by several forms, or by none, needs `refundPaymentMethodId`. The payment is read back and must equal the amount
+  to refund before the save; otherwise nothing is saved and the reason is returned.
+- `refundPaymentMethodId` on an invoice correction (KFS) is refused by name.
+
 ### Fixed (2026-12-04) - lot swap takes the KK's correction out instead of re-pointing it
 - Re-pointing a cost-correction row (previous entry) is refused by Nexo: only the KK's own business object may change
   `KorektaKosztowRuchuMagazynowego.Rozchod` ("Modyfikacja pola Rozchod encji KorektaKosztowRuchuMagazynowego nie

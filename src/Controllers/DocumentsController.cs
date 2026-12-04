@@ -5948,7 +5948,7 @@ public class DocumentsController : ControllerBase
     private async Task<ActionResult<ApiResponse<CorrectionDto>>> CreateTypedSalesCorrection(CreateCorrectionRequest request,
         SalesCorrectionWriter.Kind kind)
     {
-        var requestErrors = SalesCorrectionWriter.CheckRequest(request);
+        var requestErrors = SalesCorrectionWriter.CheckRequest(request, kind);
         if (requestErrors.Count > 0)
         {
             return BadRequest(ApiResponse<CorrectionDto>.Error("The correction request cannot be applied", requestErrors));

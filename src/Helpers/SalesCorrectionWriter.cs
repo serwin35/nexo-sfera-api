@@ -64,9 +64,14 @@ public static class SalesCorrectionWriter
     /// Checks that need no SDK: there are lines, each names one position, and no line asks for a field this path
     /// cannot apply. Returns the errors (empty when the request may go on).
     /// </summary>
-    public static List<string> CheckRequest(CreateCorrectionRequest request)
+    public static List<string> CheckRequest(CreateCorrectionRequest request, Kind? kind = null)
     {
         var errors = new List<string>();
+        if (kind == Kind.InvoiceCorrection && request.RefundPaymentMethodId.HasValue)
+        {
+            errors.Add("refundPaymentMethodId: applies to a receipt return (ZW) only");
+        }
+
         if (!string.IsNullOrWhiteSpace(request.CorrectionReason))
         {
             errors.Add("correctionReason: not applied to a correction of an existing document yet; leave it empty");
@@ -188,6 +193,44 @@ public static class SalesCorrectionWriter
         return (plan, errors);
     }
 
+    /// <summary>
+    /// The payment form a receipt return refunds by: the stated one, else the one form the receipt was paid with
+    /// (ILUO ZPA 24/04/000001 = ZW 2024/04/1 went back by Przelewy24, like PA 2024/02/23). Returns the form id, or why
+    /// none can be chosen.
+    /// </summary>
+    public static (int? FormId, string? Error) RefundForm(IReadOnlyCollection<int> receiptFormIds, int? requested)
+    {
+        if (requested.HasValue)
+        {
+            return (requested, null);
+        }
+
+        var forms = receiptFormIds.Distinct().ToList();
+        return forms.Count switch
+        {
+            1 => (forms[0], null),
+            0 => (null, "refundPaymentMethodId: the corrected receipt has no payment form; name the refund's"),
+            _ => (null, $"refundPaymentMethodId: the corrected receipt was paid by {forms.Count} payment forms " +
+                        $"({string.Join(", ", forms)}); name the refund's"),
+        };
+    }
+
+    /// <summary>
+    /// The refund must equal the amount to refund: Nexo refuses the save otherwise ("Suma płatności (0,00 PLN) nie jest
+    /// równa kwocie do zwrotu"). Compared without sign, as the SDK may keep either sign on a return. Null when it does.
+    /// </summary>
+    public static string? RefundMismatch(decimal paid, decimal toRefund)
+    {
+        if (toRefund == 0m)
+        {
+            return "refund: the receipt return has nothing to refund before the save";
+        }
+
+        return Math.Abs(Math.Abs(paid) - Math.Abs(toRefund)) < 0.005m
+            ? null
+            : $"refund: payments {Math.Abs(paid):0.00} differ from the amount to refund {Math.Abs(toRefund):0.00}";
+    }
+
     /// <summary>Creates and saves the correction; nothing is saved unless every step succeeded.</summary>
     public static Outcome Create(Uchwyt sfera, Kind kind, CreateCorrectionRequest request, ILogger logger)
     {
@@ -249,6 +292,11 @@ public static class SalesCorrectionWriter
             errors.Add($"issueDate: Nexo moved the issue date to {dane.DataWydaniaWystawienia:yyyy-MM-dd}");
         }
 
+        if (kind == Kind.ReceiptReturn && errors.Count == 0)
+        {
+            errors.AddRange(AddRefund(sfera, korekta, original, request.RefundPaymentMethodId));
+        }
+
         // A KFS of a paper (non-KSeF) invoice stays paper: the SDK does not document that a correction takes the form of
         // the corrected invoice, so it is set here, guarded and read back like invoiceForm on sales-invoice.
         string? carriedForm = kind == Kind.InvoiceCorrection ? InvoiceForm.CarriedToCorrection(original.FormaFaktury) : null;
@@ -282,5 +330,43 @@ public static class SalesCorrectionWriter
 
         logger.LogInformation("[{Tag}] Created a correction of document {OriginalId}, {Lines} line(s)", tag, id, plan.Count);
         return new Outcome { Document = dane, Message = $"{tag} created successfully" };
+    }
+
+    /// <summary>
+    /// Pays the refund of a receipt return at once, by <see cref="RefundForm"/>, and checks it covers the amount to
+    /// refund. Returns the reasons it could not (empty when the refund is in place).
+    /// </summary>
+    private static List<string> AddRefund(Uchwyt sfera, IKorektaDokumentuSprzedazy korekta, DokumentDS original, int? requested)
+    {
+        var receiptForms = original.PlatnosciDokumentow
+            .Select(p => SdkMember.Read(() => p.FormaPlatnosci == null ? (int?)null : p.FormaPlatnosci.Id, null))
+            .Where(formId => formId.HasValue)
+            .Select(formId => formId!.Value)
+            .ToList();
+        var (chosen, error) = RefundForm(receiptForms, requested);
+        if (error != null)
+        {
+            return new List<string> { error };
+        }
+
+        var form = sfera.FormyPlatnosci().Dane.Wszystkie().FirstOrDefault(f => f.Id == chosen);
+        if (form == null)
+        {
+            return new List<string> { $"refundPaymentMethodId: payment form {chosen} not found" };
+        }
+
+        if (!korekta.Platnosci.CzyMoznaDodacPlatnosc(form))
+        {
+            return new List<string> { $"refundPaymentMethodId: Nexo does not allow payment form {form.Nazwa} ({form.Id}) on this receipt return" };
+        }
+
+        // Totals first, so the payment (no amount given) takes the whole amount to refund.
+        (korekta as IPrzelicz)?.Przelicz();
+        var added = korekta.Platnosci.DodajPlatnoscNatychmiastowa(form);
+
+        // Read back like ShopSaleCreator: the collection may not list the new payment before the save.
+        var payments = korekta.Dane.PlatnosciDokumentow.Concat(new[] { added }).Distinct().ToList();
+        var mismatch = RefundMismatch(payments.Sum(p => p.KwotaDokumentu), korekta.Dane.KwotaDoZaplaty);
+        return mismatch == null ? new List<string>() : new List<string> { mismatch };
     }
 }
