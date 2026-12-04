@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-04) - lot swap moves a reservation row
+- `POST /api/inventory/lot-swap` takes a reservation row (e.g. of a ZK, `IsReservation` in lot-trace) when the request
+  says `moveReservation: true`. It goes through `IRezerwacja.Wycofaj` / `Zadysponuj(ilość, przychód, data)`: the
+  reservation keeps its document position, quantity and date; only the delivery it holds changes. The same checks as
+  for an issue apply (earlier target, enough left on it, same card and warehouse, no session disposition).
+- Without the flag a reservation row is refused as before, and an issue that realizes a reservation (a WZ from a ZK)
+  stays refused with it. The dry run reports `isReservation`.
+- Case: ZK 2026/07/3 (16.07.2026, internal) reserved 17 of DMSUDKS00023_01GL on PW MG/2024/04/26, so a 2024 receipt
+  (ILUO PA 24/07/000055) had none of the stock physically there.
 ### Fixed (2026-12-04) - a back-dated correction keeps its number period and KWZ day
 - A typed KFS/ZW set only the issue date. Nexo numbers by the entry date (`DataWprowadzenia`) and dates the KWZ it
   makes by the warehouse date (`DataMagazynowa`, inherited from the corrected document): ILUO ZPA 24/06/000001

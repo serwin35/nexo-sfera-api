@@ -255,6 +255,7 @@ public class InventoryLotSwapController : ControllerBase
                     CostCorrectionRows = rozchod.KorektyKosztowRuchuMagazynowego.Count,
                     CostCorrectionAmount = rozchod.KorektyKosztowRuchuMagazynowego.Sum(k => k.KorektaKosztu),
                     CostCorrections = CostCorrectionsOf(rozchod),
+                    IsReservation = rozchod.Wydanie == null && rozchod.Rezerwacja != null,
                     Applied = false
                 };
 
@@ -280,7 +281,8 @@ public class InventoryLotSwapController : ControllerBase
                     wasReturned: magazynier.Dane.Przychody().Any(p => p.RozchodZrodlowy.Id == issueId),
                     isSessionDisposition: rozchod.SesjaRezerwujaca != null,
                     targetFree: dto.ToReceiptFree.Value,
-                    costCorrectionRows: dto.CostCorrectionRows);
+                    costCorrectionRows: dto.CostCorrectionRows,
+                    moveReservation: request.MoveReservation);
                 if (refusal != null)
                 {
                     return LotSwapOutcome.Refused(400, refusal, dto);
@@ -314,13 +316,24 @@ public class InventoryLotSwapController : ControllerBase
                     dto.WithdrawnCostCorrections = true;
                 }
 
-                var wydanieEntity = LoadWydanie(magazynier, rozchod.Wydanie!.Id);
-                var wydanie = magazynier.Znajdz(wydanieEntity);
                 InsERT.Moria.ModelDanych.Rozchod? created = null;
                 try
                 {
-                    wydanie.Wycofaj(request.Quantity, InMemory(RowOf(wydanie.Dane, issueId)), true);
-                    created = wydanie.Zadysponuj(request.Quantity, target, rozchod.Data);
+                    if (dto.IsReservation)
+                    {
+                        // A reservation row (e.g. of a ZK) moves the same way: the reservation keeps its document
+                        // position, quantity and date; only the delivery it holds changes.
+                        var rezerwacja = magazynier.Znajdz(LoadRezerwacja(magazynier, rozchod.Rezerwacja!.Id));
+                        rezerwacja.Wycofaj(request.Quantity, InMemory(ReservationRowOf(rezerwacja.Dane, issueId)), true, false);
+                        created = rezerwacja.Zadysponuj(request.Quantity, target, rozchod.Data);
+                    }
+                    else
+                    {
+                        var wydanie = magazynier.Znajdz(LoadWydanie(magazynier, rozchod.Wydanie!.Id));
+                        wydanie.Wycofaj(request.Quantity, InMemory(RowOf(wydanie.Dane, issueId)), true);
+                        created = wydanie.Zadysponuj(request.Quantity, target, rozchod.Data);
+                    }
+
                     if (!magazynier.Zapisz())
                     {
                         throw new InvalidOperationException("IMagazynier.Zapisz returned false");
@@ -664,6 +677,17 @@ public class InventoryLotSwapController : ControllerBase
         magazynier.Dane.Wydania("Rozchody", "Rozchody.PrzychodZrodlowy", "Rozchody.Przychody", "Rozchody.Magazyn")
             .First(w => w.Id == wydanieId);
 
+    /// <summary>A reservation with its rows and their source receipts loaded.</summary>
+    private static InsERT.Moria.ModelDanych.Rezerwacja LoadRezerwacja(InsERT.Moria.EgzekutorMagazynowy.IMagazynier magazynier, int rezerwacjaId) =>
+        magazynier.Dane.Rezerwacje("Rozchody", "Rozchody.PrzychodZrodlowy", "Rozchody.Magazyn")
+            .First(r => r.Id == rezerwacjaId);
+
+    /// <summary>A row of a reservation as the executor's context holds it (pass <c>IRezerwacja.Dane</c>).</summary>
+    private static InsERT.Moria.ModelDanych.Rozchod ReservationRowOf(InsERT.Moria.ModelDanych.Rezerwacja rezerwacja, int rowId) =>
+        rezerwacja.Rozchody.FirstOrDefault(r => r.Id == rowId)
+        ?? throw new InvalidOperationException(
+            $"Row {rowId} is not among the {rezerwacja.Rozchody.Count} loaded rows of Rezerwacja {rezerwacja.Id}");
+
     /// <summary>A row of an issue as the executor's context holds it (pass <c>IWydanie.Dane</c>).</summary>
     private static InsERT.Moria.ModelDanych.Rozchod RowOf(InsERT.Moria.ModelDanych.Wydanie wydanie, int issueId) =>
         wydanie.Rozchody.FirstOrDefault(r => r.Id == issueId)
@@ -815,11 +839,18 @@ public static class LotSwapRules
     public static string? Check(bool issueIsWarehouseIssue, decimal issueQuantity, decimal quantity, bool sameProduct,
         bool sameWarehouse, bool sameReceipt, DateTime issueDate, DateTime targetDate, bool hasSourceReceipt = true,
         bool belongsToReservation = false, bool wasReturned = false, bool isSessionDisposition = false,
-        decimal? targetFree = null, int costCorrectionRows = 0)
+        decimal? targetFree = null, int costCorrectionRows = 0, bool moveReservation = false)
     {
-        if (!issueIsWarehouseIssue)
+        // A row without a warehouse issue that belongs to a reservation is the reservation itself (e.g. of a ZK).
+        var isReservationRow = !issueIsWarehouseIssue && belongsToReservation;
+        if (!issueIsWarehouseIssue && !isReservationRow)
         {
-            return "The issue is not part of a warehouse issue (it may be a reservation); only issues of WZ/RW/FS... can be swapped";
+            return "The issue is not part of a warehouse issue or a reservation; only issues of WZ/RW/FS... and reservations can be swapped";
+        }
+
+        if (isReservationRow && !moveReservation)
+        {
+            return "The row is a reservation (e.g. of a ZK); send moveReservation=true to move it to the target delivery";
         }
 
         if (!hasSourceReceipt)
@@ -827,7 +858,7 @@ public static class LotSwapRules
             return "The issue has no source receipt";
         }
 
-        if (belongsToReservation)
+        if (belongsToReservation && !isReservationRow)
         {
             return "The issue realizes a reservation (e.g. a WZ from a ZK); withdrawing it could give the quantity back to the reservation";
         }
@@ -1080,6 +1111,11 @@ public class LotSwapRequest
     /// out first. Run cost-correction for the issue day afterwards.
     /// </summary>
     public bool WithdrawCostCorrections { get; set; }
+    /// <summary>
+    /// Needed when the row is a reservation (e.g. of a ZK) rather than an issue: it moves to the target delivery and
+    /// keeps its document position, quantity and date.
+    /// </summary>
+    public bool MoveReservation { get; set; }
 }
 
 public class LotSwapResultDto
@@ -1094,6 +1130,8 @@ public class LotSwapResultDto
     public decimal Quantity { get; set; }
     /// <summary>What is left on the target receipt before the swap.</summary>
     public decimal? ToReceiptFree { get; set; }
+    /// <summary>The row is a reservation (e.g. of a ZK), not an issue.</summary>
+    public bool IsReservation { get; set; }
     /// <summary>Cost corrections (KK rows) on the issue.</summary>
     public int CostCorrectionRows { get; set; }
     /// <summary>Sum of those corrections, in the document currency.</summary>

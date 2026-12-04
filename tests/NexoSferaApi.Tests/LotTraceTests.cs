@@ -59,9 +59,30 @@ public sealed class LotTraceTests
     private static string? Check(bool issue = true, decimal issueQty = 2, decimal qty = 2, bool product = true,
         bool warehouse = true, bool same = false, string issueDay = "2026-02-17 10:00", string targetDay = "2026-02-16 09:00",
         bool source = true, bool reservation = false, bool returned = false, bool session = false, decimal? free = 5,
-        int corrections = 0) =>
+        int corrections = 0, bool moveReservation = false) =>
         LotSwapRules.Check(issue, issueQty, qty, product, warehouse, same, DateTime.Parse(issueDay), DateTime.Parse(targetDay),
-            source, reservation, returned, session, free, corrections);
+            source, reservation, returned, session, free, corrections, moveReservation);
+
+    // ZK 2026/07/3 (16.07.2026) reserved 17 of DMSUDKS00023_01GL on PW MG/2024/04/26, so PA 24/07/000055 had none.
+    [Fact]
+    public void AReservationRowMovesWhenAskedTo() =>
+        Assert.Null(Check(issue: false, reservation: true, moveReservation: true));
+
+    [Fact]
+    public void AReservationRowStaysWithoutTheFlag() =>
+        Assert.Contains("moveReservation=true", Check(issue: false, reservation: true));
+
+    [Fact]
+    public void AnIssueRealizingAReservationStaysEvenWithTheFlag() =>
+        Assert.Contains("realizes a reservation", Check(issue: true, reservation: true, moveReservation: true));
+
+    [Fact]
+    public void AReservationRowFollowsTheIssueRules()
+    {
+        Assert.NotNull(Check(issue: false, reservation: true, moveReservation: true, targetDay: "2026-02-18"));
+        Assert.NotNull(Check(issue: false, reservation: true, moveReservation: true, free: 1));
+        Assert.NotNull(Check(issue: false, reservation: true, moveReservation: true, session: true));
+    }
 
     // WZ MG/2026/04/6, issue 126249: a KK row points at it, so Nexo refused the delete that Wycofaj makes.
     [Fact]
