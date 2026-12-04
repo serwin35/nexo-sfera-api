@@ -21,10 +21,14 @@ public static class InvoiceForm
     public const string Field = "invoiceForm";
 
     /// <summary>Endpoints (relative to <c>/api/documents</c>) that apply <see cref="Field"/>.</summary>
-    public static readonly IReadOnlyList<string> SupportedEndpoints = new[] { "sales-invoice" };
+    public static readonly IReadOnlyList<string> SupportedEndpoints = new[] { "sales-invoice", "shop-sale" };
 
-    /// <summary>Error for an endpoint that cannot apply <see cref="Field"/>.</summary>
-    public static readonly string Unsupported = $"{Field} is supported only by POST /api/documents/sales-invoice";
+    /// <summary>
+    /// Error for an endpoint that cannot apply <see cref="Field"/>. It starts with the text of the time when only
+    /// sales-invoice applied it ("… only by POST /api/documents/sales-invoice"), which clients may match.
+    /// </summary>
+    public static readonly string Unsupported =
+        $"{Field} is supported only by POST /api/documents/{string.Join(" and POST /api/documents/", SupportedEndpoints)}";
 
     public const string CannotTakeForm = Field + ": this invoice cannot take a form (OkreslaFormeFaktury is false)";
 

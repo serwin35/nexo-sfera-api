@@ -19,7 +19,16 @@ public sealed class NexoApiFactory : WebApplicationFactory<Program>
     private readonly bool _connectionWritesEnabled;
     private readonly string _environmentName;
 
-    public NexoApiFactory(
+    /// <summary>
+    /// The class fixture: every flag off, environment Testing. xUnit 2 builds a fixture only through its single public
+    /// constructor and cannot fill optional parameters, so the flags have their own constructor below.
+    /// </summary>
+    public NexoApiFactory()
+        : this(diagnosticsEnabled: false)
+    {
+    }
+
+    internal NexoApiFactory(
         bool diagnosticsEnabled = false,
         bool diagnosticWritesEnabled = false,
         bool swaggerEnabled = false,

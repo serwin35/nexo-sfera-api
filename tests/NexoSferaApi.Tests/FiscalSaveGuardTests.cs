@@ -42,6 +42,7 @@ public sealed class FiscalSaveGuardTests
         ("Controllers/WarehouseDocumentsController.cs", "CreateRWFromOrder"),
         ("Mcp/Tools/DocumentTools.cs", "CreateSalesInvoice"),
         ("Mcp/Tools/DocumentTools.cs", "CreateReceipt"),
+        ("Helpers/ShopSaleCreator.cs", "Create"),
     };
 
     private static readonly Regex LogStatement = new(@"\b_?logger\.", RegexOptions.CultureInvariant);
