@@ -390,3 +390,13 @@ public class CreateRwFromOrderRequest
 
     public bool ReserveNumber { get; set; } = false;
 }
+
+/// <summary>POST /api/warehouse-documents/{id}/receipt-date: move a saved PZ to an earlier day of its month.</summary>
+public class ReceiptDateRequest
+{
+    /// <summary>The new issue date of the PZ: earlier than its current date, same month.</summary>
+    public DateTime Date { get; set; }
+
+    /// <summary>False (default): a dry run, the change is discarded.</summary>
+    public bool Apply { get; set; }
+}

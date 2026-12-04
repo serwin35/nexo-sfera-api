@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-04) - move a PZ to an earlier day of its month
+- `POST /api/warehouse-documents/{id}/receipt-date` with `{date, apply}` sets `Dokument.DataWydaniaWystawienia` of a
+  saved external receipt (PZ), so its goods are in stock from that day. Dry run unless `apply`. Refused for a later day
+  (issues in between could lose their stock), another month (the number carries it) or a document other than PZ; the
+  entry date stays. For PZ MG/2024/07/38 (16.07.2024), whose only D4 was sold on PA 24/07/000014 of 15.07.2024 (owner
+  4.12.2026).
+
 ### Fixed (2026-12-04) - sales lines take the VAT rate the request names
 - `POST /api/documents/sales-invoice` and `POST /api/documents/receipt` set each line's `vatRate`
   (`PozycjaDokumentu.StawkaVat`, before its price) instead of ignoring it. Nexo then used the product card's rate, so a
