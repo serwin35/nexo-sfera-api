@@ -57,31 +57,46 @@ public sealed class LotTraceTests
     }
 
     private static string? Check(bool issue = true, decimal issueQty = 2, decimal qty = 2, bool product = true,
-        bool warehouse = true, bool same = false, string issueDay = "2026-02-17", string targetDay = "2026-02-16") =>
-        LotSwapRules.Check(issue, issueQty, qty, product, warehouse, same, DateTime.Parse(issueDay), DateTime.Parse(targetDay));
+        bool warehouse = true, bool same = false, string issueDay = "2026-02-17 10:00", string targetDay = "2026-02-16 09:00",
+        bool source = true, bool reservation = false, bool returned = false, bool session = false, decimal? free = 5) =>
+        LotSwapRules.Check(issue, issueQty, qty, product, warehouse, same, DateTime.Parse(issueDay), DateTime.Parse(targetDay),
+            source, reservation, returned, session, free);
 
     [Fact]
     public void ASwapToAnEarlierReceiptOfTheSameCardPasses() => Assert.Null(Check());
 
     [Fact]
-    public void ASwapToTheSameDayReceiptPasses() => Assert.Null(Check(targetDay: "2026-02-17"));
+    public void ASwapToAnEarlierTimeTheSameDayPasses() => Assert.Null(Check(targetDay: "2026-02-17 08:00"));
+
+    [Fact]
+    public void ASwapToALaterTimeTheSameDayIsRefused() => Assert.NotNull(Check(targetDay: "2026-02-17 11:00"));
 
     [Theory]
-    [InlineData("reservation")]
+    [InlineData("not an issue")]
     [InlineData("too much")]
     [InlineData("other product")]
     [InlineData("other warehouse")]
     [InlineData("same receipt")]
     [InlineData("later receipt")]
+    [InlineData("no source")]
+    [InlineData("realizes a reservation")]
+    [InlineData("returned")]
+    [InlineData("session disposition")]
+    [InlineData("target short")]
     public void ASwapIsRefusedWhenItCannotBeRight(string why)
     {
         var refusal = why switch
         {
-            "reservation" => Check(issue: false),
+            "not an issue" => Check(issue: false),
             "too much" => Check(qty: 3),
             "other product" => Check(product: false),
             "other warehouse" => Check(warehouse: false),
             "same receipt" => Check(same: true),
+            "no source" => Check(source: false),
+            "realizes a reservation" => Check(reservation: true),
+            "returned" => Check(returned: true),
+            "session disposition" => Check(session: true),
+            "target short" => Check(free: 1),
             _ => Check(targetDay: "2026-02-18")
         };
 

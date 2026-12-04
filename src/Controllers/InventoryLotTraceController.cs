@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.SqlClient;
+using NexoSferaApi.Filters;
 using NexoSferaApi.Models.Responses;
 using NexoSferaApi.Services;
 
@@ -46,8 +47,8 @@ SELECT ro.Id, ro.Data, ro.Ilosc, ro.PrzychodZrodlowy_Id, ro.Wydanie_Id, ro.Rezer
        (SELECT STRING_AGG(d.NumerWewnetrzny_PelnaSygnatura, ', ')
           FROM {Schema}.PozycjeDokumentu pd
           JOIN {Schema}.Dokumenty d ON d.Id = pd.Dokument_Id
-         WHERE ro.Rezerwacja_Id IS NOT NULL
-           AND (pd.Rezerwacja_Id = ro.Rezerwacja_Id OR pd.RezerwacjaDopelniajaca_Id = ro.Rezerwacja_Id)) AS DokumentyRezerwacji
+         WHERE ro.Rezerwacja_Id IS NOT NULL AND pd.Rezerwacja_Id = ro.Rezerwacja_Id) AS DokumentyRezerwacji,
+       ro.SesjaRezerwujaca
   FROM {Schema}.Rozchody ro
   JOIN {Schema}.Asortymenty a ON a.Id = ro.Asortyment_Id
   JOIN {Schema}.Magazyny m ON m.Id = ro.Magazyn_Id
@@ -132,7 +133,8 @@ SELECT ro.Id, ro.Data, ro.Ilosc, ro.PrzychodZrodlowy_Id, ro.Wydanie_Id, ro.Rezer
                             SourceReceiptId = reader.IsDBNull(3) ? null : reader.GetInt32(3),
                             IssueDocuments = reader.IsDBNull(6) ? null : reader.GetString(6),
                             ReservationDocuments = reader.IsDBNull(7) ? null : reader.GetString(7),
-                            IsReservation = !reader.IsDBNull(5) && reader.IsDBNull(4)
+                            IsReservation = !reader.IsDBNull(5) && reader.IsDBNull(4),
+                            ReservingSession = reader.IsDBNull(8) ? null : Convert.ToString(reader.GetValue(8), System.Globalization.CultureInfo.InvariantCulture)
                         });
                     }
                 }
@@ -178,7 +180,11 @@ public class InventoryLotSwapController : ControllerBase
     }
 
     /// <summary>Move an issue from one delivery to another (dry run unless apply=true).</summary>
+    /// <remarks>Off unless <c>Inventory:LotSwapEnabled=true</c>: each apply changes an existing production document's
+    /// warehouse issue and needs the owner's order for that document. Document cost fields
+    /// (<c>PozycjeDokumentu.KosztMagazynowy</c>) are not recalculated by the executor.</remarks>
     [HttpPost("lot-swap")]
+    [ConfigurationFlag("Inventory:LotSwapEnabled")]
     [ProducesResponseType(typeof(ApiResponse<LotSwapResultDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<LotSwapResultDto>>> SwapLot([FromBody] LotSwapRequest request)
     {
@@ -193,7 +199,7 @@ public class InventoryLotSwapController : ControllerBase
             {
                 var sfera = _sferaService.GetSfera();
                 var magazynier = sfera.PodajObiektTypu<InsERT.Moria.EgzekutorMagazynowy.IMagazynier>();
-                var rozchod = magazynier.Dane.Rozchody("Wydanie", "PrzychodZrodlowy", "Asortyment", "Magazyn")
+                var rozchod = magazynier.Dane.Rozchody("Wydanie", "PrzychodZrodlowy", "Asortyment", "Magazyn", "Rezerwacja")
                     .FirstOrDefault(r => r.Id == request.IssueId);
                 if (rozchod == null)
                 {
@@ -220,6 +226,14 @@ public class InventoryLotSwapController : ControllerBase
                     Applied = false
                 };
 
+                var issueId = rozchod.Id;
+                var targetId = target.Id;
+                // A return of an issue is a new Przychody row, so what is left on the target is its quantity minus
+                // every issue (or disposition) that took from it.
+                var targetTaken = magazynier.Dane.Rozchody().Where(r => r.PrzychodZrodlowy.Id == targetId)
+                    .Select(r => (decimal?)r.Ilosc).Sum() ?? 0m;
+                dto.ToReceiptFree = target.Ilosc - targetTaken;
+
                 var refusal = LotSwapRules.Check(
                     issueIsWarehouseIssue: rozchod.Wydanie != null,
                     issueQuantity: rozchod.Ilosc,
@@ -228,7 +242,12 @@ public class InventoryLotSwapController : ControllerBase
                     sameWarehouse: rozchod.Magazyn?.Id == target.Magazyn?.Id,
                     sameReceipt: rozchod.PrzychodZrodlowy?.Id == target.Id,
                     issueDate: rozchod.Data,
-                    targetDate: target.Data);
+                    targetDate: target.Data,
+                    hasSourceReceipt: rozchod.PrzychodZrodlowy != null,
+                    belongsToReservation: rozchod.Rezerwacja != null,
+                    wasReturned: magazynier.Dane.Przychody().Any(p => p.RozchodZrodlowy.Id == issueId),
+                    isSessionDisposition: rozchod.SesjaRezerwujaca != null,
+                    targetFree: dto.ToReceiptFree.Value);
                 if (refusal != null)
                 {
                     return LotSwapOutcome.Refused(400, refusal, dto);
@@ -240,14 +259,39 @@ public class InventoryLotSwapController : ControllerBase
                     return LotSwapOutcome.Done(dto);
                 }
 
+                _logger.LogWarning("LOT SWAP apply: issue {IssueId} ({IssueDate:o}) {Quantity} from receipt {From} ({FromDate:o}) to receipt {To} ({ToDate:o})",
+                    issueId, rozchod.Data, request.Quantity, rozchod.PrzychodZrodlowy!.Id, rozchod.PrzychodZrodlowy.Data, targetId, target.Data);
                 var wydanie = magazynier.Znajdz(rozchod.Wydanie);
-                wydanie.Wycofaj(request.Quantity, rozchod.PrzychodZrodlowy, rozchod.Data);
-                wydanie.Zadysponuj(request.Quantity, target, rozchod.Data);
-                if (!magazynier.Zapisz())
+                InsERT.Moria.ModelDanych.Rozchod? created = null;
+                try
                 {
-                    return LotSwapOutcome.Refused(409, "Nexo did not save the change (IMagazynier.Zapisz returned false); nothing was changed", dto);
+                    wydanie.Wycofaj(request.Quantity, rozchod.PrzychodZrodlowy, rozchod.Data);
+                    created = wydanie.Zadysponuj(request.Quantity, target, rozchod.Data);
+                    if (!magazynier.Zapisz())
+                    {
+                        throw new InvalidOperationException("IMagazynier.Zapisz returned false");
+                    }
+                }
+                catch (Exception)
+                {
+                    // Release a disposition made for this session so it cannot hold the target receipt or be saved
+                    // by a later Zapisz; then the bridge log and a lot-trace read show what stayed.
+                    if (created != null)
+                    {
+                        try
+                        {
+                            sfera.PodajObiektTypu<InsERT.Moria.EgzekutorMagazynowy.IEgzekutor>().AnulujDyspozycje(created);
+                        }
+                        catch (Exception cleanup)
+                        {
+                            _logger.LogError(cleanup, "LOT SWAP cleanup failed for issue {IssueId}: reconnect the bridge and check lot-trace", issueId);
+                        }
+                    }
+
+                    throw;
                 }
 
+                _logger.LogWarning("LOT SWAP saved: issue {IssueId} moved {Quantity} to receipt {To}", issueId, request.Quantity, targetId);
                 dto.Applied = true;
                 dto.Message = "Moved.";
                 return LotSwapOutcome.Done(dto);
@@ -280,11 +324,33 @@ public class InventoryLotSwapController : ControllerBase
 public static class LotSwapRules
 {
     public static string? Check(bool issueIsWarehouseIssue, decimal issueQuantity, decimal quantity, bool sameProduct,
-        bool sameWarehouse, bool sameReceipt, DateTime issueDate, DateTime targetDate)
+        bool sameWarehouse, bool sameReceipt, DateTime issueDate, DateTime targetDate, bool hasSourceReceipt = true,
+        bool belongsToReservation = false, bool wasReturned = false, bool isSessionDisposition = false,
+        decimal? targetFree = null)
     {
         if (!issueIsWarehouseIssue)
         {
             return "The issue is not part of a warehouse issue (it may be a reservation); only issues of WZ/RW/FS... can be swapped";
+        }
+
+        if (!hasSourceReceipt)
+        {
+            return "The issue has no source receipt";
+        }
+
+        if (belongsToReservation)
+        {
+            return "The issue realizes a reservation (e.g. a WZ from a ZK); withdrawing it could give the quantity back to the reservation";
+        }
+
+        if (wasReturned)
+        {
+            return "The issue was returned or moved already (a receipt points to it as its source)";
+        }
+
+        if (isSessionDisposition)
+        {
+            return "The issue is an unconfirmed disposition of an application session";
         }
 
         if (quantity > issueQuantity)
@@ -307,9 +373,15 @@ public static class LotSwapRules
             return "The issue already takes from that receipt";
         }
 
-        if (targetDate.Date > issueDate.Date)
+        // Full time, not the day: Nexo refuses an issue dated before its source receipt (DataRozchoduPrzedPrzychoduZrodlowego).
+        if (targetDate > issueDate)
         {
-            return $"The target receipt ({targetDate:yyyy-MM-dd}) comes after the issue ({issueDate:yyyy-MM-dd}); Nexo issues only from earlier receipts";
+            return $"The target receipt ({targetDate:yyyy-MM-dd HH:mm:ss}) comes after the issue ({issueDate:yyyy-MM-dd HH:mm:ss}); Nexo issues only from earlier receipts";
+        }
+
+        if (targetFree.HasValue && targetFree.Value < quantity)
+        {
+            return $"The target receipt has {targetFree.Value} left, less than {quantity}";
         }
 
         return null;
@@ -338,6 +410,8 @@ public class LotSwapResultDto
     public int ToReceiptId { get; set; }
     public DateTime ToReceiptDate { get; set; }
     public decimal Quantity { get; set; }
+    /// <summary>What is left on the target receipt before the swap.</summary>
+    public decimal? ToReceiptFree { get; set; }
     public bool Applied { get; set; }
     public string? Message { get; set; }
 }
@@ -406,4 +480,6 @@ public class LotTraceIssueDto
     public string? ReservationDocuments { get; set; }
     /// <summary>A reservation that is not issued yet: it holds the delivery without a WZ/RW.</summary>
     public bool IsReservation { get; set; }
+    /// <summary>Rozchody.SesjaRezerwujaca: set for a disposition of an application session that is not confirmed yet.</summary>
+    public string? ReservingSession { get; set; }
 }
