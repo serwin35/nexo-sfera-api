@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-04) - sales lines take the VAT rate the request names
+- `POST /api/documents/sales-invoice` and `POST /api/documents/receipt` set each line's `vatRate`
+  (`PozycjaDokumentu.StawkaVat`, before its price) instead of ignoring it. Nexo then used the product card's rate, so a
+  historical document with another rate came out wrong. ILUO FS 24/06/00054 had every line at 8% and 13 of its cards are
+  at 23% or 5%. FS 2024/06/54 kept the gross 6 160.30, but its net was 5 323.26 instead of 5 703.98.
+- A `vatRate` that matches no `StawkaVat.Symbol` ("8%" is accepted as "8") refuses the document with 400 before anything
+  is created.
+- `POST /api/documents/{id}/recalculate-from-gross` takes an optional `vatRate` per line, so a saved document can get
+  its rates back, and reports `vatRateBefore` / `vatRateAfter` per line.
+
 ### Fixed (2026-12-04) - `issue-stock` sees the WZ an invoice already has, and says why it cannot issue
 - `alreadyIssued` also reads `Dokument.DokumentyPowiazane`: Nexo links the automatic WZ there, and
   `DokumentyRealizujace` came back empty for invoices that had one. FS 2024/06/27 (WZ MG/2024/06/43, warehouse cost 0)
