@@ -556,3 +556,22 @@ public class ReservationChangeDto
     public List<string> Refusals { get; set; } = new();
     public List<string> Errors { get; set; } = new();
 }
+
+/// <summary>Outcome of POST /api/warehouse-documents/{id}/receipt-date.</summary>
+public class ReceiptDateDto
+{
+    public int Id { get; set; }
+    public string? FullNumber { get; set; }
+    public string? Symbol { get; set; }
+    public bool NotFound { get; set; }
+    /// <summary>The requested day.</summary>
+    public DateTime Date { get; set; }
+    public DateTime? IssueDateBefore { get; set; }
+    public DateTime? IssueDateAfter { get; set; }
+    /// <summary>Entry date (<c>DataWprowadzenia</c>), left as it is.</summary>
+    public DateTime? EntryDate { get; set; }
+    public bool? CanSave { get; set; }
+    public bool Saved { get; set; }
+    public List<string> Refusals { get; set; } = new();
+    public List<string> Errors { get; set; } = new();
+}

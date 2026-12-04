@@ -353,6 +353,54 @@ public class WarehouseDocumentsController : ControllerBase
     }
 
     /// <summary>
+    /// Moves a saved external receipt (PZ) to an earlier day of the same month, so its goods are in stock from that day.
+    /// </summary>
+    /// <remarks>
+    /// For a PZ dated after the goods were already sold (PZ MG/2024/07/38 of 16.07.2024 vs PA 24/07/000014 of 15.07.2024).
+    /// Dry run unless <c>apply</c>. Refused for a later day (issues in between could lose their stock), another month (the
+    /// number carries it) or a document other than PZ. Only <c>DataWydaniaWystawienia</c> changes.
+    /// </remarks>
+    [HttpPost("{id}/receipt-date")]
+    [ProducesResponseType(typeof(ApiResponse<ReceiptDateDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<ReceiptDateDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<ReceiptDateDto>), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<ApiResponse<ReceiptDateDto>>> MoveReceiptDate(int id, [FromBody] ReceiptDateRequest request)
+    {
+        ReceiptDateDto result;
+        try
+        {
+            result = await _sferaService.ExecuteWithLockAsync(() =>
+                ReceiptDate.Move(_sferaService.GetSfera(), id, request.Date, request.Apply));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[receipt-date] {Id}: failed; with apply the outcome is unknown", id);
+            return StatusCode(500, ApiResponse<ReceiptDateDto>.Error(
+                "Receipt date change failed; with apply, read the document before retrying", new List<string> { ex.Message }));
+        }
+
+        if (result.NotFound)
+        {
+            return NotFound(ApiResponse<ReceiptDateDto>.Error(result.Refusals.First(), result.Refusals));
+        }
+
+        if (result.Refusals.Count > 0 || result.CanSave == false || (request.Apply && !result.Saved))
+        {
+            return BadRequest(new ApiResponse<ReceiptDateDto>
+            {
+                Success = false,
+                Data = result,
+                Message = "Receipt date not changed",
+                Errors = result.Refusals.Concat(result.Errors).ToList(),
+            });
+        }
+
+        _logger.LogInformation("[receipt-date] {Id} {Number}: {Before:yyyy-MM-dd} -> {After:yyyy-MM-dd}, apply {Apply}",
+            id, result.FullNumber, result.IssueDateBefore, result.IssueDateAfter ?? result.Date, request.Apply);
+        return Ok(ApiResponse<ReceiptDateDto>.Ok(result, request.Apply ? "Receipt date changed" : "Dry run: the change can be saved"));
+    }
+
+    /// <summary>
     /// Create external release (WZ - Wydanie zewnętrzne)
     /// </summary>
     /// <remarks>
