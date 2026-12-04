@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-04) - a correction edits the lines Nexo holds; dry run for corrections
+- After #87 the receipt return of ILUO ZPA 24/09/000001 (full return of two positions) was refused by the new
+  read-back: both positions stayed at 1. `WycofajKorekty` leaves Nexo's lines in place (unchanged) and
+  `SprobujKorygowacPozycjeWedlugId` adds a line only for a position that has none, so the requested return never
+  landed. Nothing was saved.
+- The writer no longer calls `WycofajKorekty`. Every `PozycjaKorekty` Nexo holds is set to its target (the requested
+  quantity, else its quantity before = no change), only a requested position without a line is added, then
+  `Przelicz()`. The read-back from #87 stays as the guard.
+- `dryRun: true` on `sales-invoice-correction` / `receipt-return` with `originalDocumentId` builds and checks the
+  correction (refund included) and saves nothing. The response carries `trace`, the lines (corrected position,
+  product, quantity before -> after, amount to pay) after each step. A refusal carries the same trace as `trace: ...`
+  errors. On the paths without an original document `dryRun` is refused, not ignored.
+
 ### Fixed (2026-12-04) - a receipt return takes back only the named positions
 - `POST` of a typed ZW (receipt return of a PA) corrected the named positions on top of Nexo's starting state, which
   is a return of the whole receipt. ILUO ZPA 24/08/000003 returned one of three positions of PA 24/07/000024;

@@ -285,6 +285,16 @@ public sealed class SalesCorrectionWriterTests
     }
 
     [Fact]
+    public void AHeldLineEndsAtTheRequestedQuantityElseUnchanged()
+    {
+        var planned = new Dictionary<int, decimal> { [148350] = 0m };
+
+        Assert.Equal(0m, SalesCorrectionWriter.TargetQuantity(148350, 1m, planned));
+        Assert.Equal(1m, SalesCorrectionWriter.TargetQuantity(148349, 1m, planned));
+        Assert.Equal(2.5m, SalesCorrectionWriter.TargetQuantity(null, 2.5m, planned));
+    }
+
+    [Fact]
     public void APlannedPositionMustBeHeldAtItsQuantity()
     {
         Assert.Contains(SalesCorrectionWriter.LineErrors(new[] { VestBack }, Array.Empty<SalesCorrectionWriter.CorrectionLine>()),
@@ -344,6 +354,21 @@ public sealed class SalesCorrectionContractTests(NexoApiFactory factory) : IClas
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Contains("items[0].originalPositionId is required", body);
+    }
+
+    [Theory]
+    [InlineData("/api/documents/sales-invoice-correction")]
+    [InlineData("/api/documents/receipt-return")]
+    [InlineData("/api/documents/purchase-invoice-correction")]
+    public async Task ADryRunWithoutAnOriginalDocumentIsRefusedNotSaved(string path)
+    {
+        // The paths without an original document have no dry run; ignoring the flag would save the correction.
+        var response = await _client.PostAsync(path, Json(
+            "{\"dryRun\":true,\"correctionReason\":\"zwrot\",\"items\":[{\"productSymbol\":\"SYM\",\"quantityCorrection\":-1}]}"));
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("dryRun: applies to a correction of an existing document", body);
     }
 
     [Theory]
