@@ -1,4 +1,5 @@
 using InsERT.Moria.Dokumenty.Logistyka;
+using InsERT.Moria.EgzekutorMagazynowy;
 using InsERT.Moria.ModelDanych;
 using InsERT.Moria.Sfera;
 using InsERT.Mox.ObiektyBiznesowe;
@@ -15,6 +16,7 @@ namespace NexoSferaApi.Helpers;
 public static class InvoiceStockIssue
 {
     public const int DefaultStatusId = 15;
+    private const string IssueSymbol = "WZ";
 
     /// <summary>Listed by <c>GET /api/documents/capabilities</c> as <c>stockIssue</c>.</summary>
     public static readonly IReadOnlyList<string> SupportedEndpoints = new[] { "sales-invoice", "{id}/issue-stock" };
@@ -62,8 +64,10 @@ public static class InvoiceStockIssue
             return result;
         }
 
-        result.StockLines = header.Pozycje
+        var stockPositions = header.Pozycje
             .Where(p => SdkMember.Read<bool?>(() => p.AsortymentAktualny.Rodzaj.StanyMagazynowe, null) == true)
+            .ToList();
+        result.StockLines = stockPositions
             .Select(p => $"LP {p.LP} {SdkMember.Text(() => p.AsortymentAktualny.Symbol)} x{p.Ilosc:0.####}")
             .ToList();
         if (result.StockLines.Count == 0)
@@ -75,6 +79,23 @@ public static class InvoiceStockIssue
         if (result.IssuingDocumentsBefore.Count > 0 || result.WarehouseCostBefore != 0)
         {
             result.AlreadyIssued = true;
+            return result;
+        }
+
+        if (header.StatusDokumentu?.TworzDokumentyAutomatyczne == true)
+        {
+            // Setting the same kind of status again changes nothing; an invoice in such a status without a linked WZ
+            // needs a look in Subiekt, not a second issue.
+            result.Refusals.Add($"Status {Describe(header.StatusDokumentu)} already creates automatic documents, yet no WZ " +
+                "is linked and the warehouse cost is 0: check the invoice in Subiekt.");
+            return result;
+        }
+
+        result.Shortages = Shortages(sfera, header, stockPositions);
+        if (result.Shortages.Count > 0)
+        {
+            // Nexo refuses such a save without a validation message (FS 2024/06/16, 4.12.2026), so say why up front.
+            result.Refusals.Add($"Not enough free stock on {header.DataWydaniaWystawienia:yyyy-MM-dd} for the WZ.");
             return result;
         }
 
@@ -109,9 +130,41 @@ public static class InvoiceStockIssue
         return result;
     }
 
-    private static List<string> Issuing(Dokument header) => SdkMember.Read(() => header.DokumentyRealizujace
+    /// <summary>
+    /// WZ linked to the invoice. Nexo links the automatic WZ through <c>DokumentyPowiazane</c>; <c>DokumentyRealizujace</c>
+    /// alone came back empty for invoices that had one (FS 2024/06/15 and 27, 4.12.2026).
+    /// </summary>
+    private static List<string> Issuing(Dokument header) => SdkMember.Read(() => header.DokumentyPowiazane
+        .Concat(header.DokumentyRealizujace)
+        .Where(d => d.Symbol == IssueSymbol)
+        .GroupBy(d => d.Id)
+        .Select(g => g.First())
         .Select(d => $"{d.Id} {d.NumerWewnetrzny.PelnaSygnatura} {d.DataWydaniaWystawienia:yyyy-MM-dd}")
         .ToList(), new List<string>());
+
+    /// <summary>Cards whose free quantity on the invoice day (<c>IMagazynier.IloscWolna</c>) is below what the invoice issues.</summary>
+    private static List<string> Shortages(Uchwyt sfera, Dokument header, IReadOnlyCollection<PozycjaDokumentu> stockPositions)
+    {
+        if (header.DataWydaniaWystawienia is not DateTime issued)
+        {
+            return new List<string> { "The invoice has no issue date, so its free stock cannot be checked." };
+        }
+
+        var magazynier = sfera.PodajObiektTypu<IMagazynier>();
+        var day = issued.Date;
+        return stockPositions
+            .GroupBy(p => p.AsortymentAktualny.Id)
+            .Select(g =>
+            {
+                var product = g.First().AsortymentAktualny;
+                var needed = g.Sum(p => SdkMember.Read(() => p.IloscWJednostceBazowej, p.Ilosc));
+                var free = StockAtDate.Free(magazynier, day, product, header.Magazyn);
+                return free < needed ? $"{product.Symbol}: needed {needed:0.####}, free {free:0.####} on {day:yyyy-MM-dd}" : null;
+            })
+            .Where(text => text != null)
+            .Select(text => text!)
+            .ToList();
+    }
 
     private static string? Describe(StatusDokumentu? status) => status == null
         ? null
