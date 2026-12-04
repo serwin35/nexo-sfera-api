@@ -432,4 +432,7 @@ public class GrossRecalculationLine
     public decimal Quantity { get; set; }
 
     public decimal PriceGross { get; set; }
+
+    /// <summary>Optional product symbol of the line; refused when the document has another product at this LP.</summary>
+    public string? Symbol { get; set; }
 }

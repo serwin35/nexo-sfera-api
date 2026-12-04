@@ -69,6 +69,11 @@ public static class SavedSalesDocuments
             {
                 result.Refusals.Add($"Line {line.Lp}: quantity {position.Ilosc} on the document, {line.Quantity} in the request.");
             }
+            else if (line.Symbol != null
+                     && !string.Equals(SdkMember.Text(() => position.AsortymentAktualny?.Symbol), line.Symbol.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                result.Refusals.Add($"Line {line.Lp}: {SdkMember.Text(() => position.AsortymentAktualny?.Symbol) ?? "no product"} on the document, {line.Symbol} in the request.");
+            }
         }
 
         var linesBefore = positions.ToDictionary(p => p.LP, p => (Net: p.Wartosc.NettoPoRabacie, Gross: p.Wartosc.BruttoPoRabacie, Unit: p.Cena.BruttoPoRabacie));
