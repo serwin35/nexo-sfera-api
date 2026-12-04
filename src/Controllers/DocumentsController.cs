@@ -774,7 +774,8 @@ public class DocumentsController : ControllerBase
         return Ok(ApiResponse<DocumentCapabilitiesDto>.Ok(new DocumentCapabilitiesDto
         {
             ExplicitDocumentNumber = ExplicitDocumentNumber.SupportedEndpoints,
-            InvoiceForm = InvoiceForm.SupportedEndpoints
+            InvoiceForm = InvoiceForm.SupportedEndpoints,
+            GrossCalculation = SalesCalculation.SupportedEndpoints
         }));
     }
 
@@ -1470,58 +1471,11 @@ public class DocumentsController : ControllerBase
                         }
                     }
 
-                    // Set calculation mode (from gross or from net)
+                    // Calculation from gross (ILUO SposobLiczeniaCen = brutto). After the buyer, who may bring a default.
                     if (request.CalculatePricesFromGross)
                     {
-                        _logger.LogInformation("[FS-v2] Setting document to calculate prices from gross (brutto)");
-                        bool calcModeSet = false;
-
-                        // Try various ways to set the calculation mode
-                        // Method 1: CzyLiczenieOdBrutto property
-                        if (DynamicPropertyHelper.TrySetProperty(dane, "CzyLiczenieOdBrutto", true))
-                        {
-                            calcModeSet = true;
-                            _logger.LogDebug("[FS-v2] Set dane.CzyLiczenieOdBrutto = true");
-                        }
-                        // Method 2: LiczOdBrutto property
-                        else if (DynamicPropertyHelper.TrySetProperty(dane, "LiczOdBrutto", true))
-                        {
-                            calcModeSet = true;
-                            _logger.LogDebug("[FS-v2] Set dane.LiczOdBrutto = true");
-                        }
-                        // Method 3: SposobLiczenia property with enum value
-                        else
-                        {
-                            try
-                            {
-                                // Try to find and set SposobLiczeniaDokumentu enum
-                                var sposobType = Type.GetType("InsERT.Moria.Klienci.SposobLiczeniaDokumentu, InsERT.Moria.API") ??
-                                                Type.GetType("InsERT.Moria.Klienci.SposobLiczeniaDokumentu, InsERT.Moria");
-                                if (sposobType != null)
-                                {
-                                    var odBruttoValue = Enum.Parse(sposobType, "OdBrutto");
-                                    if (DynamicPropertyHelper.TrySetProperty(dane, "SposobLiczenia", odBruttoValue))
-                                    {
-                                        calcModeSet = true;
-                                        _logger.LogDebug("[FS-v2] Set dane.SposobLiczenia = OdBrutto");
-                                    }
-                                    else if (DynamicPropertyHelper.TrySetProperty(faktura.Dokument, "SposobLiczenia", odBruttoValue))
-                                    {
-                                        calcModeSet = true;
-                                        _logger.LogDebug("[FS-v2] Set Dokument.SposobLiczenia = OdBrutto");
-                                    }
-                                }
-                            }
-                            catch (Exception enumEx)
-                            {
-                                _logger.LogDebug("[FS-v2] Could not set SposobLiczenia enum: {Msg}", enumEx.Message);
-                            }
-                        }
-
-                        if (!calcModeSet)
-                        {
-                            _logger.LogWarning("[FS-v2] Could not set calculation mode to 'from gross' - prices may be calculated from net");
-                        }
+                        SalesCalculation.UseGross((object)dane);
+                        _logger.LogInformation("[FS-v2] Calculation from gross (OperacjePrzeliczaniaPozycji.Brutto_ID)");
                     }
 
                     // Check if Oddzial is already set from context (Sfera sets it during initialization)
@@ -1949,6 +1903,12 @@ public class DocumentsController : ControllerBase
                     catch (Exception przeliczEx)
                     {
                         _logger.LogWarning("[FS-v2] Przelicz() failed: {Msg}", przeliczEx.Message);
+                    }
+
+                    if (request.CalculatePricesFromGross && !SalesCalculation.KeptGross((object)dane))
+                    {
+                        _logger.LogWarning("[FS-v2] {Reason}", SalesCalculation.NotKept);
+                        return (false, null, SalesCalculation.NotKept, new List<string> { SalesCalculation.NotKept });
                     }
 
                     // Validate data BEFORE trying to save
@@ -3693,8 +3653,15 @@ public class DocumentsController : ControllerBase
                 // Set payment method using SDK pattern
                 SetPaymentMethodOnDocument(dane, request.PaymentMethod, request.PaymentMethodId, paragon, request.IsDeferredPayment);
 
+                // Calculation from gross (ILUO SposobLiczeniaCen = brutto): after the buyer, before the lines.
+                if (request.CalculatePricesFromGross)
+                {
+                    SalesCalculation.UseGross((object)dane);
+                    _logger.LogInformation("[PA] Calculation from gross (OperacjePrzeliczaniaPozycji.Brutto_ID)");
+                }
+
                 // Add items using product ID
-                AddReceiptItemsById(paragon, request.Items);
+                AddReceiptItemsById(paragon, request.Items, request.CalculatePricesFromGross);
 
                 // CRITICAL: Recalculate document totals after adding items (required by SDK)
                 _logger.LogInformation("[PA] Calling Przelicz() to recalculate document totals...");
@@ -3706,6 +3673,12 @@ public class DocumentsController : ControllerBase
                 catch (Exception przeliczEx)
                 {
                     _logger.LogWarning("[PA] Przelicz() failed: {Msg}", przeliczEx.Message);
+                }
+
+                if (request.CalculatePricesFromGross && !SalesCalculation.KeptGross((object)dane))
+                {
+                    _logger.LogWarning("[PA] {Reason}", SalesCalculation.NotKept);
+                    return (false, null, SalesCalculation.NotKept, new List<string> { SalesCalculation.NotKept });
                 }
 
                 // CRITICAL: Add default payment for receipt (required by SDK for receipts)
@@ -5588,7 +5561,8 @@ public class DocumentsController : ControllerBase
     /// Add items to receipt using product ID (required for EF6 compatibility)
     /// CRITICAL: This pattern works correctly with WindowsFormsSynchronizationContext
     /// </summary>
-    private void AddReceiptItemsById(dynamic paragon, List<CreateDocumentItemRequest> items)
+    /// <param name="preferGross">The document calculates from gross: a line with both prices takes its gross price.</param>
+    private void AddReceiptItemsById(dynamic paragon, List<CreateDocumentItemRequest> items, bool preferGross = false)
     {
         if (items == null || !items.Any())
         {
@@ -5659,8 +5633,9 @@ public class DocumentsController : ControllerBase
                     addedCount++;
                     _logger.LogInformation("[PA] Added position: Product={Symbol}, Qty={Qty}", symbol ?? "(unknown)", item.Quantity);
 
-                    // Set price - try multiple property names as they vary by document type
-                    if (item.PriceNet.HasValue)
+                    // Set price - try multiple property names as they vary by document type.
+                    // From gross, a line with both prices takes the gross one (ILUO's line price), as the FS path does.
+                    if (item.PriceNet.HasValue && !(preferGross && item.PriceGross.HasValue))
                     {
                         bool priceSet = false;
                         try

@@ -177,6 +177,12 @@ public class CreateReceiptRequest
     public List<CreateDocumentItemRequest> Items { get; set; } = new();
 
     /// <summary>
+    /// Calculate the receipt from gross (Nexo <c>OperacjePrzeliczaniaPozycji.Brutto_ID</c>): a line's gross price times its
+    /// quantity is its value. A line with both prices takes the gross one. Refused (nothing saved) when Nexo does not keep it.
+    /// </summary>
+    public bool CalculatePricesFromGross { get; set; } = false;
+
+    /// <summary>
     /// Whether to reserve document number before saving.
     /// If true: calls ZarezerwujNumer() before Zapisz() - number is reserved immediately, may create gaps if save fails.
     /// If false (default): number is assigned automatically during Zapisz() - no gaps in numbering.

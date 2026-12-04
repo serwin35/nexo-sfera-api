@@ -671,6 +671,36 @@ Trzy odczyty, które niczego nie zapisują ani nie rezerwują (wymagają klucza 
     ani nie uruchamia zdarzeń korekty), więc seria wynika z daty i magazynu, a `basis` to mówi.
   - Odpowiedź: `fullNumber`, `sequence` i `basis`.
 
+### Partie: kto wziął dostawę i zamiana dostawy na wydaniu
+
+- `GET /api/inventory/lot-trace?symbol=SYM&warehouse=MG` (tylko odczyt, SQL w transakcji wycofywanej na końcu): każdy
+  przychód karty (`Przychody`) z dokumentem, który go przyjął, i każdym rozchodem (`Rozchody.PrzychodZrodlowy_Id`),
+  który z niego wziął, z dokumentem wydania (przez `Wydania`) albo rezerwacji (przez `Rezerwacje`) i ilością, która
+  została (`remaining`). Mówi, czemu dokument z datą wsteczną nie ma wolnego stanu: starą dostawę zabrał późniejszy
+  rozchód albo rezerwacja.
+- `POST /api/inventory/lot-swap` `{ "issueId": <Rozchody.Id>, "toReceiptId": <Przychody.Id>, "quantity": 2,
+  "apply": false }`: przenosi część wydania na inną dostawę tej samej karty i magazynu przez egzekutor Nexo
+  (`IMagazynier.Znajdz(Wydanie)`, `IWydanie.Wycofaj` z obecnej dostawy, `IWydanie.Zadysponuj` z nowej,
+  `IMagazynier.Zapisz`). Dokument, data i ilość zostają; koszt magazynowy wydania idzie za nową dostawą.
+  - Bez `apply: true` tylko sprawdza (nic nie wywołuje na egzekutorze).
+  - Odmowa (400): rezerwacja zamiast wydania, ilość większa niż rozchód, inna karta albo magazyn, ta sama dostawa,
+    dostawa późniejsza niż rozchód.
+  - Do czego: migracja ILUO, gdy późniejsze wydanie zabrało starą dostawę i blokuje dokument z datą wsteczną.
+  - Odmawia też wydaniu, które ma zwrot (przychód z `RozchodZrodlowy`), i dyspozycji sesji.
+- `POST /api/inventory/lot-swap/returned-reissue` `{ "returnedIssueId": <Rozchody.Id>, "reissueIssueId": <Rozchody.Id>,
+  "apply": false }`: przypadek „wydane na stare dostawy, zwrócone w całości, wydane ponownie” (np. WZ 2026/09/32
+  skorygowany do zera i WZ 2026/09/34). Zwrot robi nowe przychody z datą zwrotu, więc stare dostawy zostają zużyte.
+  Pozycja zwrócona przejmuje dostawę ponownego wydania i zachowuje zwrot (ten sam `Zwrot`, dokument korekty zostaje
+  powiązany), a ponowne wydanie bierze nowy przychód ze zwrotu. Jeden `IMagazynier`, jeden `Zapisz`. Ilości i daty
+  dokumentów zostają; po zapisie korekta kosztów za ten dzień. Odmowa, gdy zwrot nie jest pełny albo jest z niego coś
+  wydane, ilości się różnią, daty nie pozwalają, chodzi o rezerwację albo inną kartę.
+- `POST /api/inventory/cost-correction` `{ "warehouse": "MG", "dateFrom": "2026-09-18", "dateTo": "2026-09-18",
+  "apply": false }`: dokument Nexo „korekta kosztów magazynowych” (`IKorektyKosztow.UtworzKorekteKosztowMagazynowych`,
+  `Przelicz`) dla magazynu i zakresu dat; zwraca dokumenty, którym zmienił się koszt. Zapis tylko z `apply`.
+- Zapis (`apply: true`) wszystkich trzech: tylko z `Inventory:LotSwapEnabled=true` i tylko na bazach z listy
+  `Inventory:LotSwapDatabases` (domyślnie pusta, czyli wszędzie tylko symulacja; najpierw kopia bazy). Każdy zapis
+  w logu mostu (`LOT SWAP`, `RETURNED REISSUE`, `COST CORRECTION`).
+
 ### Statusy dokumentów w odpowiedziach
 
 ```json

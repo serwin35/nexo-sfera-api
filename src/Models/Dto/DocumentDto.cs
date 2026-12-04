@@ -455,4 +455,10 @@ public class DocumentCapabilitiesDto
     /// Endpoints, relative to <c>/api/documents</c>, that apply <c>invoiceForm</c> (paper / KSeF form of an invoice).
     /// </summary>
     public IReadOnlyList<string> InvoiceForm { get; set; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Endpoints, relative to <c>/api/documents</c>, that apply <c>calculatePricesFromGross</c> through
+    /// <c>OperacjePrzeliczaniaPozycji.Brutto_ID</c> and refuse to save when Nexo does not keep it.
+    /// </summary>
+    public IReadOnlyList<string> GrossCalculation { get; set; } = Array.Empty<string>();
 }

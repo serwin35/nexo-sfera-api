@@ -90,9 +90,9 @@ public class CreateDocumentRequest
 
     /// <summary>
     /// Whether to calculate document prices from gross (brutto) values.
-    /// If true: prices are calculated starting from gross values (priceGross in items).
-    /// If false (default): prices are calculated starting from net values (priceNet in items).
-    /// This affects how VAT is calculated - from net or to gross.
+    /// If true: the invoice is calculated from gross (Nexo <c>OperacjePrzeliczaniaPozycji.Brutto_ID</c>), a line's gross
+    /// price times its quantity is its value; a line with both prices takes the gross one. Refused (nothing saved) when
+    /// Nexo does not keep it. If false (default): calculated from net.
     /// </summary>
     public bool CalculatePricesFromGross { get; set; } = false;
 }
