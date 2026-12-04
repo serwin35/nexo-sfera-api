@@ -433,6 +433,12 @@ public class GrossRecalculationLine
 
     /// <summary>Optional product symbol of the line; refused when the document has another product at this LP.</summary>
     public string? Symbol { get; set; }
+
+    /// <summary>
+    /// Optional VAT rate of the line ("23", "8", "5", "0", "zw", "np"), set before the gross price: a document saved with
+    /// the card's rate instead of the one it was issued with keeps its gross and gets its net and VAT back.
+    /// </summary>
+    public string? VatRate { get; set; }
 }
 
 /// <summary>POST /api/documents/{id}/issue-stock: the WZ of a saved sales invoice.</summary>

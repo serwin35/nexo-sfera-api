@@ -24,9 +24,10 @@ public static class SavedSalesDocuments
     }
 
     /// <summary>
-    /// Recalculates a saved FS or PA from gross: <c>OperacjePrzeliczaniaPozycji.Brutto_ID</c>, the gross price of every
-    /// line, <c>Przelicz()</c>, the single payment set to the new total (<c>Ustaw100Procent</c>). Lines, quantities, number,
-    /// dates and stock stay. Saved only with <c>apply</c> and when nothing is refused; otherwise discarded.
+    /// Recalculates a saved FS or PA from gross: <c>OperacjePrzeliczaniaPozycji.Brutto_ID</c>, the VAT rate of a line that
+    /// names one, the gross price of every line, <c>Przelicz()</c>, the single payment set to the new total
+    /// (<c>Ustaw100Procent</c>). Lines, quantities, number, dates and stock stay. Saved only with <c>apply</c> and when
+    /// nothing is refused; otherwise discarded.
     /// </summary>
     public static GrossRecalculationDto RecalculateFromGross(Uchwyt sfera, int id, RecalculateFromGrossRequest request)
     {
@@ -76,7 +77,20 @@ public static class SavedSalesDocuments
             }
         }
 
-        var linesBefore = positions.ToDictionary(p => p.LP, p => (Net: p.Wartosc.NettoPoRabacie, Gross: p.Wartosc.BruttoPoRabacie, Unit: p.Cena.BruttoPoRabacie));
+        var rates = new Dictionary<int, StawkaVat>();
+        foreach (var line in request.Lines.Where(l => !string.IsNullOrWhiteSpace(l.VatRate)))
+        {
+            if (LineVat.Find(sfera, line.VatRate) is { } rate)
+            {
+                rates[line.Lp] = rate;
+            }
+            else
+            {
+                result.Refusals.Add($"Line {line.Lp}: VAT rate '{line.VatRate}' not found.");
+            }
+        }
+
+        var linesBefore = positions.ToDictionary(p => p.LP, p => (Net: p.Wartosc.NettoPoRabacie, Gross: p.Wartosc.BruttoPoRabacie, Unit: p.Cena.BruttoPoRabacie, Vat: p.StawkaVat?.Symbol));
         if (result.Refusals.Count > 0)
         {
             return result;
@@ -85,6 +99,11 @@ public static class SavedSalesDocuments
         header.OperacjePrzeliczaniaPozycji = OperacjePrzeliczaniaPozycji.Brutto_ID;
         foreach (var line in request.Lines)
         {
+            if (rates.TryGetValue(line.Lp, out var rate))
+            {
+                byLp[line.Lp].StawkaVat = rate;
+            }
+
             byLp[line.Lp].Cena.BruttoPrzedRabatem = line.PriceGross;
         }
 
@@ -112,6 +131,8 @@ public static class SavedSalesDocuments
             Lp = p.LP,
             Symbol = SdkMember.Text(() => p.AsortymentAktualny?.Symbol),
             Quantity = p.Ilosc,
+            VatRateBefore = linesBefore[p.LP].Vat,
+            VatRateAfter = p.StawkaVat?.Symbol,
             UnitGrossBefore = linesBefore[p.LP].Unit,
             UnitGrossAfter = p.Cena.BruttoPoRabacie,
             NetBefore = linesBefore[p.LP].Net,

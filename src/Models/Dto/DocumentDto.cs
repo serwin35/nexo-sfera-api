@@ -500,6 +500,8 @@ public class GrossRecalculationLineDto
     public int Lp { get; set; }
     public string? Symbol { get; set; }
     public decimal Quantity { get; set; }
+    public string? VatRateBefore { get; set; }
+    public string? VatRateAfter { get; set; }
     public decimal UnitGrossBefore { get; set; }
     public decimal UnitGrossAfter { get; set; }
     public decimal NetBefore { get; set; }

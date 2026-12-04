@@ -1218,6 +1218,13 @@ public class DocumentsController : ControllerBase
                     return (false, null, "Failed to get DokumentySprzedazy manager", new List<string>());
                 }
 
+                // A named line VAT rate Nexo lacks is refused up front, not silently replaced by the card's rate.
+                var unknownVat = LineVat.Unknown(_sferaService.GetSfera(), request.Items?.Select(i => i.VatRate));
+                if (unknownVat.Count > 0)
+                {
+                    return (false, null, "Unknown VAT rate - document not created", unknownVat);
+                }
+
                 // NEW: List all creation methods to find alternatives
                 try
                 {
@@ -3464,6 +3471,13 @@ public class DocumentsController : ControllerBase
                     return (false, null, "Failed to get DokumentySprzedazy manager", new List<string>());
                 }
 
+                // A named line VAT rate Nexo lacks is refused up front, not silently replaced by the card's rate.
+                var unknownVat = LineVat.Unknown(_sferaService.GetSfera(), request.Items?.Select(i => i.VatRate));
+                if (unknownVat.Count > 0)
+                {
+                    return (false, null, "Unknown VAT rate - document not created", unknownVat);
+                }
+
                 dynamic paragon = request.Type switch
                 {
                     ReceiptType.Named => dokumentySprzedazy.UtworzParagonImienny(),
@@ -5390,6 +5404,8 @@ public class DocumentsController : ControllerBase
 
                 if (pozycja != null)
                 {
+                    ApplyLineVat(pozycja, item.VatRate, "FS-v2");
+
                     // Log pozycja properties
                     try
                     {
@@ -5572,6 +5588,24 @@ public class DocumentsController : ControllerBase
     }
 
     /// <summary>
+    /// The line's VAT rate from the request (<see cref="LineVat"/>), set before its price. The rate was checked before the
+    /// document was started, so a miss here means the line had nowhere to take it; logged, the totals check shows it.
+    /// </summary>
+    private void ApplyLineVat(dynamic pozycja, string? vatRate, string tag)
+    {
+        if (string.IsNullOrWhiteSpace(vatRate))
+        {
+            return;
+        }
+
+        var rate = LineVat.Find(_sferaService.GetSfera(), vatRate);
+        if (rate == null || !LineVat.Apply(pozycja, rate))
+        {
+            _logger.LogWarning("[{Tag}] VAT rate {Rate} not set on the line", tag, vatRate);
+        }
+    }
+
+    /// <summary>
     /// Add items to receipt using product ID (required for EF6 compatibility)
     /// CRITICAL: This pattern works correctly with WindowsFormsSynchronizationContext
     /// </summary>
@@ -5644,6 +5678,7 @@ public class DocumentsController : ControllerBase
                 if (pozycja != null)
                 {
                     pozycja.Ilosc = item.Quantity;
+                    ApplyLineVat(pozycja, item.VatRate, "PA");
                     addedCount++;
                     _logger.LogInformation("[PA] Added position: Product={Symbol}, Qty={Qty}", symbol ?? "(unknown)", item.Quantity);
 
@@ -6917,9 +6952,13 @@ public class DocumentsController : ControllerBase
     /// every line; the single payment follows the new total. Number, dates, lines, quantities and stock stay.
     /// </summary>
     /// <remarks>
+    /// A line may name its <c>vatRate</c> ("23", "8", "5", "0", "zw", "np"), set before its gross price: a document saved
+    /// with the card's rate instead of the one it was issued with (FS 2024/06/54: 8% in ILUO, 23%/5% on 13 cards) keeps its
+    /// gross and gets its net and VAT back. Each line reports <c>vatRateBefore</c> / <c>vatRateAfter</c>.
+    ///
     /// Dry run unless <c>apply</c>: the changes are computed and discarded. Refused, nothing saved, when a line or quantity
-    /// differs from the request, Nexo does not keep the calculation from gross, several payments do not add up, or the totals
-    /// differ from <c>expectedTotalNet</c> / <c>expectedTotalGross</c>.
+    /// differs from the request, a VAT rate is unknown, Nexo does not keep the calculation from gross, several payments do not
+    /// add up, or the totals differ from <c>expectedTotalNet</c> / <c>expectedTotalGross</c>.
     /// </remarks>
     [HttpPost("{id}/recalculate-from-gross")]
     [ProducesResponseType(typeof(ApiResponse<GrossRecalculationDto>), StatusCodes.Status200OK)]
