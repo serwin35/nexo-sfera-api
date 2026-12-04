@@ -71,6 +71,13 @@ public sealed class LotTraceTests
     public void PartOfAnIssueWithCostCorrectionsIsRefused() =>
         Assert.Contains("cost-correction", Check(issueQty: 2, qty: 1, corrections: 1));
 
+    [Theory]
+    [InlineData(0, false, true)]
+    [InlineData(1, true, true)]
+    [InlineData(1, false, false)]
+    public void AnApplyChangesKkDocumentsOnlyWhenAskedTo(int rows, bool withdraw, bool passes) =>
+        Assert.Equal(passes, LotSwapRules.CostCorrectionGate(rows, withdraw) == null);
+
     [Fact]
     public void ASwapToAnEarlierReceiptOfTheSameCardPasses() => Assert.Null(Check());
 

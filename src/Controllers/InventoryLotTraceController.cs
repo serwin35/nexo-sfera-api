@@ -228,7 +228,7 @@ public class InventoryLotSwapController : ControllerBase
                 var sfera = _sferaService.GetSfera();
                 var magazynier = sfera.PodajObiektTypu<InsERT.Moria.EgzekutorMagazynowy.IMagazynier>();
                 var rozchod = magazynier.Dane.Rozchody("Wydanie", "PrzychodZrodlowy", "Asortyment", "Magazyn", "Rezerwacja",
-                        "KorektyKosztowRuchuMagazynowego")
+                        "KorektyKosztowRuchuMagazynowego.KorektaKosztowPozycji.KorektaKosztowDokumentu.KorektaKosztow")
                     .FirstOrDefault(r => r.Id == request.IssueId);
                 if (rozchod == null)
                 {
@@ -254,6 +254,7 @@ public class InventoryLotSwapController : ControllerBase
                     Quantity = request.Quantity,
                     CostCorrectionRows = rozchod.KorektyKosztowRuchuMagazynowego.Count,
                     CostCorrectionAmount = rozchod.KorektyKosztowRuchuMagazynowego.Sum(k => k.KorektaKosztu),
+                    CostCorrections = CostCorrectionsOf(rozchod),
                     Applied = false
                 };
 
@@ -285,29 +286,41 @@ public class InventoryLotSwapController : ControllerBase
                     return LotSwapOutcome.Refused(400, refusal, dto);
                 }
 
+                var kkNumbers = string.Join(", ", dto.CostCorrections.Select(c => c.Number ?? c.CostCorrectionId.ToString()).Distinct());
                 if (!request.Apply)
                 {
                     dto.Message = "Dry run: nothing changed. Send apply=true to move the quantity."
                         + (dto.CostCorrectionRows > 0
-                            ? $" The issue's {dto.CostCorrectionRows} cost-correction row(s) move with it to its new row."
+                            ? $" The issue has {dto.CostCorrectionRows} cost-correction row(s) on {kkNumbers}: apply needs "
+                              + "withdrawCostCorrections=true, which takes those KKs' correction of this document out first; "
+                              + "run cost-correction for the issue day afterwards to correct the document again."
                             : "");
                     return LotSwapOutcome.Done(dto);
                 }
 
+                if (LotSwapRules.CostCorrectionGate(dto.CostCorrectionRows, request.WithdrawCostCorrections) is { } gate)
+                {
+                    return LotSwapOutcome.Refused(409, $"{gate} ({kkNumbers})", dto);
+                }
+
                 _logger.LogWarning("LOT SWAP apply: issue {IssueId} ({IssueDate:o}) {Quantity} from receipt {From} ({FromDate:o}) to receipt {To} ({ToDate:o})",
                     issueId, rozchod.Data, request.Quantity, rozchod.PrzychodZrodlowy!.Id, rozchod.PrzychodZrodlowy.Data, targetId, target.Data);
+                if (dto.CostCorrections.Count > 0)
+                {
+                    // Wycofaj deletes the issue row, and a KK row pointing at it blocks the delete
+                    // (FK_RozchodKorektaKosztowRuchuMagazynowego). Only the KK's own business object may change its rows
+                    // (re-pointing them from here is refused), so its correction of this document comes out first.
+                    WithdrawCostCorrections(sfera, dto.CostCorrections);
+                    dto.WithdrawnCostCorrections = true;
+                }
+
                 var wydanieEntity = LoadWydanie(magazynier, rozchod.Wydanie!.Id);
                 var wydanie = magazynier.Znajdz(wydanieEntity);
                 InsERT.Moria.ModelDanych.Rozchod? created = null;
                 try
                 {
-                    var row = RowOf(wydanie.Dane, issueId);
-                    // Wycofaj deletes the row; a cost correction (KK) pointing at it would block the delete
-                    // (FK_RozchodKorektaKosztowRuchuMagazynowego), so it moves to the row that replaces it.
-                    var corrections = row.KorektyKosztowRuchuMagazynowego.ToList();
-                    wydanie.Wycofaj(request.Quantity, InMemory(row), true);
+                    wydanie.Wycofaj(request.Quantity, InMemory(RowOf(wydanie.Dane, issueId)), true);
                     created = wydanie.Zadysponuj(request.Quantity, target, rozchod.Data);
-                    CostCorrectionRows.MoveTo(corrections, created);
                     if (!magazynier.Zapisz())
                     {
                         throw new InvalidOperationException("IMagazynier.Zapisz returned false");
@@ -327,6 +340,13 @@ public class InventoryLotSwapController : ControllerBase
                         {
                             _logger.LogError(cleanup, "LOT SWAP cleanup failed for issue {IssueId}: reconnect the bridge and check lot-trace", issueId);
                         }
+                    }
+
+                    if (dto.WithdrawnCostCorrections)
+                    {
+                        _logger.LogError("LOT SWAP failed after KK {Kk} lost its correction of document(s) {Documents}: run cost-correction for {Periods}",
+                            kkNumbers, string.Join(",", dto.CostCorrections.Select(c => c.DocumentId).Distinct()),
+                            string.Join(", ", dto.CostCorrections.Select(c => $"{c.PeriodFrom:yyyy-MM-dd}..{c.PeriodTo:yyyy-MM-dd}").Distinct()));
                     }
 
                     throw;
@@ -581,10 +601,67 @@ public class InventoryLotSwapController : ControllerBase
         }
     }
 
+    /// <summary>The KK documents whose correction of the issue's document holds rows of this issue.</summary>
+    private static List<LotSwapCostCorrectionDto> CostCorrectionsOf(InsERT.Moria.ModelDanych.Rozchod rozchod) =>
+        rozchod.KorektyKosztowRuchuMagazynowego
+            .GroupBy(k => k.KorektaKosztowPozycji.KorektaKosztowDokumentu)
+            .Select(g => new LotSwapCostCorrectionDto
+            {
+                CostCorrectionId = g.Key.KorektaKosztow.Id,
+                Number = g.Key.KorektaKosztow.Numer?.PelnaSygnatura,
+                EnteredOn = g.Key.KorektaKosztow.DataWprowadzenia,
+                PeriodFrom = g.Key.KorektaKosztow.DataPoczatkowa,
+                PeriodTo = g.Key.KorektaKosztow.DataKoncowa,
+                DocumentCorrectionId = g.Key.Id,
+                DocumentId = g.Key.DokumentId,
+                DocumentGoodsIssuedCorrection = g.Key.KorektaKosztuMagazynowegoWWalucieSystemowej?.KosztTowarowWydanych ?? 0m,
+                IssueRows = g.Count(),
+                IssueAmount = g.Sum(k => k.KorektaKosztu)
+            })
+            .OrderBy(c => c.CostCorrectionId)
+            .ToList();
+
+    /// <summary>
+    /// Takes each KK's correction of the issue's document out (<c>IKorektaKosztow.Usun</c>) and saves the KK. The
+    /// document is then uncorrected until a cost correction for the issue day computes it again.
+    /// </summary>
+    private void WithdrawCostCorrections(InsERT.Moria.Sfera.Uchwyt sfera, IReadOnlyList<LotSwapCostCorrectionDto> parts)
+    {
+        var manager = sfera.KorektyKosztow();
+        foreach (var kkParts in parts.GroupBy(p => p.CostCorrectionId))
+        {
+            var number = kkParts.First().Number ?? kkParts.Key.ToString();
+            var entity = manager.Dane.Wszystkie().First(k => k.Id == kkParts.Key);
+            var kk = manager.Znajdz(entity);
+            try
+            {
+                foreach (var part in kkParts)
+                {
+                    var own = kk.Dane.KorektyKosztowDokumentow.FirstOrDefault(d => d.Id == part.DocumentCorrectionId)
+                        ?? throw new InvalidOperationException(
+                            $"KK {number} has no correction {part.DocumentCorrectionId} of document {part.DocumentId}");
+                    kk.Usun(own);
+                }
+
+                _logger.LogWarning("LOT SWAP withdraws KK {Kk}: corrections {Parts} of document(s) {Documents}",
+                    number, string.Join(",", kkParts.Select(p => p.DocumentCorrectionId)),
+                    string.Join(",", kkParts.Select(p => p.DocumentId)));
+                if (!kk.Zapisz())
+                {
+                    var errors = string.Join("; ", kk.Bledy.Select(b => b?.ToString() ?? "Unknown error"));
+                    throw new InvalidOperationException($"KK {number} was not saved without its correction: {errors}");
+                }
+            }
+            finally
+            {
+                (kk as IDisposable)?.Dispose();
+            }
+        }
+    }
+
     /// <summary>A warehouse issue with its rows, their source receipts and returns loaded.</summary>
     private static InsERT.Moria.ModelDanych.Wydanie LoadWydanie(InsERT.Moria.EgzekutorMagazynowy.IMagazynier magazynier, int wydanieId) =>
-        magazynier.Dane.Wydania("Rozchody", "Rozchody.PrzychodZrodlowy", "Rozchody.Przychody", "Rozchody.Magazyn",
-                "Rozchody.KorektyKosztowRuchuMagazynowego")
+        magazynier.Dane.Wydania("Rozchody", "Rozchody.PrzychodZrodlowy", "Rozchody.Przychody", "Rozchody.Magazyn")
             .First(w => w.Id == wydanieId);
 
     /// <summary>A row of an issue as the executor's context holds it (pass <c>IWydanie.Dane</c>).</summary>
@@ -725,29 +802,16 @@ public class InventoryLotSwapController : ControllerBase
     }
 }
 
-/// <summary>Cost corrections (KK rows) that follow an issue when the executor replaces its row.</summary>
-public static class CostCorrectionRows
-{
-    /// <summary>
-    /// Points each correction at the row that replaces the withdrawn one, so the KK document keeps its amount and the
-    /// correction stays on the same document position. Nexo's next cost correction for the issue day then books the
-    /// difference against the new delivery. RozchodId is nullable: left alone, a loaded correction would be nulled by
-    /// the delete instead of blocking it, and its amount would no longer belong to any movement.
-    /// </summary>
-    public static void MoveTo(IEnumerable<InsERT.Moria.ModelDanych.KorektaKosztowRuchuMagazynowego> corrections,
-        InsERT.Moria.ModelDanych.Rozchod replacement)
-    {
-        ArgumentNullException.ThrowIfNull(replacement);
-        foreach (var correction in corrections)
-        {
-            correction.Rozchod = replacement;
-        }
-    }
-}
-
 /// <summary>Checks before a lot swap; no database access, so it is unit-testable.</summary>
 public static class LotSwapRules
 {
+    /// <summary>An apply that would change KK documents needs the caller to say so.</summary>
+    public static string? CostCorrectionGate(int costCorrectionRows, bool withdrawCostCorrections) =>
+        costCorrectionRows > 0 && !withdrawCostCorrections
+            ? $"The issue has {costCorrectionRows} cost-correction row(s); send withdrawCostCorrections=true to take its KKs' "
+              + "correction of this document out before the swap, then run cost-correction for the issue day"
+            : null;
+
     public static string? Check(bool issueIsWarehouseIssue, decimal issueQuantity, decimal quantity, bool sameProduct,
         bool sameWarehouse, bool sameReceipt, DateTime issueDate, DateTime targetDate, bool hasSourceReceipt = true,
         bool belongsToReservation = false, bool wasReturned = false, bool isSessionDisposition = false,
@@ -1011,6 +1075,11 @@ public class LotSwapRequest
     public decimal Quantity { get; set; }
     /// <summary>False (default): only check. True: move it.</summary>
     public bool Apply { get; set; }
+    /// <summary>
+    /// Needed on apply when cost corrections (KK) point at the issue: their KKs' correction of this document is taken
+    /// out first. Run cost-correction for the issue day afterwards.
+    /// </summary>
+    public bool WithdrawCostCorrections { get; set; }
 }
 
 public class LotSwapResultDto
@@ -1025,12 +1094,35 @@ public class LotSwapResultDto
     public decimal Quantity { get; set; }
     /// <summary>What is left on the target receipt before the swap.</summary>
     public decimal? ToReceiptFree { get; set; }
-    /// <summary>Cost corrections (KK rows) on the issue; they move to the issue's new row on apply.</summary>
+    /// <summary>Cost corrections (KK rows) on the issue.</summary>
     public int CostCorrectionRows { get; set; }
     /// <summary>Sum of those corrections, in the document currency.</summary>
     public decimal CostCorrectionAmount { get; set; }
+    /// <summary>The KKs holding them, with their whole correction of the issue's document.</summary>
+    public List<LotSwapCostCorrectionDto> CostCorrections { get; set; } = new();
+    /// <summary>True when apply took those KKs' correction of the document out.</summary>
+    public bool WithdrawnCostCorrections { get; set; }
     public bool Applied { get; set; }
     public string? Message { get; set; }
+}
+
+/// <summary>One KK's correction of the document whose issue a swap moves.</summary>
+public class LotSwapCostCorrectionDto
+{
+    /// <summary>KorektaKosztow.Id of the KK document.</summary>
+    public int CostCorrectionId { get; set; }
+    public string? Number { get; set; }
+    public DateTime EnteredOn { get; set; }
+    public DateTime PeriodFrom { get; set; }
+    public DateTime PeriodTo { get; set; }
+    /// <summary>KorektaKosztowDokumentu.Id: the KK's correction of the document, taken out whole on apply.</summary>
+    public int DocumentCorrectionId { get; set; }
+    public int DocumentId { get; set; }
+    /// <summary>That correction of the document's cost of goods issued, in PLN.</summary>
+    public decimal DocumentGoodsIssuedCorrection { get; set; }
+    /// <summary>Rows of it on the moved issue, and their sum.</summary>
+    public int IssueRows { get; set; }
+    public decimal IssueAmount { get; set; }
 }
 
 /// <summary>Groups issues under the receipt they took from; no database access, so it is unit-testable.</summary>
