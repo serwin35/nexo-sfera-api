@@ -16,6 +16,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stays refused with it. The dry run reports `isReservation`.
 - Case: ZK 2026/07/3 (16.07.2026, internal) reserved 17 of DMSUDKS00023_01GL on PW MG/2024/04/26, so a 2024 receipt
   (ILUO PA 24/07/000055) had none of the stock physically there.
+### Fixed (2026-12-04) - a back-dated correction keeps its number period and KWZ day
+- A typed KFS/ZW set only the issue date. Nexo numbers by the entry date (`DataWprowadzenia`) and dates the KWZ it
+  makes by the warehouse date (`DataMagazynowa`, inherited from the corrected document): ILUO ZPA 24/06/000001
+  (17.06.2024) became ZW 2026/12/1, entered and paid on 4.12.2026, with KWZ MG/2026/12/1 taking the goods back on
+  18.04.2024, the day of the PA.
+- With `issueDate`, the correction now sets the entry date and the warehouse date (date synchronisation off) to that
+  day too, as the PA path does for the entry date. All three are read back before the save; a moved date refuses the
+  save with its name.
 
 ### Fixed (2026-12-04) - a receipt return (ZW) pays its refund
 - `POST /api/documents/receipt-return` with `originalDocumentId` was refused on save: "Suma płatności (0,00 PLN) nie
