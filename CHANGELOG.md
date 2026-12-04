@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-04) - lot swap takes the KK's correction out instead of re-pointing it
+- Re-pointing a cost-correction row (previous entry) is refused by Nexo: only the KK's own business object may change
+  `KorektaKosztowRuchuMagazynowego.Rozchod` ("Modyfikacja pola Rozchod encji KorektaKosztowRuchuMagazynowego nie
+  powiodła się..."). Nothing was saved.
+- `POST /api/inventory/lot-swap` now lists, in the dry run, the KK documents whose correction of the issue's document
+  holds rows of the issue (`costCorrections`: number, dates, period, correction of goods issued, rows on the issue).
+- An apply on such an issue needs `withdrawCostCorrections: true` (otherwise 409). It opens each KK
+  (`IKorektyKosztow.Znajdz`), takes its correction of the document out (`IKorektaKosztow.Usun`), saves the KK, then
+  moves the issue. Run cost-correction for the issue day afterwards: it corrects the document again against the new
+  delivery. If the swap fails after a KK was saved, the bridge logs the period to recompute.
+
 ### Fixed (2026-12-04) - lot swap of an issue with a cost correction
 - `POST /api/inventory/lot-swap` failed with 500 "Wystąpił błąd dostępu do danych" for an issue that a cost
   correction (KK) points at. `IWydanie.Wycofaj` deletes the issue row, and SQL refused that delete because of
