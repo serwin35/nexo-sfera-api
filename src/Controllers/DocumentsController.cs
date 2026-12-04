@@ -3194,6 +3194,12 @@ public class DocumentsController : ControllerBase
             return await CreateTypedSalesCorrection(request, SalesCorrectionWriter.Kind.InvoiceCorrection);
         }
 
+        if (request.DryRun)
+        {
+            return BadRequest(ApiResponse<CorrectionDto>.Error(SalesCorrectionWriter.DryRunNeedsOriginal,
+                new List<string> { SalesCorrectionWriter.DryRunNeedsOriginal }));
+        }
+
         if (SalesCorrectionWriter.MissingReason(request) is { } missingReason)
         {
             return BadRequest(ApiResponse<CorrectionDto>.Error(missingReason, new List<string> { missingReason }));
@@ -3312,6 +3318,12 @@ public class DocumentsController : ControllerBase
     [HttpPost("purchase-invoice-correction")]
     public async Task<ActionResult<ApiResponse<CorrectionDto>>> CreatePurchaseInvoiceCorrection([FromBody] CreateCorrectionRequest request)
     {
+        if (request.DryRun)
+        {
+            return BadRequest(ApiResponse<CorrectionDto>.Error(SalesCorrectionWriter.DryRunNeedsOriginal,
+                new List<string> { SalesCorrectionWriter.DryRunNeedsOriginal }));
+        }
+
         // The request model required a reason before #67; this endpoint has no typed path, so it still does.
         if (SalesCorrectionWriter.MissingReason(request) is { } missingReason)
         {
@@ -4053,6 +4065,12 @@ public class DocumentsController : ControllerBase
         if (request.OriginalDocumentId.HasValue)
         {
             return await CreateTypedSalesCorrection(request, SalesCorrectionWriter.Kind.ReceiptReturn);
+        }
+
+        if (request.DryRun)
+        {
+            return BadRequest(ApiResponse<CorrectionDto>.Error(SalesCorrectionWriter.DryRunNeedsOriginal,
+                new List<string> { SalesCorrectionWriter.DryRunNeedsOriginal }));
         }
 
         if (SalesCorrectionWriter.MissingReason(request) is { } missingReason)
@@ -5960,7 +5978,7 @@ public class DocumentsController : ControllerBase
             {
                 var created = SalesCorrectionWriter.Create(_sferaService.GetSfera(), kind, request, _logger);
                 // Mapped on the SDK thread: the entity reads lazily.
-                return (created, created.Success ? MapCorrectionToDto(created.Document!) : null);
+                return (created, created.Success && !created.DryRun ? MapCorrectionToDto(created.Document!) : null);
             });
 
             if (outcome.NotFound)
@@ -5968,7 +5986,19 @@ public class DocumentsController : ControllerBase
                 return NotFound(ApiResponse<CorrectionDto>.Error(outcome.Message));
             }
 
-            if (!outcome.Success || dto == null)
+            if (!outcome.Success)
+            {
+                var reasons = outcome.Errors.Concat(outcome.Trace.Select(step => $"trace: {step}")).ToList();
+                return BadRequest(ApiResponse<CorrectionDto>.Error(outcome.Message, reasons));
+            }
+
+            if (outcome.DryRun)
+            {
+                var checkedOnly = new CorrectionDto { OriginalDocumentId = request.OriginalDocumentId, Trace = outcome.Trace };
+                return Ok(ApiResponse<CorrectionDto>.Ok(checkedOnly, outcome.Message));
+            }
+
+            if (dto == null)
             {
                 return BadRequest(ApiResponse<CorrectionDto>.Error(outcome.Message, outcome.Errors));
             }

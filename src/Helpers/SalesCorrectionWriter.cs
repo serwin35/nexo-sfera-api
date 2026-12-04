@@ -100,14 +100,37 @@ public static class SalesCorrectionWriter
         return errors;
     }
 
+    /// <summary>The quantity a held correction line must end with: the requested one, else the quantity before (no change).</summary>
+    public static decimal TargetQuantity(int? positionId, decimal quantityBefore, IReadOnlyDictionary<int, decimal> planned) =>
+        positionId.HasValue && planned.TryGetValue(positionId.Value, out var after) ? after : quantityBefore;
+
+    /// <summary>The refusal of the path without an original document, which has no dry run.</summary>
+    public const string DryRunNeedsOriginal = "dryRun: applies to a correction of an existing document (originalDocumentId) only";
+
+    private static int? CorrectedPositionId(PozycjaKorekty line) => line.PozycjaOryginalna?.Id ?? line.PozycjaKorygowana?.Id;
+
+    /// <summary>One step of the correction for the trace: every line (corrected position, product, before -> after).</summary>
+    private static string Snapshot(string step, DokumentKDS dane)
+    {
+        var lines = dane.Pozycje.Select(p => p is PozycjaKorekty line
+            ? $"{CorrectedPositionId(line)?.ToString() ?? "?"} {line.AsortymentAktualny?.Symbol} {line.IloscOryginalna:0.######}->{line.Ilosc:0.######}"
+            : $"not a correction line: {p.AsortymentAktualny?.Symbol} {p.Ilosc:0.######}");
+        return $"{step}: {string.Join("; ", lines)} | to pay {dane.KwotaDoZaplaty:0.00}";
+    }
+
     /// <summary>Result of <see cref="Create"/>.</summary>
     public sealed class Outcome
     {
         public bool NotFound { get; init; }
+        public bool DryRun { get; init; }
         public string Message { get; init; } = string.Empty;
         public List<string> Errors { get; } = new();
+
+        /// <summary>The correction lines after each step (see <see cref="CreateCorrectionRequest.DryRun"/>).</summary>
+        public List<string> Trace { get; } = new();
+
         public dynamic? Document { get; init; }
-        public bool Success => Document != null && Errors.Count == 0;
+        public bool Success => (DryRun || Document != null) && Errors.Count == 0;
     }
 
     /// <summary>Document symbols each kind corrects.</summary>
@@ -365,12 +388,31 @@ public static class SalesCorrectionWriter
             dane.Uwagi = request.Notes;
         }
 
-        // A receipt return starts as a return of the whole receipt: ZW 2024/08/3 took back all three positions of the PA
-        // when the request named one. Withdrawn first, only the requested positions are corrected.
-        korekta.Pozycje.WycofajKorekty();
+        // Nexo starts a correction with lines of its own: a receipt return as a return of the whole receipt (ZW 2024/08/3
+        // took back all three positions of the PA when the request named one). Adding a line for a position that already
+        // has one changes nothing (ZPA 24/09/000001: after WycofajKorekty the requested returns stayed at 1), so every
+        // held line is set to its target - the requested quantity, else unchanged - and only a requested position with
+        // no line is added.
+        var trace = new List<string> { Snapshot("created", dane) };
+        var planned = plan.ToDictionary(l => l.OriginalPositionId, l => l.QuantityAfter);
+        var heldIds = new HashSet<int>();
+        foreach (var line in dane.Pozycje.OfType<PozycjaKorekty>().ToList())
+        {
+            var positionId = CorrectedPositionId(line);
+            if (positionId.HasValue)
+            {
+                heldIds.Add(positionId.Value);
+            }
+
+            var target = TargetQuantity(positionId, line.IloscOryginalna, planned);
+            if (line.Ilosc != target)
+            {
+                line.Ilosc = target;
+            }
+        }
 
         var errors = new List<string>();
-        foreach (var line in plan)
+        foreach (var line in plan.Where(l => !heldIds.Contains(l.OriginalPositionId)))
         {
             var wynik = korekta.Pozycje.SprobujKorygowacPozycjeWedlugId(line.OriginalPositionId, line.QuantityAfter, out PozycjaKorekty _);
             if (wynik == null || !wynik.Wynik)
@@ -379,10 +421,13 @@ public static class SalesCorrectionWriter
             }
         }
 
+        (korekta as IPrzelicz)?.Przelicz();
+        trace.Add(Snapshot("corrected", dane));
+
         if (errors.Count == 0)
         {
             var held = dane.Pozycje.OfType<PozycjaKorekty>()
-                .Select(p => new CorrectionLine(p.PozycjaOryginalna?.Id ?? p.PozycjaKorygowana?.Id, p.IloscOryginalna, p.Ilosc))
+                .Select(p => new CorrectionLine(CorrectedPositionId(p), p.IloscOryginalna, p.Ilosc))
                 .ToList();
             errors.AddRange(LineErrors(plan, held));
         }
@@ -395,6 +440,7 @@ public static class SalesCorrectionWriter
         if (kind == Kind.ReceiptReturn && errors.Count == 0)
         {
             errors.AddRange(AddRefund(sfera, korekta, original, request.RefundPaymentMethodId));
+            trace.Add(Snapshot("refund", dane));
         }
 
         // A KFS of a paper (non-KSeF) invoice stays paper: the SDK does not document that a correction takes the form of
@@ -413,7 +459,15 @@ public static class SalesCorrectionWriter
         {
             var refused = new Outcome { Message = $"The {tag} was not saved" };
             refused.Errors.AddRange(errors);
+            refused.Trace.AddRange(trace);
             return refused;
+        }
+
+        if (request.DryRun)
+        {
+            var checkedOnly = new Outcome { DryRun = true, Message = $"Dry run: the {tag} passes every check; nothing was saved" };
+            checkedOnly.Trace.AddRange(trace);
+            return checkedOnly;
         }
 
         if (!korekta.Zapisz())

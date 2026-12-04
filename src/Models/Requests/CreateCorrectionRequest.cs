@@ -73,6 +73,12 @@ public class CreateCorrectionRequest
     /// If false (default): number is assigned automatically during Zapisz() - no gaps in numbering.
     /// </summary>
     public bool ReserveNumber { get; set; } = false;
+
+    /// <summary>
+    /// Correction of an existing document (<c>originalDocumentId</c>) only: build and check the correction, report its
+    /// lines after each step (<c>trace</c>) and save nothing. Refused on the path without an original document.
+    /// </summary>
+    public bool DryRun { get; set; }
 }
 
 /// <summary>

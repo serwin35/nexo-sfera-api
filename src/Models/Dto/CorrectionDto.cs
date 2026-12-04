@@ -45,6 +45,9 @@ public class CorrectionDto
     public DateTime? CreatedAt { get; set; }
 
     public List<CorrectionItemDto> Items { get; set; } = new();
+
+    /// <summary>Dry run only: the correction lines as Nexo held them after each step; nothing was saved.</summary>
+    public List<string>? Trace { get; set; }
 }
 
 /// <summary>
