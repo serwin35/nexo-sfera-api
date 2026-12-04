@@ -250,6 +250,17 @@ public sealed class SalesCorrectionWriterTests
     }
 
     [Fact]
+    public void EveryDateMustStayOnTheStatedDay()
+    {
+        var day = new DateTime(2024, 6, 17);
+
+        Assert.Empty(SalesCorrectionWriter.DateErrors(day, day, day.AddHours(11), day));
+        Assert.Contains(SalesCorrectionWriter.DateErrors(day, day, new DateTime(2026, 12, 4), day), e => e.Contains("entry date to 2026-12-04"));
+        Assert.Contains(SalesCorrectionWriter.DateErrors(day, null, day, day), e => e.Contains("issue date"));
+        Assert.Contains(SalesCorrectionWriter.DateErrors(day, day, day, new DateTime(2024, 4, 18)), e => e.Contains("warehouse date to 2024-04-18"));
+    }
+
+    [Fact]
     public void AnInvoiceCorrectionRefusesARefundForm()
     {
         var request = Request(Line(Boots.Id, -1m));
