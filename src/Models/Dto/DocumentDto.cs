@@ -461,6 +461,12 @@ public class DocumentCapabilitiesDto
     /// <c>OperacjePrzeliczaniaPozycji.Brutto_ID</c> and refuse to save when Nexo does not keep it.
     /// </summary>
     public IReadOnlyList<string> GrossCalculation { get; set; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Endpoints, relative to <c>/api/documents</c>, whose sales invoices issue their goods (WZ) on save, including the
+    /// historical ones, and <c>{id}/issue-stock</c>, which issues or checks a saved invoice.
+    /// </summary>
+    public IReadOnlyList<string> StockIssue { get; set; } = Array.Empty<string>();
 }
 
 /// <summary>Outcome of POST /api/documents/{id}/recalculate-from-gross.</summary>

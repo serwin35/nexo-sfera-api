@@ -16,6 +16,9 @@ public static class InvoiceStockIssue
 {
     public const int DefaultStatusId = 15;
 
+    /// <summary>Listed by <c>GET /api/documents/capabilities</c> as <c>stockIssue</c>.</summary>
+    public static readonly IReadOnlyList<string> SupportedEndpoints = new[] { "sales-invoice", "{id}/issue-stock" };
+
     public static StockIssueDto Issue(Uchwyt sfera, int id, int? statusId, bool apply)
     {
         var result = new StockIssueDto { Id = id };

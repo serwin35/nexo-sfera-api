@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   automatic documents, so Nexo issues the goods on save; reports the status, warehouse cost and realising documents before
   and after. Nothing changes for an invoice that already issued (`alreadyIssued`) or has only services
   (`nothingToIssue`), so a dry run also checks a new invoice.
+- `GET /api/documents/capabilities` lists `stockIssue` (`sales-invoice`, `{id}/issue-stock`), so a client can refuse to
+  create invoices on a bridge that still skips the WZ.
 - `POST /api/documents/{id}/reservations` (`action` `release` | `restore`, optional `symbols`, `apply`): releases
   (`IDokumentRezerwujacy.ZwolnijRezerwacje`) or restores (`ZwiekszRezerwacjeDoMaksimum`) the reservations of a saved
   reserving document such as a ZK, for back-dated documents that need a delivery a later order holds.

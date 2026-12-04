@@ -775,7 +775,8 @@ public class DocumentsController : ControllerBase
         {
             ExplicitDocumentNumber = ExplicitDocumentNumber.SupportedEndpoints,
             InvoiceForm = InvoiceForm.SupportedEndpoints,
-            GrossCalculation = SalesCalculation.SupportedEndpoints
+            GrossCalculation = SalesCalculation.SupportedEndpoints,
+            StockIssue = InvoiceStockIssue.SupportedEndpoints
         }));
     }
 
