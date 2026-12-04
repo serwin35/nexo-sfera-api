@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-04) - a refused warehouse document says why
+- A refused save of WZ, PZ, RW, PW, MM (and of an edited warehouse document) returned only "Validation failed for:
+  <symbol> (qty: n). Check product data, prices, and stock availability." The reader looked up the entity errors by
+  reflection, but the entities implement `ITypedDataErrorInfo` explicitly, so it never found the message.
+- The errors are now read typed first (`SdkErrors.Of`, as in the other controllers) and logged as "SDK validation
+  error"; the list of refused positions follows them as before.
+- Case: RW MG/24/07/000013 (ILUO, 30.07.2024) was refused for KWEUDRH02882_3 ×3 with 3 free on that day and no Braki.
+
 ### Added (2026-12-04) - lot swap moves a reservation row
 - `POST /api/inventory/lot-swap` takes a reservation row (e.g. of a ZK, `IsReservation` in lot-trace) when the request
   says `moveReservation: true`. It goes through `IRezerwacja.Wycofaj` / `Zadysponuj(ilość, przychód, data)`: the

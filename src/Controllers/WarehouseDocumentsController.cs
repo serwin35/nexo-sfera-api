@@ -2753,6 +2753,24 @@ public class WarehouseDocumentsController : ControllerBase
 
     private List<string> GetBusinessObjectErrors(dynamic obiekt)
     {
+        // Typed first: the entity errors are explicit interface members (ITypedDataErrorInfo), which the late-bound read
+        // below cannot see. RW MG/24/07/000013 (ILUO, 4.12.2026) came back only as "Validation failed for:
+        // KWEUDRH02882_3 (qty: 3)" with free stock on its day and no Braki, so the refusal had no reason. The late-bound
+        // read stays for its list of refused positions (symbol and quantity), which the typed messages do not name.
+        var typed = ((object?)obiekt) is InsERT.Mox.ObiektyBiznesowe.IObiektBiznesowy businessObject
+            ? SdkErrors.Of(businessObject)
+            : new List<string>();
+        foreach (var message in typed)
+        {
+            _logger.LogWarning("SDK validation error: {Error}", (object)message);
+        }
+
+        List<string> lateBound = GetLateBoundErrors(obiekt);
+        return typed.Concat(lateBound.Where(message => !typed.Contains(message))).ToList();
+    }
+
+    private List<string> GetLateBoundErrors(dynamic obiekt)
+    {
         var errors = new List<string>();
         try
         {
