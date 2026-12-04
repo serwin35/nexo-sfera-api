@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-04) - move a purchase invoice (FZ) line to another product card
+- `POST /api/documents/{id}/line-product`, same request, rules and response as the PZ endpoint from #89. A PZ linked
+  to a purchase invoice cannot be edited: the dry run on PZ MG/2024/08/31 failed with "Nie można edytować dokumentu
+  magazynowego powiązanego z dokumentem handlowym" (HTTP 500). Its invoice FZ 2024/08/28 (MBC, FVS/18/08/2024) has
+  the same line 4 (4x `MBCUDRH02960_10` at 99.44 instead of `MBCUDRH02966_10`) and is corrected instead; Nexo is
+  expected to carry the change to the PZ, which the response does not prove: read the PZ afterwards.
+- The PZ endpoint returns that refusal as 400 with a pointer to the FZ endpoint instead of a 500.
+
 ### Added (2026-12-04) - move a PZ line to another product card
 - `POST /api/warehouse-documents/{id}/line-product` with `lineId`, `expectedProductSymbol`, `newProductSymbol`,
   `apply` (dry run by default). For a receipt booked on the wrong card: PZ MG/2024/08/31 (MBC, FVS/18/08/2024) took

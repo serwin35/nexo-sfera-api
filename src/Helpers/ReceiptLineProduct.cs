@@ -8,7 +8,8 @@ using NexoSferaApi.Models.Requests;
 namespace NexoSferaApi.Helpers;
 
 /// <summary>
-/// Moves one line of a saved external receipt (PZ) to another product card, with the same quantity and net price.
+/// Moves one line of a saved external receipt (PZ) or purchase invoice (FZ) to another product card, with the same
+/// quantity and net price.
 /// </summary>
 /// <remarks>
 /// For a receipt booked on the wrong card: PZ MG/2024/08/31 (MBC, FVS/18/08/2024) took 4 pairs of KONG Original SDX2
@@ -16,25 +17,22 @@ namespace NexoSferaApi.Helpers;
 /// no call that changes a line's product, so the line is removed and the new product added with the old quantity and
 /// net price. All or nothing: every other line, the replaced line's quantity and values, and the receipt's net and gross
 /// totals must come out unchanged, else nothing is saved. Nexo refuses the save itself when the old line's stock was
-/// already issued. Dry run unless <c>apply</c>.
+/// already issued. Dry run unless <c>apply</c>. A PZ linked to a purchase invoice cannot be edited (Nexo: "Nie można
+/// edytować dokumentu magazynowego powiązanego z dokumentem handlowym"); that one is corrected on its FZ, which carries
+/// the change to the PZ (PZ MG/2024/08/31 belongs to FZ 2024/08/28).
 /// </remarks>
 public static class ReceiptLineProduct
 {
     private const string ReceiptSymbol = "PZ";
+    private const string PurchaseInvoiceSymbol = "FZ";
 
     /// <summary>One receipt line as compared before and after the change.</summary>
     public sealed record LineState(int Id, string? Symbol, decimal Quantity, decimal PriceNet, decimal ValueNet, decimal ValueGross);
 
+    /// <summary>A line of an external receipt (PZ).</summary>
     public static ReceiptLineProductDto Replace(Uchwyt sfera, int id, ReceiptLineProductRequest request)
     {
-        var result = new ReceiptLineProductDto
-        {
-            Id = id,
-            LineId = request.LineId,
-            ProductBefore = request.ExpectedProductSymbol,
-            ProductAfter = request.NewProductSymbol,
-        };
-        result.Refusals.AddRange(RequestErrors(request));
+        var result = NewResult(id, request);
         if (result.Refusals.Count > 0)
         {
             return result;
@@ -44,17 +42,87 @@ public static class ReceiptLineProduct
         var entity = receipts.Dane.Wszystkie().FirstOrDefault(d => d.Id == id);
         if (entity == null)
         {
-            result.NotFound = true;
-            result.Refusals.Add($"External receipt (PZ) {id} not found.");
+            return NotFound(result, $"External receipt (PZ) {id} not found.");
+        }
+
+        IPrzyjecieZewnetrzne document;
+        try
+        {
+            document = receipts.Znajdz(entity);
+        }
+        catch (Exception ex)
+        {
+            result.Refusals.Add($"Nexo will not open the receipt for editing: {ex.Message} " +
+                "A PZ linked to a purchase invoice is corrected on that invoice (POST /api/documents/{id}/line-product).");
             return result;
         }
 
-        using var document = receipts.Znajdz(entity);
-        var header = document.Dane;
-        result.FullNumber = SdkMember.Text(() => header.NumerWewnetrzny.PelnaSygnatura) ?? header.Symbol;
-        if (header.Symbol != ReceiptSymbol)
+        using (document)
         {
-            result.Refusals.Add($"Only an external receipt (PZ) is handled here, this is {header.Symbol}.");
+            return Move(sfera, document, document.Dane, document.Pozycje, ReceiptSymbol, request, result);
+        }
+    }
+
+    /// <summary>A line of a purchase invoice (FZ); Nexo carries the change to its linked PZ.</summary>
+    public static ReceiptLineProductDto ReplaceOnPurchaseInvoice(Uchwyt sfera, int id, ReceiptLineProductRequest request)
+    {
+        var result = NewResult(id, request);
+        if (result.Refusals.Count > 0)
+        {
+            return result;
+        }
+
+        var invoices = sfera.DokumentyZakupu();
+        var entity = invoices.Dane.Wszystkie().FirstOrDefault(d => d.Id == id);
+        if (entity == null)
+        {
+            return NotFound(result, $"Purchase document {id} not found.");
+        }
+
+        IDokumentZakupu document;
+        try
+        {
+            document = invoices.Znajdz(entity);
+        }
+        catch (Exception ex)
+        {
+            result.Refusals.Add($"Nexo will not open the purchase invoice for editing: {ex.Message}");
+            return result;
+        }
+
+        using (document)
+        {
+            return Move(sfera, document, document.Dane, document.Pozycje, PurchaseInvoiceSymbol, request, result);
+        }
+    }
+
+    private static ReceiptLineProductDto NewResult(int id, ReceiptLineProductRequest request)
+    {
+        var result = new ReceiptLineProductDto
+        {
+            Id = id,
+            LineId = request.LineId,
+            ProductBefore = request.ExpectedProductSymbol,
+            ProductAfter = request.NewProductSymbol,
+        };
+        result.Refusals.AddRange(RequestErrors(request));
+        return result;
+    }
+
+    private static ReceiptLineProductDto NotFound(ReceiptLineProductDto result, string message)
+    {
+        result.NotFound = true;
+        result.Refusals.Add(message);
+        return result;
+    }
+
+    private static ReceiptLineProductDto Move(Uchwyt sfera, IObiektBiznesowy document, Dokument header,
+        IPozycjeDokumentu positions, string symbol, ReceiptLineProductRequest request, ReceiptLineProductDto result)
+    {
+        result.FullNumber = SdkMember.Text(() => header.NumerWewnetrzny.PelnaSygnatura) ?? header.Symbol;
+        if (header.Symbol != symbol)
+        {
+            result.Refusals.Add($"Only {symbol} is handled here, this is {header.Symbol}.");
             return result;
         }
 
@@ -101,7 +169,7 @@ public static class ReceiptLineProduct
         result.PriceNet = line.Cena.NettoPrzedRabatem;
 
         header.Pozycje.Remove(line);
-        var added = document.Pozycje.Dodaj(product.Id, result.Quantity);
+        var added = positions.Dodaj(product.Id, result.Quantity);
         added.Cena.NettoPrzedRabatem = result.PriceNet;
         (document as IPrzelicz)?.Przelicz();
 
@@ -122,13 +190,12 @@ public static class ReceiptLineProduct
             return result;  // disposed unsaved: nothing changes
         }
 
-        var businessObject = document as IObiektBiznesowy;
-        result.CanSave = SdkMember.Read<bool?>(() => businessObject?.MoznaZapisac, null);
+        result.CanSave = SdkMember.Read<bool?>(() => document.MoznaZapisac, null);
         if (!request.Apply)
         {
-            if (businessObject != null && result.CanSave == false)
+            if (result.CanSave == false)
             {
-                result.Errors.AddRange(SdkErrors.Of(businessObject));
+                result.Errors.AddRange(SdkErrors.Of(document));
             }
 
             return result;
@@ -137,11 +204,7 @@ public static class ReceiptLineProduct
         result.Saved = document.Zapisz();
         if (!result.Saved)
         {
-            if (businessObject != null)
-            {
-                result.Errors.AddRange(SdkErrors.Of(businessObject));
-            }
-
+            result.Errors.AddRange(SdkErrors.Of(document));
             return result;
         }
 
