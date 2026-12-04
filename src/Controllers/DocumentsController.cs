@@ -7136,6 +7136,54 @@ public class DocumentsController : ControllerBase
         return Ok(ApiResponse<ReservationChangeDto>.Ok(result));
     }
 
+    /// <summary>
+    /// Moves one line of a saved purchase invoice (FZ) to another product card with the same quantity and net price;
+    /// Nexo carries the change to the linked PZ.
+    /// </summary>
+    /// <remarks>
+    /// Same rules as <c>POST /api/warehouse-documents/{id}/line-product</c>, which a PZ linked to an invoice cannot use.
+    /// All or nothing; dry run unless <c>apply</c>.
+    /// </remarks>
+    [HttpPost("{id}/line-product")]
+    [ProducesResponseType(typeof(ApiResponse<ReceiptLineProductDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<ReceiptLineProductDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<ReceiptLineProductDto>), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<ApiResponse<ReceiptLineProductDto>>> ReplacePurchaseInvoiceLineProduct(int id, [FromBody] ReceiptLineProductRequest request)
+    {
+        ReceiptLineProductDto result;
+        try
+        {
+            result = await _sferaService.ExecuteWithLockAsync(() =>
+                ReceiptLineProduct.ReplaceOnPurchaseInvoice(_sferaService.GetSfera(), id, request));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[line-product] FZ {Id}: failed; with apply the outcome is unknown", id);
+            return StatusCode(500, ApiResponse<ReceiptLineProductDto>.Error(
+                "Line product change failed; with apply, read the document before retrying", new List<string> { ex.Message }));
+        }
+
+        if (result.NotFound)
+        {
+            return NotFound(ApiResponse<ReceiptLineProductDto>.Error(result.Refusals.First(), result.Refusals));
+        }
+
+        if (result.Refusals.Count > 0 || result.CanSave == false || (request.Apply && !result.Saved))
+        {
+            return BadRequest(new ApiResponse<ReceiptLineProductDto>
+            {
+                Success = false,
+                Data = result,
+                Message = "Line product not changed",
+                Errors = result.Refusals.Concat(result.Errors).ToList(),
+            });
+        }
+
+        _logger.LogInformation("[line-product] FZ {Id} {Number}: line {Line} {Before} -> {After}, apply {Apply}",
+            id, result.FullNumber, result.LineId, result.ProductBefore, result.ProductAfter, request.Apply);
+        return Ok(ApiResponse<ReceiptLineProductDto>.Ok(result, request.Apply ? "Line product changed" : "Dry run: the change can be saved"));
+    }
+
     [HttpPost("{id}/associate")]
     public async Task<ActionResult<ApiResponse<object>>> AssociateDocument(int id, [FromBody] DocumentAssociationRequest request)
     {
