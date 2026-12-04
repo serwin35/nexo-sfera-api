@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-04) - a receipt return takes back only the named positions
+- `POST` of a typed ZW (receipt return of a PA) corrected the named positions on top of Nexo's starting state, which
+  is a return of the whole receipt. ILUO ZPA 24/08/000003 returned one of three positions of PA 24/07/000024;
+  ZW 2024/08/3 took back all three (net 278.48 instead of 252.03, two extra items back in stock).
+- The writer now withdraws Nexo's starting corrections (`IPozycjeKorektDokumentu.WycofajKorekty`) before it corrects
+  the named positions, and before the save reads every correction line back (`PozycjaKorekty`: corrected position,
+  quantity before and after). A named position must be held at its requested quantity and every other one unchanged;
+  otherwise nothing is saved and the response names the positions. Applies to KFS too.
+
 ### Fixed (2026-12-04) - a refused warehouse document says why
 - A refused save of WZ, PZ, RW, PW, MM (and of an edited warehouse document) returned only "Validation failed for:
   <symbol> (qty: n). Check product data, prices, and stock availability." The reader looked up the entity errors by

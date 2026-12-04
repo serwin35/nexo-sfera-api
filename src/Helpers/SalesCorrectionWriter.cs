@@ -47,6 +47,59 @@ public static class SalesCorrectionWriter
     /// <summary>A position to correct and its quantity after the correction.</summary>
     public sealed record PlannedLine(int OriginalPositionId, decimal QuantityAfter);
 
+    /// <summary>
+    /// A line of the correction as Nexo holds it before the save: the position it corrects (of the corrected document)
+    /// and the quantity before and after the correction.
+    /// </summary>
+    public sealed record CorrectionLine(int? OriginalPositionId, decimal QuantityBefore, decimal QuantityAfter);
+
+    /// <summary>
+    /// The correction must change exactly the planned positions: each to its planned quantity, every other one not at
+    /// all. Checked before the save on what Nexo holds, not on what was asked: a receipt return starts as a return of the
+    /// whole receipt (ILUO ZPA 24/08/000003 returned one position of PA 24/07/000024, ZW 2024/08/3 took back all three).
+    /// Returns the reasons it does not (empty when it does).
+    /// </summary>
+    public static List<string> LineErrors(IReadOnlyCollection<PlannedLine> plan, IReadOnlyCollection<CorrectionLine> held)
+    {
+        var errors = new List<string>();
+        var planned = plan.ToDictionary(l => l.OriginalPositionId, l => l.QuantityAfter);
+        foreach (var lines in held.GroupBy(l => l.OriginalPositionId))
+        {
+            if (lines.Key == null)
+            {
+                errors.Add("a correction line names no corrected position");
+                continue;
+            }
+
+            if (lines.Count() > 1)
+            {
+                errors.Add($"position {lines.Key}: Nexo holds {lines.Count()} correction lines for it");
+                continue;
+            }
+
+            var line = lines.Single();
+            if (planned.TryGetValue(lines.Key.Value, out var after))
+            {
+                if (line.QuantityAfter != after)
+                {
+                    errors.Add($"position {lines.Key}: Nexo has {line.QuantityAfter:0.######} after the correction, the request {after:0.######}");
+                }
+            }
+            else if (line.QuantityAfter != line.QuantityBefore)
+            {
+                errors.Add($"position {lines.Key}: not in the request, but Nexo takes it from {line.QuantityBefore:0.######} " +
+                           $"to {line.QuantityAfter:0.######}");
+            }
+        }
+
+        foreach (var id in planned.Keys.Where(id => held.All(l => l.OriginalPositionId != id)))
+        {
+            errors.Add($"position {id}: Nexo holds no correction line for it");
+        }
+
+        return errors;
+    }
+
     /// <summary>Result of <see cref="Create"/>.</summary>
     public sealed class Outcome
     {
@@ -312,6 +365,10 @@ public static class SalesCorrectionWriter
             dane.Uwagi = request.Notes;
         }
 
+        // A receipt return starts as a return of the whole receipt: ZW 2024/08/3 took back all three positions of the PA
+        // when the request named one. Withdrawn first, only the requested positions are corrected.
+        korekta.Pozycje.WycofajKorekty();
+
         var errors = new List<string>();
         foreach (var line in plan)
         {
@@ -320,6 +377,14 @@ public static class SalesCorrectionWriter
             {
                 errors.Add($"position {line.OriginalPositionId}: {wynik?.Komunikat ?? "Nexo did not correct the position"}");
             }
+        }
+
+        if (errors.Count == 0)
+        {
+            var held = dane.Pozycje.OfType<PozycjaKorekty>()
+                .Select(p => new CorrectionLine(p.PozycjaOryginalna?.Id ?? p.PozycjaKorygowana?.Id, p.IloscOryginalna, p.Ilosc))
+                .ToList();
+            errors.AddRange(LineErrors(plan, held));
         }
 
         if (request.IssueDate.HasValue)

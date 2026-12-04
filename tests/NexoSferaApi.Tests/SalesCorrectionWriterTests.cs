@@ -249,6 +249,62 @@ public sealed class SalesCorrectionWriterTests
         Assert.Equal(covered, mismatch == null);
     }
 
+    // ILUO ZPA 24/08/000003 returns one of three positions of PA 24/07/000024 (INSERT positions 148349-148351).
+    private static readonly SalesCorrectionWriter.PlannedLine VestBack = new(148350, 0m);
+
+    [Fact]
+    public void APositionTheRequestDidNotNameMustNotChange()
+    {
+        // ZW 2024/08/3 as Nexo saved it: the whole receipt returned.
+        var wholeReceipt = new[]
+        {
+            new SalesCorrectionWriter.CorrectionLine(148349, 1m, 0m),
+            new SalesCorrectionWriter.CorrectionLine(148350, 1m, 0m),
+            new SalesCorrectionWriter.CorrectionLine(148351, 1m, 0m),
+        };
+
+        var errors = SalesCorrectionWriter.LineErrors(new[] { VestBack }, wholeReceipt);
+
+        Assert.Equal(2, errors.Count);
+        Assert.Contains(errors, e => e.StartsWith("position 148349: not in the request") && e.Contains("from 1 to 0"));
+        Assert.Contains(errors, e => e.StartsWith("position 148351: not in the request"));
+    }
+
+    [Fact]
+    public void OnlyThePlannedPositionChanges()
+    {
+        var unchangedListed = new[]
+        {
+            new SalesCorrectionWriter.CorrectionLine(148349, 1m, 1.000000m),
+            new SalesCorrectionWriter.CorrectionLine(148350, 1m, 0m),
+            new SalesCorrectionWriter.CorrectionLine(148351, 1m, 1m),
+        };
+
+        Assert.Empty(SalesCorrectionWriter.LineErrors(new[] { VestBack }, unchangedListed));
+        Assert.Empty(SalesCorrectionWriter.LineErrors(new[] { VestBack }, new[] { new SalesCorrectionWriter.CorrectionLine(148350, 1m, 0m) }));
+    }
+
+    [Fact]
+    public void APlannedPositionMustBeHeldAtItsQuantity()
+    {
+        Assert.Contains(SalesCorrectionWriter.LineErrors(new[] { VestBack }, Array.Empty<SalesCorrectionWriter.CorrectionLine>()),
+            e => e == "position 148350: Nexo holds no correction line for it");
+        Assert.Contains(SalesCorrectionWriter.LineErrors(new[] { VestBack }, new[] { new SalesCorrectionWriter.CorrectionLine(148350, 1m, 1m) }),
+            e => e.Contains("Nexo has 1 after the correction, the request 0"));
+        Assert.Contains(SalesCorrectionWriter.LineErrors(new[] { VestBack }, new[]
+            {
+                new SalesCorrectionWriter.CorrectionLine(148350, 1m, 0m),
+                new SalesCorrectionWriter.CorrectionLine(148350, 1m, 0m),
+            }),
+            e => e.Contains("2 correction lines"));
+        Assert.Contains(SalesCorrectionWriter.LineErrors(new[] { VestBack }, new[]
+            {
+                new SalesCorrectionWriter.CorrectionLine(148350, 1m, 0m),
+                new SalesCorrectionWriter.CorrectionLine(null, 1m, 1m),
+            }),
+            e => e.Contains("names no corrected position"));
+    }
+
     [Fact]
     public void EveryDateMustStayOnTheStatedDay()
     {
