@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-04) - an invoice correction defers its refund when Nexo leaves it unpaid
+- ILUO KFS 24/10/000001 (full return of FS 24/01/00009 = FS 2024/01/9, Przelew, deferred, unpaid in INSERT) was
+  refused: "PlatnosciDokumentow: Suma płatności (0,00 PLN) nie jest równa kwocie do zwrotu (2 500,00 PLN)" (the
+  same message also listed the payer's overdue receivables). Nexo added no payment to the KFS.
+- After `Przelicz()`, a KFS whose payments do not cover the amount to refund gets a deferred payment
+  (`IPlatnosciNaDokumencie.DodajPlatnoscOdroczona(FormaPlatnosci)`) in the corrected invoice's form, read back
+  against the amount like the receipt-return refund. Only when the invoice has one form and was deferred and the KFS
+  has no payment yet; a KFS Nexo already covers, or with nothing to refund, is untouched; anything else is refused
+  with the reason (`SalesCorrectionWriter.InvoiceRefundForm`). The dry run trace shows the `refund` step for KFS too.
+
 ### Added (2026-12-04) - move a purchase invoice (FZ) line to another product card
 - `POST /api/documents/{id}/line-product`, same request, rules and response as the PZ endpoint from #89. A PZ linked
   to a purchase invoice cannot be edited: the dry run on PZ MG/2024/08/31 failed with "Nie można edytować dokumentu
