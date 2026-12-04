@@ -49,11 +49,9 @@ public class CreateDocumentRequest
     public string? Notes { get; set; }
 
     /// <summary>
-    /// Document status ID. For historical documents (past IssueDate), use status without automatic document creation:
-    /// - 4: "Bez rezerwacji" (no reservation) - RECOMMENDED for historical import
-    /// - 11: "Odłożone wydanie towaru" (deferred goods release)
-    /// - 17: "Odłożone wydanie towaru i wykonanie usług" (deferred release and services)
-    /// If not specified for historical documents, defaults to status 4 to avoid auto-document creation failures.
+    /// Document status ID. Historical sales invoices (IssueDate over 30 days back) default to 15 "Wydany towar i wykonane
+    /// usługi": the WZ is created on save, dated with the invoice, and the save is refused when that day's stock is short.
+    /// 4 "Bez rezerwacji", 11 "Odłożone wydanie towaru" and 17 create no WZ; send them only on purpose.
     /// </summary>
     public int? StatusId { get; set; }
 
@@ -435,4 +433,27 @@ public class GrossRecalculationLine
 
     /// <summary>Optional product symbol of the line; refused when the document has another product at this LP.</summary>
     public string? Symbol { get; set; }
+}
+
+/// <summary>POST /api/documents/{id}/issue-stock: the WZ of a saved sales invoice.</summary>
+public class IssueStockRequest
+{
+    /// <summary>Status that creates automatic documents with an issue effect; default 15 "Wydany towar i wykonane usługi".</summary>
+    public int? StatusId { get; set; }
+
+    /// <summary>False (default): a dry run, the change is discarded.</summary>
+    public bool Apply { get; set; }
+}
+
+/// <summary>POST /api/documents/{id}/reservations: release or restore the reservations of a saved document.</summary>
+public class ReservationChangeRequest
+{
+    /// <summary>"release" (ZwolnijRezerwacje) or "restore" (ZwiekszRezerwacjeDoMaksimum).</summary>
+    public string Action { get; set; } = "";
+
+    /// <summary>Product symbols of the lines to change; empty = every line.</summary>
+    public List<string>? Symbols { get; set; }
+
+    /// <summary>False (default): a dry run, the change is discarded.</summary>
+    public bool Apply { get; set; }
 }

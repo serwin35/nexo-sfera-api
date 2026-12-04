@@ -1023,7 +1023,7 @@ public class DocumentsController : ControllerBase
 
                             if (status != null)
                             {
-                                dokument.Dane.Status = status;
+                                dokument.Dane.StatusDokumentu = status;
                                 _logger.LogInformation("Updated StatusId to: {Value}", request.StatusId.Value);
                             }
                             else
@@ -1544,15 +1544,18 @@ public class DocumentsController : ControllerBase
                         // Status must be set early, before items are added, to avoid SDK constraints
                         try
                         {
-                            _logger.LogInformation("[FS-v2] Historical document - setting status BEFORE adding items to avoid auto-doc creation...");
+                            _logger.LogInformation("[FS-v2] Historical document - setting status BEFORE adding items...");
 
-                            // Use StatusId from request or default to 4 ("Bez rezerwacji") for historical documents
-                            // Status 4 has TworzDokumentyAutomatyczne=False, so it won't try to create automatic WZ documents
-                            int targetStatusId = request.StatusId ?? 4; // Default to "Bez rezerwacji"
-                            _logger.LogInformation("[FS-v2] Target StatusId for historical doc: {TargetStatus} (request.StatusId={RequestStatus}, default=4 'Bez rezerwacji')",
-                                (object)targetStatusId, (object)(request.StatusId?.ToString() ?? "(null)"));
+                            // Every invoice issues its goods (WZ): the default is 15 "Wydany towar i wykonane usługi", which creates
+                            // the automatic WZ on save, dated with the invoice. Nexo then refuses the save when the stock on that day
+                            // is short, which is wanted: an invoice without its WZ never left the warehouse. Status 4 "Bez rezerwacji"
+                            // (no automatic documents) only when a caller asks for it.
+                            int targetStatusId = request.StatusId ?? InvoiceStockIssue.DefaultStatusId;
+                            _logger.LogInformation("[FS-v2] Target StatusId for historical doc: {TargetStatus} (request.StatusId={RequestStatus}, default={Default})",
+                                (object)targetStatusId, (object)(request.StatusId?.ToString() ?? "(null)"), (object)InvoiceStockIssue.DefaultStatusId);
 
                             // Try to set the status via StatusyDokumentow manager
+                            bool statusCreatesDocuments = false;
                             try
                             {
                                 var statusyManager = _sferaService.GetManager("StatusyDokumentow");
@@ -1571,6 +1574,7 @@ public class DocumentsController : ControllerBase
                                                 if (id == targetStatusId)
                                                 {
                                                     _logger.LogInformation("[FS-v2] Found target status entity with Id={Id}", (object)targetStatusId);
+                                                    statusCreatesDocuments = (status as InsERT.Moria.ModelDanych.StatusDokumentu)?.TworzDokumentyAutomatyczne == true;
 
                                                     // Try setting StatusDokumentu navigation property directly
                                                     try
@@ -1606,22 +1610,27 @@ public class DocumentsController : ControllerBase
                                 _logger.LogWarning("[FS-v2] Could not set status via manager: {Msg}", managerEx.Message);
                             }
 
-                            // Set PominAutomatyczny to skip automatic document creation
-                            var fakturaType = ((object)faktura).GetType();
-                            var pominProp = fakturaType.GetProperty("PominAutomatyczny");
-                            if (pominProp != null && pominProp.CanWrite)
+                            // Skip automatic documents only for a status without them; a status that issues goods keeps its WZ.
+                            if (!statusCreatesDocuments)
                             {
-                                _logger.LogInformation("[FS-v2] Setting PominAutomatyczny = true BEFORE adding items");
-                                pominProp.SetValue(faktura, true);
-                                _logger.LogInformation("[FS-v2] PominAutomatyczny set successfully");
-                            }
+                                var fakturaType = ((object)faktura).GetType();
+                                var pominProp = fakturaType.GetProperty("PominAutomatyczny");
+                                if (pominProp != null && pominProp.CanWrite)
+                                {
+                                    _logger.LogInformation("[FS-v2] Setting PominAutomatyczny = true BEFORE adding items");
+                                    pominProp.SetValue(faktura, true);
+                                }
 
-                            // Also set WylaczKontroleRealizacji (skip realization control)
-                            var kontrolaProp = fakturaType.GetProperty("WylaczKontroleRealizacji");
-                            if (kontrolaProp != null && kontrolaProp.CanWrite)
+                                var kontrolaProp = fakturaType.GetProperty("WylaczKontroleRealizacji");
+                                if (kontrolaProp != null && kontrolaProp.CanWrite)
+                                {
+                                    _logger.LogInformation("[FS-v2] Setting WylaczKontroleRealizacji = true BEFORE adding items");
+                                    kontrolaProp.SetValue(faktura, true);
+                                }
+                            }
+                            else
                             {
-                                _logger.LogInformation("[FS-v2] Setting WylaczKontroleRealizacji = true BEFORE adding items");
-                                kontrolaProp.SetValue(faktura, true);
+                                _logger.LogInformation("[FS-v2] Status {Id} creates automatic documents: the WZ is created on save", (object)targetStatusId);
                             }
 
                             _logger.LogInformation("[FS-v2] Historical status configuration complete BEFORE adding items");
@@ -6950,6 +6959,108 @@ public class DocumentsController : ControllerBase
         _logger.LogInformation("[recalculate-from-gross] {Id} {Number}: {Net}/{Gross} -> {NetAfter}/{GrossAfter}, saved {Saved}",
             id, result.FullNumber, result.Before?.TotalNet, result.Before?.TotalGross, result.After?.TotalNet, result.After?.TotalGross, result.Saved);
         return Ok(ApiResponse<GrossRecalculationDto>.Ok(result));
+    }
+
+    /// <summary>
+    /// Issues the goods of a saved sales invoice (WZ): moves it to a status that creates automatic documents with an issue
+    /// effect (default 15 "Wydany towar i wykonane usługi"), and Nexo issues the goods on save.
+    /// </summary>
+    /// <remarks>
+    /// Historical invoices used to be created with status 4 "Bez rezerwacji" (no automatic documents), so they never issued
+    /// stock. Dry run unless <c>apply</c>. Nothing changes for an invoice that already issued (<c>alreadyIssued</c>: a
+    /// realising document or a warehouse cost) or has no stock-tracked line (<c>nothingToIssue</c>), so a dry run also
+    /// checks a new invoice. Nexo refuses the save when the stock on the invoice date is short; nothing is saved then.
+    /// </remarks>
+    [HttpPost("{id}/issue-stock")]
+    [ProducesResponseType(typeof(ApiResponse<StockIssueDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<StockIssueDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<StockIssueDto>), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<ApiResponse<StockIssueDto>>> IssueInvoiceStock(int id, [FromBody] IssueStockRequest request)
+    {
+        StockIssueDto result;
+        try
+        {
+            result = await _sferaService.ExecuteWithLockAsync(() =>
+                InvoiceStockIssue.Issue(_sferaService.GetSfera(), id, request.StatusId, request.Apply));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[issue-stock] {Id}: failed; with apply the outcome is unknown", id);
+            return StatusCode(500, ApiResponse<StockIssueDto>.Error(
+                "Stock issue failed; with apply, read the document before retrying", new List<string> { ex.Message }));
+        }
+
+        if (result.NotFound)
+        {
+            return NotFound(ApiResponse<StockIssueDto>.Error(result.Refusals.First(), result.Refusals));
+        }
+
+        var settled = result.AlreadyIssued || result.NothingToIssue;
+        if (result.Refusals.Count > 0 || (request.Apply && !settled && (!result.Saved || !result.Issued)))
+        {
+            var reasons = result.Refusals.Concat(result.Errors).ToList();
+            if (request.Apply && result.Saved && !result.Issued)
+            {
+                reasons.Add("Saved with the new status, but no WZ and no warehouse cost appeared.");
+            }
+
+            return BadRequest(new ApiResponse<StockIssueDto>
+            {
+                Success = false,
+                Data = result,
+                Message = result.Saved ? "Saved, but the goods were not issued" : "Not issued; nothing saved",
+                Errors = reasons,
+            });
+        }
+
+        _logger.LogInformation("[issue-stock] {Id} {Number}: {Before} -> {After}, cost {Cost}, WZ {Wz}",
+            id, result.FullNumber, result.StatusBefore, result.StatusAfter, result.WarehouseCostAfter, string.Join("; ", result.IssuingDocumentsAfter));
+        return Ok(ApiResponse<StockIssueDto>.Ok(result));
+    }
+
+    /// <summary>
+    /// Releases (<c>release</c>) or restores (<c>restore</c>, up to the line quantity from what is free now) the
+    /// reservations of a saved reserving document, e.g. a customer order ZK; optionally only the lines of given products.
+    /// </summary>
+    /// <remarks>Dry run unless <c>apply</c>. For back-dated documents that need a delivery a later order holds.</remarks>
+    [HttpPost("{id}/reservations")]
+    [ProducesResponseType(typeof(ApiResponse<ReservationChangeDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<ReservationChangeDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<ReservationChangeDto>), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<ApiResponse<ReservationChangeDto>>> ChangeReservations(int id, [FromBody] ReservationChangeRequest request)
+    {
+        ReservationChangeDto result;
+        try
+        {
+            result = await _sferaService.ExecuteWithLockAsync(() =>
+                DocumentReservations.Change(_sferaService.GetSfera(), id, request.Action, request.Symbols, request.Apply));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[reservations] {Id}: failed; with apply the outcome is unknown", id);
+            return StatusCode(500, ApiResponse<ReservationChangeDto>.Error(
+                "Reservation change failed; with apply, read the document before retrying", new List<string> { ex.Message }));
+        }
+
+        if (result.NotFound)
+        {
+            return NotFound(ApiResponse<ReservationChangeDto>.Error(result.Refusals.First(), result.Refusals));
+        }
+
+        if (result.Refusals.Count > 0 || (request.Apply && !result.Saved))
+        {
+            return BadRequest(new ApiResponse<ReservationChangeDto>
+            {
+                Success = false,
+                Data = result,
+                Message = "Reservations not changed; nothing saved",
+                Errors = result.Refusals.Concat(result.Errors).ToList(),
+            });
+        }
+
+        _logger.LogInformation("[reservations] {Id} {Number}: {Action} {Lines}, saved {Saved}",
+            id, result.FullNumber, result.Action, string.Join("; ", result.Lines), result.Saved);
+        return Ok(ApiResponse<ReservationChangeDto>.Ok(result));
     }
 
     [HttpPost("{id}/associate")]

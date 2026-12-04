@@ -501,3 +501,46 @@ public class GrossRecalculationLineDto
     public decimal GrossBefore { get; set; }
     public decimal GrossAfter { get; set; }
 }
+
+/// <summary>Outcome of POST /api/documents/{id}/issue-stock.</summary>
+public class StockIssueDto
+{
+    public int Id { get; set; }
+    public string? FullNumber { get; set; }
+    public string? Symbol { get; set; }
+    public DateTime? IssueDate { get; set; }
+    public bool NotFound { get; set; }
+    /// <summary>True when the invoice already issued its goods (a realising document or a warehouse cost).</summary>
+    public bool AlreadyIssued { get; set; }
+
+    /// <summary>True when no line is a stock-tracked product (services only): there is nothing to issue.</summary>
+    public bool NothingToIssue { get; set; }
+
+    public bool? CanSave { get; set; }
+    public bool Saved { get; set; }
+    public bool Issued { get; set; }
+    public List<string> StockLines { get; set; } = new();
+    public string? StatusBefore { get; set; }
+    public string? StatusAfter { get; set; }
+    public decimal WarehouseCostBefore { get; set; }
+    public decimal WarehouseCostAfter { get; set; }
+    public List<string> IssuingDocumentsBefore { get; set; } = new();
+    public List<string> IssuingDocumentsAfter { get; set; } = new();
+    public List<string?> Statuses { get; set; } = new();
+    public List<string> Refusals { get; set; } = new();
+    public List<string> Errors { get; set; } = new();
+}
+
+/// <summary>Outcome of POST /api/documents/{id}/reservations.</summary>
+public class ReservationChangeDto
+{
+    public int Id { get; set; }
+    public string? FullNumber { get; set; }
+    public string? Action { get; set; }
+    public bool NotFound { get; set; }
+    public bool? CanSave { get; set; }
+    public bool Saved { get; set; }
+    public List<string> Lines { get; set; } = new();
+    public List<string> Refusals { get; set; } = new();
+    public List<string> Errors { get; set; } = new();
+}
