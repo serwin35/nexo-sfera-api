@@ -462,3 +462,42 @@ public class DocumentCapabilitiesDto
     /// </summary>
     public IReadOnlyList<string> GrossCalculation { get; set; } = Array.Empty<string>();
 }
+
+/// <summary>Outcome of POST /api/documents/{id}/recalculate-from-gross.</summary>
+public class GrossRecalculationDto
+{
+    public int Id { get; set; }
+    public string? FullNumber { get; set; }
+    public string? Symbol { get; set; }
+    public bool NotFound { get; set; }
+    public bool Applied { get; set; }
+    public bool Saved { get; set; }
+    public bool? CanSave { get; set; }
+    public GrossRecalculationTotalsDto? Before { get; set; }
+    public GrossRecalculationTotalsDto? After { get; set; }
+    public List<GrossRecalculationLineDto> Lines { get; set; } = new();
+    public List<string> Refusals { get; set; } = new();
+    public List<string> Errors { get; set; } = new();
+}
+
+public class GrossRecalculationTotalsDto
+{
+    public decimal TotalNet { get; set; }
+    public decimal TotalGross { get; set; }
+    public decimal AmountToPay { get; set; }
+    public bool FromGross { get; set; }
+    public List<decimal> Payments { get; set; } = new();
+}
+
+public class GrossRecalculationLineDto
+{
+    public int Lp { get; set; }
+    public string? Symbol { get; set; }
+    public decimal Quantity { get; set; }
+    public decimal UnitGrossBefore { get; set; }
+    public decimal UnitGrossAfter { get; set; }
+    public decimal NetBefore { get; set; }
+    public decimal NetAfter { get; set; }
+    public decimal GrossBefore { get; set; }
+    public decimal GrossAfter { get; set; }
+}
