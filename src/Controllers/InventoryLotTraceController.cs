@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using InsERT.Moria.Sfera;
 using Microsoft.Data.SqlClient;
 using NexoSferaApi.Filters;
 using NexoSferaApi.Models.Responses;
@@ -172,11 +173,33 @@ public class InventoryLotSwapController : ControllerBase
 {
     private readonly ISferaService _sferaService;
     private readonly ILogger<InventoryLotSwapController> _logger;
+    private readonly IConfiguration _configuration;
 
-    public InventoryLotSwapController(ISferaService sferaService, ILogger<InventoryLotSwapController> logger)
+    public InventoryLotSwapController(ISferaService sferaService, ILogger<InventoryLotSwapController> logger,
+        IConfiguration configuration)
     {
         _sferaService = sferaService;
         _logger = logger;
+        _configuration = configuration;
+    }
+
+    /// <summary>
+    /// Database of the current request's connection when writes are allowed there
+    /// (<c>Inventory:LotSwapDatabases</c>, e.g. a restored test copy first); null otherwise.
+    /// </summary>
+    private string? WriteBlockedReason()
+    {
+        var connectionString = _sferaService.GetConnectionString();
+        var database = string.IsNullOrEmpty(connectionString)
+            ? null
+            : new SqlConnectionStringBuilder(connectionString).InitialCatalog;
+        var allowed = _configuration.GetSection("Inventory:LotSwapDatabases").Get<string[]>() ?? Array.Empty<string>();
+        if (database != null && allowed.Contains(database, StringComparer.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        return $"Writes are not allowed on database '{database ?? "?"}' (Inventory:LotSwapDatabases); dry runs work everywhere";
     }
 
     /// <summary>Move an issue from one delivery to another (dry run unless apply=true).</summary>
@@ -191,6 +214,11 @@ public class InventoryLotSwapController : ControllerBase
         if (request == null || request.IssueId <= 0 || request.ToReceiptId <= 0 || request.Quantity <= 0)
         {
             return BadRequest(ApiResponse<LotSwapResultDto>.Error("issueId, toReceiptId and a positive quantity are required"));
+        }
+
+        if (request.Apply && WriteBlockedReason() is { } blocked)
+        {
+            return StatusCode(403, ApiResponse<LotSwapResultDto>.Error(blocked));
         }
 
         try
@@ -313,6 +341,101 @@ public class InventoryLotSwapController : ControllerBase
         }
     }
 
+    /// <summary>
+    /// Nexo's "korekta kosztów magazynowych" (KK) for a warehouse and a date range: <c>Przelicz</c> finds every
+    /// document whose warehouse cost changed (e.g. after a lot swap) and adds a cost correction to its positions;
+    /// the documents themselves are not edited. Dry run (calculate, do not save) unless apply=true.
+    /// </summary>
+    [HttpPost("cost-correction")]
+    [ConfigurationFlag("Inventory:LotSwapEnabled")]
+    [ProducesResponseType(typeof(ApiResponse<CostCorrectionResultDto>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<ApiResponse<CostCorrectionResultDto>>> CorrectCosts([FromBody] CostCorrectionRequest request)
+    {
+        if (request == null || request.DateFrom == default || request.DateTo == default || request.DateTo < request.DateFrom)
+        {
+            return BadRequest(ApiResponse<CostCorrectionResultDto>.Error("dateFrom and dateTo (dateTo >= dateFrom) are required"));
+        }
+
+        if (request.Apply && WriteBlockedReason() is { } blocked)
+        {
+            return StatusCode(403, ApiResponse<CostCorrectionResultDto>.Error(blocked));
+        }
+
+        var warehouseSymbol = string.IsNullOrWhiteSpace(request.Warehouse) ? "MG" : request.Warehouse.Trim();
+        try
+        {
+            var result = await _sferaService.ExecuteWithLockAsync(() =>
+            {
+                var sfera = _sferaService.GetSfera();
+                var magazyn = sfera.Magazyny().Dane.Wszystkie().FirstOrDefault(m => m.Symbol == warehouseSymbol);
+                if (magazyn == null)
+                {
+                    return (status: 404, dto: (CostCorrectionResultDto?)null, errors: new List<string> { $"Warehouse '{warehouseSymbol}' not found" });
+                }
+
+                var kk = sfera.KorektyKosztow().UtworzKorekteKosztowMagazynowych();
+                try
+                {
+                    kk.Dane.Magazyn = magazyn;
+                    kk.Dane.DataPoczatkowa = request.DateFrom.Date;
+                    kk.Dane.DataKoncowa = request.DateTo.Date;
+                    kk.Przelicz();
+
+                    var dto = new CostCorrectionResultDto
+                    {
+                        Warehouse = warehouseSymbol,
+                        DateFrom = request.DateFrom.Date,
+                        DateTo = request.DateTo.Date,
+                        Documents = kk.Dane.KorektyKosztowDokumentow
+                            .Select(d => new CostCorrectionDocumentDto
+                            {
+                                DocumentId = d.DokumentId,
+                                Correction = Convert.ToString(d.KorektaKosztuMagazynowegoWWalucieSystemowej, System.Globalization.CultureInfo.InvariantCulture)
+                            })
+                            .ToList()
+                    };
+
+                    if (!request.Apply || dto.Documents.Count == 0)
+                    {
+                        dto.Message = dto.Documents.Count == 0
+                            ? "Nothing to correct in this range."
+                            : "Dry run: nothing saved. Send apply=true to save the cost correction.";
+                        return (status: 200, dto: (CostCorrectionResultDto?)dto, errors: new List<string>());
+                    }
+
+                    _logger.LogWarning("COST CORRECTION apply: {Warehouse} {From:yyyy-MM-dd}..{To:yyyy-MM-dd}, {Count} documents",
+                        warehouseSymbol, dto.DateFrom, dto.DateTo, dto.Documents.Count);
+                    if (!kk.Zapisz())
+                    {
+                        var errors = kk.Bledy.Select(b => b?.ToString() ?? "Unknown error").ToList();
+                        return (status: 422, dto: (CostCorrectionResultDto?)dto, errors);
+                    }
+
+                    dto.Saved = true;
+                    dto.Message = "Saved.";
+                    return (status: 200, dto: (CostCorrectionResultDto?)dto, errors: new List<string>());
+                }
+                finally
+                {
+                    (kk as IDisposable)?.Dispose();
+                }
+            });
+
+            return result.status switch
+            {
+                200 => Ok(ApiResponse<CostCorrectionResultDto>.Ok(result.dto!)),
+                404 => NotFound(ApiResponse<CostCorrectionResultDto>.Error(result.errors[0])),
+                _ => UnprocessableEntity(ApiResponse<CostCorrectionResultDto>.Error("Nexo did not save the cost correction", result.errors))
+            };
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Cost correction failed for {Warehouse} {From}..{To}", warehouseSymbol, request.DateFrom, request.DateTo);
+            return StatusCode(500, ApiResponse<CostCorrectionResultDto>.Error(
+                "Cost correction failed; the bridge log has the details", new List<string> { ex.Message }));
+        }
+    }
+
     private sealed record LotSwapOutcome(int StatusCode, LotSwapResultDto? Dto, string? Error)
     {
         public static LotSwapOutcome Done(LotSwapResultDto dto) => new(200, dto, null);
@@ -386,6 +509,32 @@ public static class LotSwapRules
 
         return null;
     }
+}
+
+public class CostCorrectionRequest
+{
+    public string? Warehouse { get; set; }
+    public DateTime DateFrom { get; set; }
+    public DateTime DateTo { get; set; }
+    /// <summary>False (default): calculate only. True: save the cost correction document.</summary>
+    public bool Apply { get; set; }
+}
+
+public class CostCorrectionResultDto
+{
+    public string Warehouse { get; set; } = "";
+    public DateTime DateFrom { get; set; }
+    public DateTime DateTo { get; set; }
+    public List<CostCorrectionDocumentDto> Documents { get; set; } = new();
+    public bool Saved { get; set; }
+    public string? Message { get; set; }
+}
+
+public class CostCorrectionDocumentDto
+{
+    public int? DocumentId { get; set; }
+    /// <summary>Correction of the warehouse cost in PLN, as Nexo computed it.</summary>
+    public string? Correction { get; set; }
 }
 
 public class LotSwapRequest
