@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-04) - lot swap of an issue with a cost correction
+- `POST /api/inventory/lot-swap` failed with 500 "Wystąpił błąd dostępu do danych" for an issue that a cost
+  correction (KK) points at. `IWydanie.Wycofaj` deletes the issue row, and SQL refused that delete because of
+  `FK_RozchodKorektaKosztowRuchuMagazynowego`. Example: issue 126249, the B4 line of WZ MG/2026/04/6, which
+  RW MG/24/07/000020 needed.
+- The swap now loads the issue's correction rows and points them at the row that replaces it, in the same `Zapisz`.
+  The KK document keeps its amount, the correction stays on the same document position, and the cost correction for
+  the issue day books the difference against the new delivery.
+- The dry run reports `costCorrectionRows` and `costCorrectionAmount`. Moving only part of an issue that has
+  corrections is refused (400): its corrections cannot be split, so move the whole issue.
+- `POST /api/inventory/lot-swap/returned-reissue` does not move corrections. It now refuses with 400, in the dry run,
+  when a row it would withdraw has one, instead of failing on save.
+
 ### Fixed (2026-12-04) - `receipt-date` only follows the stock date
 - `POST /api/warehouse-documents/{id}/receipt-date` no longer claims to move stock: the PZ header date
   (`DataWydaniaWystawienia`) does not move Nexo's stock receipts (`Przychody.Data`) or the primary receipt cost

@@ -227,7 +227,8 @@ public class InventoryLotSwapController : ControllerBase
             {
                 var sfera = _sferaService.GetSfera();
                 var magazynier = sfera.PodajObiektTypu<InsERT.Moria.EgzekutorMagazynowy.IMagazynier>();
-                var rozchod = magazynier.Dane.Rozchody("Wydanie", "PrzychodZrodlowy", "Asortyment", "Magazyn", "Rezerwacja")
+                var rozchod = magazynier.Dane.Rozchody("Wydanie", "PrzychodZrodlowy", "Asortyment", "Magazyn", "Rezerwacja",
+                        "KorektyKosztowRuchuMagazynowego")
                     .FirstOrDefault(r => r.Id == request.IssueId);
                 if (rozchod == null)
                 {
@@ -251,6 +252,8 @@ public class InventoryLotSwapController : ControllerBase
                     ToReceiptId = target.Id,
                     ToReceiptDate = target.Data,
                     Quantity = request.Quantity,
+                    CostCorrectionRows = rozchod.KorektyKosztowRuchuMagazynowego.Count,
+                    CostCorrectionAmount = rozchod.KorektyKosztowRuchuMagazynowego.Sum(k => k.KorektaKosztu),
                     Applied = false
                 };
 
@@ -275,7 +278,8 @@ public class InventoryLotSwapController : ControllerBase
                     belongsToReservation: rozchod.Rezerwacja != null,
                     wasReturned: magazynier.Dane.Przychody().Any(p => p.RozchodZrodlowy.Id == issueId),
                     isSessionDisposition: rozchod.SesjaRezerwujaca != null,
-                    targetFree: dto.ToReceiptFree.Value);
+                    targetFree: dto.ToReceiptFree.Value,
+                    costCorrectionRows: dto.CostCorrectionRows);
                 if (refusal != null)
                 {
                     return LotSwapOutcome.Refused(400, refusal, dto);
@@ -283,7 +287,10 @@ public class InventoryLotSwapController : ControllerBase
 
                 if (!request.Apply)
                 {
-                    dto.Message = "Dry run: nothing changed. Send apply=true to move the quantity.";
+                    dto.Message = "Dry run: nothing changed. Send apply=true to move the quantity."
+                        + (dto.CostCorrectionRows > 0
+                            ? $" The issue's {dto.CostCorrectionRows} cost-correction row(s) move with it to its new row."
+                            : "");
                     return LotSwapOutcome.Done(dto);
                 }
 
@@ -294,8 +301,13 @@ public class InventoryLotSwapController : ControllerBase
                 InsERT.Moria.ModelDanych.Rozchod? created = null;
                 try
                 {
-                    wydanie.Wycofaj(request.Quantity, InMemory(RowOf(wydanie.Dane, issueId)), true);
+                    var row = RowOf(wydanie.Dane, issueId);
+                    // Wycofaj deletes the row; a cost correction (KK) pointing at it would block the delete
+                    // (FK_RozchodKorektaKosztowRuchuMagazynowego), so it moves to the row that replaces it.
+                    var corrections = row.KorektyKosztowRuchuMagazynowego.ToList();
+                    wydanie.Wycofaj(request.Quantity, InMemory(row), true);
                     created = wydanie.Zadysponuj(request.Quantity, target, rozchod.Data);
+                    CostCorrectionRows.MoveTo(corrections, created);
                     if (!magazynier.Zapisz())
                     {
                         throw new InvalidOperationException("IMagazynier.Zapisz returned false");
@@ -395,13 +407,14 @@ public class InventoryLotSwapController : ControllerBase
 
                 // Every issue of the returned position moves, so the whole returned quantity frees its deliveries.
                 var returnedWydanieId = anchor.Wydanie.Id;
-                var returnedRows = magazynier.Dane.Rozchody("Wydanie", "PrzychodZrodlowy", "Asortyment", "Magazyn", "Rezerwacja")
+                var returnedRows = magazynier.Dane.Rozchody("Wydanie", "PrzychodZrodlowy", "Asortyment", "Magazyn", "Rezerwacja",
+                        "KorektyKosztowRuchuMagazynowego")
                     .Where(r => r.Wydanie.Id == returnedWydanieId)
                     .ToList()
                     .OrderBy(r => r.Data).ThenBy(r => r.Id)
                     .ToList();
                 var returnedIds = returnedRows.Select(r => r.Id).ToList();
-                var returnRows = magazynier.Dane.Przychody("RozchodZrodlowy", "Zwrot")
+                var returnRows = magazynier.Dane.Przychody("RozchodZrodlowy", "Zwrot", "KorektyKosztowRuchuMagazynowego")
                     .Where(p => p.RozchodZrodlowy != null && returnedIds.Contains(p.RozchodZrodlowy.Id))
                     .ToList()
                     .OrderBy(p => p.Id)
@@ -437,7 +450,15 @@ public class InventoryLotSwapController : ControllerBase
                     Applied = false
                 };
 
-                var refusal = ReturnedReissueRules.Check(returnedFacts, returnFacts, reissueFacts, reissueWasReturned);
+                var reissueCorrections = magazynier.Dane.Rozchody("KorektyKosztowRuchuMagazynowego")
+                    .Where(r => r.Id == reissueId)
+                    .Select(r => r.KorektyKosztowRuchuMagazynowego.Count)
+                    .FirstOrDefault();
+                var costCorrectionRows = returnedRows.Sum(r => r.KorektyKosztowRuchuMagazynowego.Count)
+                    + returnRows.Sum(p => p.KorektyKosztowRuchuMagazynowego.Count)
+                    + reissueCorrections;
+                var refusal = ReturnedReissueRules.Check(returnedFacts, returnFacts, reissueFacts, reissueWasReturned,
+                    costCorrectionRows);
                 if (refusal != null)
                 {
                     return ReissueOutcome.Refused(400, refusal, dto);
@@ -562,7 +583,8 @@ public class InventoryLotSwapController : ControllerBase
 
     /// <summary>A warehouse issue with its rows, their source receipts and returns loaded.</summary>
     private static InsERT.Moria.ModelDanych.Wydanie LoadWydanie(InsERT.Moria.EgzekutorMagazynowy.IMagazynier magazynier, int wydanieId) =>
-        magazynier.Dane.Wydania("Rozchody", "Rozchody.PrzychodZrodlowy", "Rozchody.Przychody", "Rozchody.Magazyn")
+        magazynier.Dane.Wydania("Rozchody", "Rozchody.PrzychodZrodlowy", "Rozchody.Przychody", "Rozchody.Magazyn",
+                "Rozchody.KorektyKosztowRuchuMagazynowego")
             .First(w => w.Id == wydanieId);
 
     /// <summary>A row of an issue as the executor's context holds it (pass <c>IWydanie.Dane</c>).</summary>
@@ -703,13 +725,33 @@ public class InventoryLotSwapController : ControllerBase
     }
 }
 
+/// <summary>Cost corrections (KK rows) that follow an issue when the executor replaces its row.</summary>
+public static class CostCorrectionRows
+{
+    /// <summary>
+    /// Points each correction at the row that replaces the withdrawn one, so the KK document keeps its amount and the
+    /// correction stays on the same document position. Nexo's next cost correction for the issue day then books the
+    /// difference against the new delivery. RozchodId is nullable: left alone, a loaded correction would be nulled by
+    /// the delete instead of blocking it, and its amount would no longer belong to any movement.
+    /// </summary>
+    public static void MoveTo(IEnumerable<InsERT.Moria.ModelDanych.KorektaKosztowRuchuMagazynowego> corrections,
+        InsERT.Moria.ModelDanych.Rozchod replacement)
+    {
+        ArgumentNullException.ThrowIfNull(replacement);
+        foreach (var correction in corrections)
+        {
+            correction.Rozchod = replacement;
+        }
+    }
+}
+
 /// <summary>Checks before a lot swap; no database access, so it is unit-testable.</summary>
 public static class LotSwapRules
 {
     public static string? Check(bool issueIsWarehouseIssue, decimal issueQuantity, decimal quantity, bool sameProduct,
         bool sameWarehouse, bool sameReceipt, DateTime issueDate, DateTime targetDate, bool hasSourceReceipt = true,
         bool belongsToReservation = false, bool wasReturned = false, bool isSessionDisposition = false,
-        decimal? targetFree = null)
+        decimal? targetFree = null, int costCorrectionRows = 0)
     {
         if (!issueIsWarehouseIssue)
         {
@@ -739,6 +781,11 @@ public static class LotSwapRules
         if (quantity > issueQuantity)
         {
             return $"Quantity {quantity} is more than the issue holds ({issueQuantity})";
+        }
+
+        if (costCorrectionRows > 0 && quantity < issueQuantity)
+        {
+            return $"The issue carries {costCorrectionRows} cost-correction row(s) (KK); move its whole quantity ({issueQuantity}) so they move with it";
         }
 
         if (!sameProduct)
@@ -782,8 +829,14 @@ public sealed record ReturnReceiptFacts(int Id, decimal Quantity, DateTime Date,
 public static class ReturnedReissueRules
 {
     public static string? Check(IReadOnlyList<IssueFacts> returned, IReadOnlyList<ReturnReceiptFacts> returns,
-        IssueFacts reissue, bool reissueWasReturned)
+        IssueFacts reissue, bool reissueWasReturned, int costCorrectionRows = 0)
     {
+        if (costCorrectionRows > 0)
+        {
+            return $"{costCorrectionRows} cost-correction row(s) (KK) point at the issues or return receipts this swap withdraws; "
+                + "it cannot move them, so Nexo would refuse the delete";
+        }
+
         if (returned.Count == 0 || returned.Any(r => r.WydanieId == null))
         {
             return "The returned position has no warehouse issues";
@@ -972,6 +1025,10 @@ public class LotSwapResultDto
     public decimal Quantity { get; set; }
     /// <summary>What is left on the target receipt before the swap.</summary>
     public decimal? ToReceiptFree { get; set; }
+    /// <summary>Cost corrections (KK rows) on the issue; they move to the issue's new row on apply.</summary>
+    public int CostCorrectionRows { get; set; }
+    /// <summary>Sum of those corrections, in the document currency.</summary>
+    public decimal CostCorrectionAmount { get; set; }
     public bool Applied { get; set; }
     public string? Message { get; set; }
 }

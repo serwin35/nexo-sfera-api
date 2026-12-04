@@ -58,9 +58,18 @@ public sealed class LotTraceTests
 
     private static string? Check(bool issue = true, decimal issueQty = 2, decimal qty = 2, bool product = true,
         bool warehouse = true, bool same = false, string issueDay = "2026-02-17 10:00", string targetDay = "2026-02-16 09:00",
-        bool source = true, bool reservation = false, bool returned = false, bool session = false, decimal? free = 5) =>
+        bool source = true, bool reservation = false, bool returned = false, bool session = false, decimal? free = 5,
+        int corrections = 0) =>
         LotSwapRules.Check(issue, issueQty, qty, product, warehouse, same, DateTime.Parse(issueDay), DateTime.Parse(targetDay),
-            source, reservation, returned, session, free);
+            source, reservation, returned, session, free, corrections);
+
+    // WZ MG/2026/04/6, issue 126249: a KK row points at it, so Nexo refused the delete that Wycofaj makes.
+    [Fact]
+    public void AWholeIssueWithCostCorrectionsCanMove() => Assert.Null(Check(issueQty: 1, qty: 1, corrections: 1));
+
+    [Fact]
+    public void PartOfAnIssueWithCostCorrectionsIsRefused() =>
+        Assert.Contains("cost-correction", Check(issueQty: 2, qty: 1, corrections: 1));
 
     [Fact]
     public void ASwapToAnEarlierReceiptOfTheSameCardPasses() => Assert.Null(Check());
@@ -117,15 +126,20 @@ public sealed class LotTraceTests
         new(id, qty, day == null ? Day : DateTime.Parse(day), ofIssue, zwrot, taken);
 
     private static string? CheckReissue(IssueFacts? reissue = null, IReadOnlyList<ReturnReceiptFacts>? returns = null,
-        IReadOnlyList<IssueFacts>? returned = null, bool reissueReturned = false) =>
+        IReadOnlyList<IssueFacts>? returned = null, bool reissueReturned = false, int corrections = 0) =>
         ReturnedReissueRules.Check(
             returned ?? new[] { Returned(1, 1, 10), Returned(2, 2, 11) },
             returns ?? new[] { Back(101, 1, 1), Back(102, 2, 2) },
             reissue ?? Reissue(),
-            reissueReturned);
+            reissueReturned,
+            corrections);
 
     [Fact]
     public void AFullyReturnedPositionCanTakeOverTheReissueDelivery() => Assert.Null(CheckReissue());
+
+    [Fact]
+    public void AReturnedReissueWithCostCorrectionsIsRefused() =>
+        Assert.Contains("cost-correction", CheckReissue(corrections: 2));
 
     [Theory]
     [InlineData("partly returned")]
