@@ -240,6 +240,7 @@ WolfFire blocks this in the UI today: "Pozycje ZK z Nexo edytuje się w Subiekci
 |---|---|---|---|---|
 | Assemble / disassemble | `Montuj`, `Rozkompletuj`, `PodajMaksymalnaIloscKompletu`, `WypelnijnaPodstawieZK` | `/api/assembly/*` | write. Custom components are broken (`PozycjeSkladniki.Usun(poz)` does not exist; the no-argument `Usun()` would delete the order) | M: production waits on an owner decision (O5) |
 | Shortages | `IBraki.Lista/PosiadaBraki` (explicit) | `GET /api/assembly/{id}/shortages` | broken: always empty | M |
+| Assembly realized into RW + PW | `ZleceniaProdukcyjneMontowania()`, `Montuj`, status with `TworzDokumentyAutomatyczne`, `DokumentZPM.DokumentRozchodujacy/DokumentPrzychodujacyPW` (typed) | `POST /api/assembly/realize` | write, dry run by default; dates and lines read back | - |
 | Regenerate PW | `PrzegenerujAutomatycznePW` | - | - | L |
 
 ### 2.13 Stocktaking and stock

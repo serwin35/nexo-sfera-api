@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-05) - assemble a kit on a past day: assembly order realized into RW + PW
+- `POST /api/assembly/realize` with `kitSymbol`, `quantity`, `warehouseSymbol`, `issueDate`, `notes`, `statusId`, `apply`
+  (dry run by default). For the ILUO backfill: a 2024 document finds no stock of an in-house kit (embroidered caps,
+  fleece jackets); the owner assembled it by hand in Subiekt, e.g. ZM MG/2024/11/1 (id 117570) with RW MG/2024/11/8
+  (117572, the four components) and PW MG/2024/11/8 (117571, 10x DMSUMDP00107_01), all dated 17.11.2024.
+- That order shows how Nexo realizes one: it is in status 35 "Przyjęty towar" and links its RW
+  (`DokumentRozchodujacy`) and PW (`DokumentPrzychodujacyPW`); the SDK has no call that builds an RW or PW from an
+  order. So the order is saved in a status that creates automatic documents (default 35), as an invoice in status 15
+  makes its WZ, and one save makes the order, the RW and the PW. Typed SDK (`ZleceniaProdukcyjneMontowania()`,
+  `Montuj`), no `dynamic`.
+- The order's `DataWprowadzenia`, `DataWydaniaWystawienia`, `DataRozchodu` and `DataPrzychodu` are set to `issueDate`
+  and read back before the save. Refused with nothing saved: a card without components, a status without automatic
+  documents or with a reserve-only effect, a component short of free stock at the end of `issueDate` (`shortages`, with
+  the needed and free quantities), components not scaled to the quantity, `MoznaZapisac` false. Unknown kit or
+  warehouse: 404. The dry run reports the components, their free stock on the day, the number Nexo predicts and its
+  errors, and disposes the order unsaved.
+- After a save the order, the RW and the PW are read back: numbers, ids, entry and issue dates, the days of their stock
+  rows, and their lines against the order. Anything missing or different answers 409 with `state`
+  (`orderWithoutRw`, `orderWithoutPw`, `savedWithDifferences`, ...) and `stayedSaved`, the documents left in Nexo.
+- Decisions in `AssemblyRealizationRules` (unit-tested). Only production can show that a save in status 35 makes the
+  RW and PW with the requested dates: run the dry run first.
+
 ### Fixed (2026-12-04) - an invoice correction defers its refund when Nexo leaves it unpaid
 - ILUO KFS 24/10/000001 (full return of FS 24/01/00009 = FS 2024/01/9, Przelew, deferred, unpaid in INSERT) was
   refused: "PlatnosciDokumentow: Suma płatności (0,00 PLN) nie jest równa kwocie do zwrotu (2 500,00 PLN)" (the

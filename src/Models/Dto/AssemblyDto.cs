@@ -316,3 +316,133 @@ public class AssemblyShortageItemDto
     public decimal? MissingQuantityInBaseUnit { get; set; }
     public List<string> Errors { get; set; } = new();
 }
+
+/// <summary>Outcome of POST /api/assembly/realize.</summary>
+public class AssemblyRealizationDto
+{
+    public bool Apply { get; set; }
+    public string? KitSymbol { get; set; }
+    public string? KitName { get; set; }
+    public decimal Quantity { get; set; }
+    public string? WarehouseSymbol { get; set; }
+
+    /// <summary>The requested day, without time.</summary>
+    public DateTime? IssueDate { get; set; }
+
+    /// <summary>True when the kit card or the warehouse does not exist.</summary>
+    public bool NotFound { get; set; }
+
+    /// <summary>Status the order is saved with (id, name, automatic documents, receipt and issue effects).</summary>
+    public string? Status { get; set; }
+
+    /// <summary>Status the order had from its default configuration, before the endpoint set <see cref="Status"/>.</summary>
+    public string? StatusBefore { get; set; }
+
+    /// <summary>The kit line of the order as Nexo filled it (before a save) or saved it.</summary>
+    public RealizedLineDto? Kit { get; set; }
+
+    public List<AssemblyRealizationComponentDto> Components { get; set; } = new();
+
+    /// <summary>Components short of free stock on the issue day; any shortage refuses the run before a save.</summary>
+    public List<string> Shortages { get; set; } = new();
+
+    /// <summary>Number Nexo predicts for the order (dry run); the real one is in <see cref="Order"/> after a save.</summary>
+    public string? NumberPreview { get; set; }
+
+    /// <summary><c>IObiektBiznesowy.MoznaZapisac</c> of the order just before the (skipped or real) save.</summary>
+    public bool? CanSave { get; set; }
+
+    /// <summary>True when the order is in Nexo after the run.</summary>
+    public bool Saved { get; set; }
+
+    /// <summary>
+    /// nothingSaved | realized | savedWithDifferences | orderWithoutRwAndPw | orderWithoutRw | orderWithoutPw.
+    /// </summary>
+    public string State { get; set; } = "nothingSaved";
+
+    public RealizedDocumentDto? Order { get; set; }
+
+    /// <summary>The RW of the components (<c>DokumentZPM.DokumentRozchodujacy</c>).</summary>
+    public RealizedDocumentDto? Issue { get; set; }
+
+    /// <summary>The PW of the kit (<c>DokumentZPM.DokumentPrzychodujacyPW</c>).</summary>
+    public RealizedDocumentDto? Receipt { get; set; }
+
+    /// <summary>One line per document that stays in Nexo after the run; empty when nothing was saved.</summary>
+    public List<string> StayedSaved { get; set; } = new();
+
+    /// <summary>After a save: dates and lines read back that differ from the request or from the order.</summary>
+    public List<string> Differences { get; set; } = new();
+
+    public List<string> Refusals { get; set; } = new();
+    public List<string> Errors { get; set; } = new();
+}
+
+/// <summary>A component of the kit as the order holds it, with its free stock on the issue day.</summary>
+public class AssemblyRealizationComponentDto
+{
+    public string? Symbol { get; set; }
+    public string? Name { get; set; }
+    public string? Unit { get; set; }
+
+    /// <summary>Quantity for one kit (<c>PozycjaSkladnik.Ilosc</c>).</summary>
+    public decimal PerKit { get; set; }
+
+    /// <summary>Quantity for the order (<c>PozycjaSkladnik.IloscSumaryczna</c>), what the RW issues.</summary>
+    public decimal Total { get; set; }
+
+    public decimal TotalInBaseUnit { get; set; }
+    public decimal? UnitPrice { get; set; }
+
+    /// <summary>False for a component that keeps no stock (a service): not checked, not expected on the RW.</summary>
+    public bool StockTracked { get; set; }
+
+    /// <summary><c>IMagazynier.IloscWolna</c> at the end of the issue day, base unit; null when not stock-tracked.</summary>
+    public decimal? FreeOnIssueDate { get; set; }
+}
+
+/// <summary>A saved document of the realization: the order, its RW or its PW, read back after the save.</summary>
+public class RealizedDocumentDto
+{
+    public int Id { get; set; }
+    public string? Number { get; set; }
+    public string? Symbol { get; set; }
+    public string? Status { get; set; }
+    public string? WarehouseSymbol { get; set; }
+
+    /// <summary><c>DataWprowadzenia</c>: Nexo numbers by it.</summary>
+    public DateTime? EntryDate { get; set; }
+
+    /// <summary><c>DataWydaniaWystawienia</c>.</summary>
+    public DateTime? IssueDate { get; set; }
+
+    /// <summary>Order only: <c>DokumentZPM.DataRozchodu</c>, the day its components are issued.</summary>
+    public DateTime? IssueMovementDate { get; set; }
+
+    /// <summary>Order only: <c>DokumentZPM.DataPrzychodu</c>, the day its kit is received.</summary>
+    public DateTime? ReceiptMovementDate { get; set; }
+
+    /// <summary>RW and PW: distinct days of their stock rows (issues of the RW, receipts of the PW).</summary>
+    public List<DateTime> StockDates { get; set; } = new();
+
+    public List<RealizedLineDto> Lines { get; set; } = new();
+}
+
+public class RealizedLineDto
+{
+    public int Id { get; set; }
+    public int Lp { get; set; }
+    public string? Symbol { get; set; }
+    public decimal Quantity { get; set; }
+    public string? Unit { get; set; }
+    public decimal QuantityInBaseUnit { get; set; }
+
+    /// <summary>Net unit price after discount (<c>Cena.NettoPoRabacie</c>).</summary>
+    public decimal? UnitPrice { get; set; }
+
+    /// <summary>Net value after discount (<c>Wartosc.NettoPoRabacie</c>).</summary>
+    public decimal? Value { get; set; }
+
+    /// <summary>Warehouse cost of the line (<c>KosztMagazynowy</c>).</summary>
+    public decimal? WarehouseCost { get; set; }
+}
