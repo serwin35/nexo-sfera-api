@@ -59,9 +59,53 @@ public sealed class LotTraceTests
     private static string? Check(bool issue = true, decimal issueQty = 2, decimal qty = 2, bool product = true,
         bool warehouse = true, bool same = false, string issueDay = "2026-02-17 10:00", string targetDay = "2026-02-16 09:00",
         bool source = true, bool reservation = false, bool returned = false, bool session = false, decimal? free = 5,
-        int corrections = 0, bool moveReservation = false) =>
+        int corrections = 0, bool moveReservation = false, bool moveReturn = false) =>
         LotSwapRules.Check(issue, issueQty, qty, product, warehouse, same, DateTime.Parse(issueDay), DateTime.Parse(targetDay),
-            source, reservation, returned, session, free, corrections, moveReservation);
+            source, reservation, returned, session, free, corrections, moveReservation, moveReturn);
+
+    // WZ MG/2026/09/10 (4.09.2026) issued 3 helmets KIXUDRH01372 from PZ MG/2024/11/32 (row 128999), and KWZ MG/2026/09/3
+    // (10.09.2026) returned them in full (receipt 116618, untouched); ILUO FS 24/12/00105 (27.12.2024) needs that delivery.
+    private static ReturnReceiptFacts HelmetReturn(decimal qty = 3, int? zwrot = 100037, string day = "2026-09-10",
+        decimal taken = 0, int id = 116618) => new(id, qty, DateTime.Parse(day), 128999, zwrot, taken);
+
+    [Fact]
+    public void AReturnedIssueStaysWithoutTheFlag() => Assert.Contains("moveReturn=true", Check(returned: true));
+
+    [Fact]
+    public void AReturnedIssuePassesTheSwapChecksWithTheFlag() => Assert.Null(Check(returned: true, moveReturn: true));
+
+    [Fact]
+    public void AnIssueReturnedInFullByOneReturnMovesWithIt() =>
+        Assert.Null(ReturnMoveRules.Check(3, new[] { HelmetReturn() }));
+
+    [Fact]
+    public void AnIssueWithoutReturnsNeedsNothingMore() => Assert.Null(ReturnMoveRules.Check(3, Array.Empty<ReturnReceiptFacts>()));
+
+    [Fact]
+    public void AReturnInTwoReceiptsOfOneDayMovesToo() =>
+        Assert.Null(ReturnMoveRules.Check(3, new[] { HelmetReturn(qty: 2), HelmetReturn(qty: 1, id: 116620) }));
+
+    [Theory]
+    [InlineData("part returned", "not returned in full")]
+    [InlineData("transfer", "without a return")]
+    [InlineData("two returns", "one Zwrot")]
+    [InlineData("two days", "different dates")]
+    [InlineData("taken", "took 1")]
+    [InlineData("kk", "cost-correction")]
+    public void AReturnMoveIsRefusedWhenItCannotBeRight(string why, string message)
+    {
+        var refusal = why switch
+        {
+            "part returned" => ReturnMoveRules.Check(3, new[] { HelmetReturn(qty: 2) }),
+            "transfer" => ReturnMoveRules.Check(3, new[] { HelmetReturn(zwrot: null) }),
+            "two returns" => ReturnMoveRules.Check(3, new[] { HelmetReturn(qty: 2), HelmetReturn(qty: 1, zwrot: 100038, id: 116620) }),
+            "two days" => ReturnMoveRules.Check(3, new[] { HelmetReturn(qty: 2), HelmetReturn(qty: 1, day: "2026-09-11", id: 116620) }),
+            "taken" => ReturnMoveRules.Check(3, new[] { HelmetReturn(taken: 1) }),
+            _ => ReturnMoveRules.Check(3, new[] { HelmetReturn() }, returnCostCorrectionRows: 1)
+        };
+
+        Assert.Contains(message, refusal);
+    }
 
     // ZK 2026/07/3 (16.07.2026) reserved 17 of DMSUDKS00023_01GL on PW MG/2024/04/26, so PA 24/07/000055 had none.
     [Fact]

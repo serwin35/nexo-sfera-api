@@ -690,7 +690,14 @@ Trzy odczyty, które niczego nie zapisują ani nie rezerwują (wymagają klucza 
   - Odmowa (400): rezerwacja zamiast wydania, ilość większa niż rozchód, inna karta albo magazyn, ta sama dostawa,
     dostawa późniejsza niż rozchód.
   - Do czego: migracja ILUO, gdy późniejsze wydanie zabrało starą dostawę i blokuje dokument z datą wsteczną.
-  - Odmawia też wydaniu, które ma zwrot (przychód z `RozchodZrodlowy`), i dyspozycji sesji.
+  - Odmawia też dyspozycji sesji i wydaniu, które ma zwrot (przychód z `RozchodZrodlowy`), chyba że żądanie ma
+    `"moveReturn": true`. Wtedy wydanie zwrócone w całości jednym zwrotem z jednego dnia (np. WZ anulowany przez KWZ),
+    z którego zwrotu nikt nic nie wziął, przechodzi na nową dostawę razem ze zwrotem: `IZwrot.Wycofaj` zdejmuje zwrot,
+    wydanie przechodzi jak zwykle, a `IZwrot.DodajPrzychod` dodaje zwrot z jego datą, dla przeniesionej części i dla
+    reszty. Ten sam `Zwrot`, więc dokument korekty zostaje powiązany. Odmowa przy zwrocie częściowym, dwóch zwrotach
+    albo dniach, przychodzie bez zwrotu (np. MM), wydaniu ze zwrotu i KK na przychodach zwrotu. Po zapisie korekta
+    kosztów za dzień wydania i dzień zwrotu. Odpowiedź: `returnReceiptIds`, `returnDocument`, `returnDate`,
+    `movedReturn`.
 - `POST /api/inventory/lot-swap/returned-reissue` `{ "returnedIssueId": <Rozchody.Id>, "reissueIssueId": <Rozchody.Id>,
   "apply": false }`: przypadek „wydane na stare dostawy, zwrócone w całości, wydane ponownie” (np. WZ 2026/09/32
   skorygowany do zera i WZ 2026/09/34). Zwrot robi nowe przychody z datą zwrotu, więc stare dostawy zostają zużyte.
