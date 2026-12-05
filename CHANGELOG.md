@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-05) - document associations ("Dokumenty skojarzone")
+- The owner links a production RW with its PW as "Dokumenty skojarzone" (PW MG/2022/04/9 shows RW MG/2022/04/9) and
+  wants the RW/PW moved from ILUO linked the same (COD-4014). That link is a `Skojarzenie` entity, which neither
+  `DokumentyPowiazane` nor realization covers.
+- `GET /api/documents/{id}` lists associations both ways in `relatedDocuments` (`associates`, `associated-by`).
+- `POST /api/documents/{id}/associations` saves one through the `Skojarzenia()` manager. Dry run unless `apply`; an
+  existing association either way round is reported and left alone; read back after the save. Neither document is
+  opened for editing. `SkojarzenieExtensions.UstawGlownyObiekt` is not public in SDK 62, so the ends are set on the
+  entity (`GlownyDokument`, `SkojarzonyDokument`).
+
 ### Fixed (2026-12-05) - document read lists the documents nexo links to it
 - `GET /api/documents/{id}` always returned `relatedDocuments: null`: the field was never filled. Listing production
   RW/PW without a pair needs the links nexo keeps. The field now lists `DokumentyPowiazane` (`related`),

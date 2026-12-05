@@ -528,10 +528,23 @@ PUT /api/customer-orders/4567   { "deliveryMethodId": 5 }
 
 - `related` — „Dokumenty powiązane” (np. RW i PW z produkcji, FS i jej WZ);
 - `realizes` — dokumenty realizowane przez ten dokument;
-- `realized-by` — dokumenty, które realizują ten dokument.
+- `realized-by` — dokumenty, które realizują ten dokument (np. RW i PW zlecenia ZM);
+- `associates` — „Dokumenty skojarzone”, w których ten dokument jest główny;
+- `associated-by` — „Dokumenty skojarzone”, w których ten dokument jest skojarzony.
 
 Ten sam dokument może pojawić się raz w każdej relacji. Pusta lista oznacza dokument bez powiązań. Wcześniej pole
 zawsze było `null`.
+
+### Skojarzenie dokumentów
+
+`POST /api/documents/{id}/associations` z `{"documentId": 123, "description": "...", "apply": true}` zapisuje
+„Dokumenty skojarzone” (encja `Skojarzenie`): dokument z adresu jest główny, `documentId` skojarzony. Zapisywane jest
+tylko skojarzenie. Żaden z dokumentów nie jest otwierany do edycji, więc pozycje, dyspozycje i koszty się nie zmieniają.
+
+- Bez `apply` (domyślnie `false`) to próba: odpowiedź podaje oba dokumenty i to, czy są już skojarzone.
+- Dokumenty skojarzone już wcześniej, w którąkolwiek stronę, dają `alreadyAssociated: true`; nic nie jest zapisywane.
+- Brak dokumentu albo dokument sam ze sobą → `400` z `refusal`. Odmowa zapisu przez Subiekta → `500` z błędami Sfery.
+- `applied` jest odczytywane z bazy po zapisie.
 
 ### Stan opłacenia faktury i terminy płatności
 

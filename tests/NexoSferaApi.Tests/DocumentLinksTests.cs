@@ -26,6 +26,41 @@ public sealed class DocumentLinksTests
     }
 
     [Fact]
+    public void Associated_documents_are_listed_from_both_ends()
+    {
+        var rw = Doc(20, "RW");
+        var pw = Doc(21, "PW");
+        var association = new Skojarzenie { GlownyDokument = pw, SkojarzonyDokument = rw };
+        pw.SkojarzeniaWKtorychGlowny.Add(association);
+        rw.SkojarzeniaWKtorychSkojarzony.Add(association);
+
+        var fromPw = Assert.Single(DocumentLinks.Read(pw));
+        var fromRw = Assert.Single(DocumentLinks.Read(rw));
+
+        Assert.Equal((20, DocumentLinks.Associates), (fromPw.Id, fromPw.RelationType));
+        Assert.Equal((21, DocumentLinks.AssociatedBy), (fromRw.Id, fromRw.RelationType));
+    }
+
+    [Fact]
+    public void Association_with_something_other_than_a_document_is_left_out()
+    {
+        var pw = Doc(22, "PW");
+        pw.SkojarzeniaWKtorychGlowny.Add(new Skojarzenie { GlownyDokument = pw });
+
+        Assert.Empty(DocumentLinks.Read(pw));
+    }
+
+    [Theory]
+    [InlineData(5, true, 5, true, "A document cannot be associated with itself.")]
+    [InlineData(5, false, 6, true, "Document 5 not found.")]
+    [InlineData(5, true, 6, false, "Document 6 not found.")]
+    [InlineData(5, true, 6, true, null)]
+    public void Association_refusals(int mainId, bool mainFound, int associatedId, bool associatedFound, string? refusal)
+    {
+        Assert.Equal(refusal, DocumentSkojarzenie.Refusal(mainId, mainFound, associatedId, associatedFound));
+    }
+
+    [Fact]
     public void Document_without_links_gives_an_empty_list()
     {
         Assert.Empty(DocumentLinks.Read(Doc(12, "PW")));

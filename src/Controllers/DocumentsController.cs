@@ -824,6 +824,41 @@ public class DocumentsController : ControllerBase
     }
 
     /// <summary>
+    /// Associate another document with this one ("Dokumenty skojarzone"); dry run unless apply=true.
+    /// </summary>
+    /// <remarks>
+    /// This document is the main one. Only the association is saved; neither document is opened for editing.
+    /// Documents associated already (either way round) are reported with <c>alreadyAssociated</c> and left alone.
+    /// </remarks>
+    [HttpPost("{id}/associations")]
+    [ProducesResponseType(typeof(ApiResponse<SkojarzenieResultDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<SkojarzenieResultDto>), StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<ApiResponse<SkojarzenieResultDto>>> AssociateDocument(int id, [FromBody] SkojarzenieRequest request)
+    {
+        var result = await _sferaService.ExecuteWithLockAsync(
+            () => DocumentSkojarzenie.Associate(_sferaService.GetSfera(), id, request));
+
+        if (result.Refusal != null)
+        {
+            return BadRequest(new ApiResponse<SkojarzenieResultDto> { Success = false, Data = result, Message = result.Refusal });
+        }
+
+        if (result.Errors.Count > 0)
+        {
+            _logger.LogWarning("Association {Main} -> {Associated} not saved: {Errors}", id, request.DocumentId, string.Join("; ", result.Errors));
+            return StatusCode(500, new ApiResponse<SkojarzenieResultDto>
+            {
+                Success = false,
+                Data = result,
+                Message = "Association not saved",
+                Errors = result.Errors
+            });
+        }
+
+        return Ok(ApiResponse<SkojarzenieResultDto>.Ok(result));
+    }
+
+    /// <summary>
     /// Update an existing document
     /// </summary>
     /// <remarks>
