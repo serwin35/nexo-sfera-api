@@ -799,7 +799,13 @@ public class DocumentsController : ControllerBase
                 if (dokument == null)
                     return (false, null);
 
-                return (false, (DocumentDto?)MapDocumentToDto(dokument));
+                DocumentDto dto = MapDocumentToDto(dokument);
+                if (dokument is InsERT.Moria.ModelDanych.Dokument typed)
+                {
+                    dto.RelatedDocuments = DocumentLinks.Read(typed);
+                }
+
+                return (false, (DocumentDto?)dto);
             });
 
             if (result.ManagerMissing)
