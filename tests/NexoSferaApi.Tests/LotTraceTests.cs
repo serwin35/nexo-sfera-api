@@ -154,13 +154,77 @@ public sealed class LotTraceTests
         new(id, qty, day == null ? Day : DateTime.Parse(day), ofIssue, zwrot, taken);
 
     private static string? CheckReissue(IssueFacts? reissue = null, IReadOnlyList<ReturnReceiptFacts>? returns = null,
-        IReadOnlyList<IssueFacts>? returned = null, bool reissueReturned = false, int corrections = 0) =>
+        IReadOnlyList<IssueFacts>? returned = null, bool reissueReturned = false, int corrections = 0,
+        IReadOnlyList<IssueFacts>? reissueRows = null) =>
         ReturnedReissueRules.Check(
             returned ?? new[] { Returned(1, 1, 10), Returned(2, 2, 11) },
             returns ?? new[] { Back(101, 1, 1), Back(102, 2, 2) },
-            reissue ?? Reissue(),
+            reissueRows ?? new[] { reissue ?? Reissue() },
             reissueReturned,
             corrections);
+
+    // Silencer MSKSRWT01438: WZ 2026/11/39 issued 1 from PZ 2024/05/31 (109947) and 1 from PZ 2026/11/38 (117042), was
+    // returned in full by KWZ MG/2026/11/1 (return receipts 117125, 117126), and WZ 2026/11/40 issued 1 from PZ 2026/11/38
+    // and 1 from return receipt 117126. The returned position can take both pieces of PZ 2026/11/38 once the reissue
+    // gives back its two rows, which frees PZ 2024/05/31 for its own day.
+    private static readonly DateTime SilencerDay = DateTime.Parse("2026-11-25");
+
+    private static IssueFacts SilencerRow(int id, int source, string receiptDay, int wydanie, decimal qty = 1) =>
+        new(id, qty, SilencerDay, source, DateTime.Parse(receiptDay), wydanie, 1438, 1, false, false);
+
+    private static readonly IssueFacts[] SilencerReturned =
+    {
+        SilencerRow(130787, 109947, "2024-05-13", 39),
+        SilencerRow(130788, 117042, "2026-11-17", 39),
+    };
+
+    private static ReturnReceiptFacts SilencerBack(int id, int ofIssue, decimal taken) =>
+        new(id, 1, SilencerDay, ofIssue, 100055, taken);
+
+    private static string? CheckSilencer(IReadOnlyList<IssueFacts>? reissueRows = null,
+        IReadOnlyList<ReturnReceiptFacts>? returns = null, IReadOnlyList<IssueFacts>? returned = null) =>
+        ReturnedReissueRules.Check(
+            returned ?? SilencerReturned,
+            returns ?? new[] { SilencerBack(117125, 130787, 0), SilencerBack(117126, 130788, 1) },
+            reissueRows ?? new[] { SilencerRow(130799, 117042, "2026-11-17", 40), SilencerRow(130802, 117126, "2026-11-25", 40) },
+            false);
+
+    [Fact]
+    public void AReissueOnItsDeliveryAndOnTheReturnCanBeUntangled() => Assert.Null(CheckSilencer());
+
+    [Theory]
+    [InlineData("return taken by another issue")]
+    [InlineData("reissue only on the return")]
+    [InlineData("reissue on two deliveries")]
+    [InlineData("delivery too small")]
+    [InlineData("reissue rows of two positions")]
+    [InlineData("reissue rows on different days")]
+    public void ASplitReissueIsRefusedWhenItCannotBeRight(string why)
+    {
+        var refusal = why switch
+        {
+            "return taken by another issue" => CheckSilencer(
+                reissueRows: new[] { SilencerRow(130799, 117042, "2026-11-17", 40, qty: 2) }),
+            "reissue only on the return" => CheckSilencer(
+                reissueRows: new[] { SilencerRow(130801, 117125, "2026-11-25", 40), SilencerRow(130802, 117126, "2026-11-25", 40) },
+                returns: new[] { SilencerBack(117125, 130787, 1), SilencerBack(117126, 130788, 1) }),
+            "reissue on two deliveries" => CheckSilencer(
+                reissueRows: new[] { SilencerRow(130799, 117042, "2026-11-17", 40), SilencerRow(130800, 116651, "2026-09-09", 40) },
+                returns: new[] { SilencerBack(117125, 130787, 0), SilencerBack(117126, 130788, 0) }),
+            "delivery too small" => CheckSilencer(
+                returned: new[] { SilencerRow(130787, 109947, "2024-05-13", 39), SilencerRow(130788, 116651, "2026-09-09", 39) }),
+            "reissue rows of two positions" => CheckSilencer(
+                reissueRows: new[] { SilencerRow(130799, 117042, "2026-11-17", 40), SilencerRow(130802, 117126, "2026-11-25", 41) }),
+            _ => CheckSilencer(
+                reissueRows: new[]
+                {
+                    SilencerRow(130799, 117042, "2026-11-17", 40),
+                    SilencerRow(130802, 117126, "2026-11-25", 40) with { Date = SilencerDay.AddDays(1) },
+                }),
+        };
+
+        Assert.NotNull(refusal);
+    }
 
     [Fact]
     public void AFullyReturnedPositionCanTakeOverTheReissueDelivery() => Assert.Null(CheckReissue());

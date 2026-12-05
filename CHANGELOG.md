@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-05) - returned-reissue swap handles a reissue that took the returned pieces back
+- `POST /api/inventory/lot-swap/returned-reissue` moved one reissue row and refused when anything took from the
+  return receipts. Silencer MSKSRWT01438: WZ MG/2026/11/39 issued 1 from PZ 2024/05/31 and 1 from PZ 2026/11/38, was
+  returned in full by KWZ MG/2026/11/1, and WZ MG/2026/11/40 issued 1 from PZ 2026/11/38 and 1 from the return receipt
+  of the 2026 piece. Refused with "Something already took from the return receipts; move that first", although only
+  the reissue itself took from them; the ILUO FS 24/12/00102 (24.12.2024) needs PZ 2024/05/31 free.
+- The swap now takes every row of the reissue position (`reissueIssueId` = any of its rows; `reissueIssueIds` in the
+  result). Rows on this return's receipts give them back first, so they must be all that took from the return; the
+  other rows take one delivery, and what they and the returned rows already on it give back must cover the returned
+  quantity. Refused otherwise (rows of two positions or days, two deliveries, only return receipts, another issue on
+  the return, a delivery too small).
+
 ### Added (2026-12-05) - assemble a kit on a past day: assembly order realized into RW + PW
 - `POST /api/assembly/realize` with `kitSymbol`, `quantity`, `warehouseSymbol`, `issueDate`, `notes`, `statusId`, `apply`
   (dry run by default). For the ILUO backfill: a 2024 document finds no stock of an in-house kit (embroidered caps,

@@ -458,13 +458,27 @@ public class InventoryLotSwapController : ControllerBase
                     .Select(r => new { ReceiptId = r.PrzychodZrodlowy.Id, r.Ilosc })
                     .ToList();
                 var reissueId = reissue.Id;
-                var reissueWasReturned = magazynier.Dane.Przychody().Any(p => p.RozchodZrodlowy.Id == reissueId);
+                // Every row of the reissue position gives back and takes the new return receipt: one on a delivery, and
+                // possibly rows that already took the returned pieces back from this return's receipts.
+                var reissueWydanieId = reissue.Wydanie?.Id;
+                var reissueRows = reissueWydanieId == null
+                    ? new List<InsERT.Moria.ModelDanych.Rozchod> { reissue }
+                    : magazynier.Dane.Rozchody("Wydanie", "PrzychodZrodlowy", "Asortyment", "Magazyn", "Rezerwacja")
+                        .Where(r => r.Wydanie.Id == reissueWydanieId)
+                        .ToList()
+                        .OrderBy(r => r.Data).ThenBy(r => r.Id)
+                        .ToList();
+                var reissueIds = reissueRows.Select(r => r.Id).ToList();
+                var reissueWasReturned = magazynier.Dane.Przychody()
+                    .Any(p => p.RozchodZrodlowy != null && reissueIds.Contains(p.RozchodZrodlowy.Id));
+                var sharedRow = reissueRows.FirstOrDefault(r =>
+                    r.PrzychodZrodlowy != null && !returnReceiptIds.Contains(r.PrzychodZrodlowy.Id));
 
                 var returnedFacts = returnedRows.Select(IssueFactsOf).ToList();
                 var returnFacts = returnRows.Select(p => new ReturnReceiptFacts(
                     p.Id, p.Ilosc, p.Data, p.RozchodZrodlowy!.Id, p.Zwrot?.Id,
                     takenFromReturns.Where(t => t.ReceiptId == p.Id).Sum(t => t.Ilosc))).ToList();
-                var reissueFacts = IssueFactsOf(reissue);
+                var reissueFacts = reissueRows.Select(IssueFactsOf).ToList();
 
                 var dto = new ReturnedReissueSwapResultDto
                 {
@@ -474,8 +488,9 @@ public class InventoryLotSwapController : ControllerBase
                     ReturnId = returnRows.FirstOrDefault()?.Zwrot?.Id,
                     ReturnDocument = DocumentNumberOfReturn(returnRows.FirstOrDefault()?.Zwrot),
                     ReissueIssueId = reissueId,
-                    SharedReceiptId = reissue.PrzychodZrodlowy?.Id,
-                    SharedReceiptDate = reissue.PrzychodZrodlowy?.Data,
+                    ReissueIssueIds = reissueIds,
+                    SharedReceiptId = sharedRow?.PrzychodZrodlowy?.Id,
+                    SharedReceiptDate = sharedRow?.PrzychodZrodlowy?.Data,
                     Quantity = returnedRows.Sum(r => r.Ilosc),
                     ReturnedIssueDate = returnedRows.FirstOrDefault()?.Data,
                     ReturnDate = returnRows.FirstOrDefault()?.Data,
@@ -484,9 +499,10 @@ public class InventoryLotSwapController : ControllerBase
                 };
 
                 var reissueCorrections = magazynier.Dane.Rozchody("KorektyKosztowRuchuMagazynowego")
-                    .Where(r => r.Id == reissueId)
+                    .Where(r => reissueIds.Contains(r.Id))
                     .Select(r => r.KorektyKosztowRuchuMagazynowego.Count)
-                    .FirstOrDefault();
+                    .ToList()
+                    .Sum();
                 var costCorrectionRows = returnedRows.Sum(r => r.KorektyKosztowRuchuMagazynowego.Count)
                     + returnRows.Sum(p => p.KorektyKosztowRuchuMagazynowego.Count)
                     + reissueCorrections;
@@ -498,18 +514,18 @@ public class InventoryLotSwapController : ControllerBase
                 }
 
                 var quantity = dto.Quantity;
-                var shared = reissue.PrzychodZrodlowy!;
+                var shared = sharedRow!.PrzychodZrodlowy!;
                 var magazyn = anchor.Magazyn;
                 var returnedDate = returnedRows[0].Data;
                 var returnDate = returnRows[0].Data;
                 dto.Steps = new List<string>
                 {
-                    $"issue {reissueId} gives {quantity} back to receipt {shared.Id}",
+                    $"the reissue position gives back {string.Join(", ", reissueRows.Select(r => $"issue {r.Id}: {r.Ilosc} to receipt {r.PrzychodZrodlowy?.Id}"))}",
                     $"return {dto.ReturnId} withdrawn from issues {string.Join(", ", returnedIds)} (receipts {string.Join(", ", returnReceiptIds)})",
                     $"issues {string.Join(", ", returnedIds)} give their deliveries back ({string.Join(", ", dto.ReturnedFromReceiptIds)})",
                     $"the returned position takes {quantity} from receipt {shared.Id} on {returnedDate:yyyy-MM-dd HH:mm:ss}",
                     $"return {dto.ReturnId} adds {quantity} back on {returnDate:yyyy-MM-dd HH:mm:ss} as one new receipt",
-                    $"issue {reissueId}'s position takes {quantity} from that new receipt on {reissue.Data:yyyy-MM-dd HH:mm:ss}",
+                    $"the reissue position takes {quantity} from that new receipt on {reissue.Data:yyyy-MM-dd HH:mm:ss}",
                     "one Zapisz; then run cost-correction for the day"
                 };
 
@@ -538,15 +554,20 @@ public class InventoryLotSwapController : ControllerBase
 
                     // Rows, receipt and warehouse as the executor's own context holds them (IWydanie.Dane): entities
                     // read through magazynier.Dane are detached from it, so Wycofaj cannot match or change them.
-                    var reissueRow = RowOf(reissueWydanie.Dane, reissueId);
-                    var sharedReceipt = reissueRow.PrzychodZrodlowy
-                        ?? throw new InvalidOperationException($"Issue {reissueId} has no loaded source receipt");
-                    var warehouse = reissueRow.Magazyn
-                        ?? throw new InvalidOperationException($"Issue {reissueId} has no loaded warehouse");
+                    var reissueRowsInContext = reissueIds.Select(id => RowOf(reissueWydanie.Dane, id)).ToList();
+                    var sharedRowInContext = reissueRowsInContext.First(r => r.Id == sharedRow.Id);
+                    var sharedReceipt = sharedRowInContext.PrzychodZrodlowy
+                        ?? throw new InvalidOperationException($"Issue {sharedRow.Id} has no loaded source receipt");
+                    var warehouse = sharedRowInContext.Magazyn
+                        ?? throw new InvalidOperationException($"Issue {sharedRow.Id} has no loaded warehouse");
                     var returnedRowsInContext = returnedIds.Select(id => RowOf(returnedWydanie.Dane, id)).ToList();
 
-                    step = $"issue {reissueId} gives {quantity} back to receipt {shared.Id}";
-                    reissueWydanie.Wycofaj(quantity, InMemory(reissueRow), true);
+                    // Rows on the return's receipts give back first, so the return can be withdrawn.
+                    foreach (var row in reissueRowsInContext)
+                    {
+                        step = $"issue {row.Id} gives {row.Ilosc} back to its receipt";
+                        reissueWydanie.Wycofaj(row.Ilosc, InMemory(row), true);
+                    }
                     foreach (var row in returnedRowsInContext)
                     {
                         step = $"return {dto.ReturnId} withdrawn from issue {row.Id}";
@@ -564,7 +585,7 @@ public class InventoryLotSwapController : ControllerBase
                     created.Add(movedIssue);
                     step = $"return {dto.ReturnId} adds {quantity} back";
                     var newReturn = zwrot.DodajPrzychod(quantity, movedIssue, returnDate, warehouse);
-                    step = $"issue {reissueId}'s position takes {quantity} from the new return receipt";
+                    step = $"the reissue position takes {quantity} from the new return receipt";
                     created.Add(reissueWydanie.Zadysponuj(quantity, newReturn, reissue.Data));
                     step = "Zapisz";
                     if (!magazynier.Zapisz())
@@ -923,8 +944,13 @@ public sealed record ReturnReceiptFacts(int Id, decimal Quantity, DateTime Date,
 /// <summary>Checks before a returned-reissue swap; no database access, so it is unit-testable.</summary>
 public static class ReturnedReissueRules
 {
+    /// <summary>
+    /// Null when the returned position can take over the reissue's delivery. <paramref name="reissue"/> is every row of
+    /// the reissue position: rows on one delivery, and possibly rows on this return's receipts (the reissue took the
+    /// returned pieces back). Those rows give their receipts back first, so they must be all that took from the return.
+    /// </summary>
     public static string? Check(IReadOnlyList<IssueFacts> returned, IReadOnlyList<ReturnReceiptFacts> returns,
-        IssueFacts reissue, bool reissueWasReturned, int costCorrectionRows = 0)
+        IReadOnlyList<IssueFacts> reissue, bool reissueWasReturned, int costCorrectionRows = 0)
     {
         if (costCorrectionRows > 0)
         {
@@ -977,27 +1003,28 @@ public static class ReturnedReissueRules
             return "The return receipts have different dates";
         }
 
-        if (returns.Any(p => p.Taken != 0))
-        {
-            return "Something already took from the return receipts; move that first";
-        }
-
-        if (reissue.WydanieId == null)
+        if (reissue.Count == 0 || reissue.Any(r => r.WydanieId == null))
         {
             return "The reissue is not part of a warehouse issue";
         }
 
-        if (reissue.WydanieId == first.WydanieId)
+        var reissueFirst = reissue[0];
+        if (reissue.Any(r => r.WydanieId != reissueFirst.WydanieId))
+        {
+            return "The reissue rows are not one position";
+        }
+
+        if (reissueFirst.WydanieId == first.WydanieId)
         {
             return "The reissue is the returned position itself";
         }
 
-        if (reissue.ProductId != first.ProductId || reissue.WarehouseId != first.WarehouseId)
+        if (reissue.Any(r => r.ProductId != first.ProductId || r.WarehouseId != first.WarehouseId))
         {
             return "The reissue is another product or warehouse";
         }
 
-        if (reissue.BelongsToReservation || reissue.IsSessionDisposition)
+        if (reissue.Any(r => r.BelongsToReservation || r.IsSessionDisposition))
         {
             return "The reissue realizes a reservation or is an unconfirmed session disposition";
         }
@@ -1007,31 +1034,66 @@ public static class ReturnedReissueRules
             return "The reissue was returned itself";
         }
 
-        if (reissue.SourceReceiptId == null || reissue.SourceReceiptDate == null)
+        if (reissue.Any(r => r.SourceReceiptId == null || r.SourceReceiptDate == null))
         {
             return "The reissue has no source receipt";
         }
 
-        if (returned.Any(r => r.SourceReceiptId == reissue.SourceReceiptId) || returns.Any(p => p.Id == reissue.SourceReceiptId))
+        if (reissue.Any(r => r.Date != reissueFirst.Date))
         {
-            return "The reissue already takes from the returned deliveries";
+            return "The reissue rows have different dates";
+        }
+
+        // The return is withdrawn and added again, so only the reissue may hold its receipts: it gives them back first.
+        foreach (var back in returns)
+        {
+            var heldByReissue = reissue.Where(r => r.SourceReceiptId == back.Id).Sum(r => r.Quantity);
+            if (back.Taken != heldByReissue)
+            {
+                return heldByReissue == 0
+                    ? "Something already took from the return receipts; move that first"
+                    : $"Return receipt {back.Id}: {back.Taken} taken, the reissue holds {heldByReissue}; move the rest first";
+            }
+        }
+
+        var returnReceiptIds = returns.Select(p => p.Id).ToHashSet();
+        var onDeliveries = reissue.Where(r => !returnReceiptIds.Contains(r.SourceReceiptId!.Value)).ToList();
+        if (onDeliveries.Count == 0)
+        {
+            return "The reissue takes only from the return receipts; it has no delivery to hand over";
+        }
+
+        if (onDeliveries.Select(r => r.SourceReceiptId).Distinct().Count() != 1)
+        {
+            return "The reissue takes from more than one delivery; only one is handled";
         }
 
         var total = returned.Sum(r => r.Quantity);
-        if (reissue.Quantity != total)
+        var reissueTotal = reissue.Sum(r => r.Quantity);
+        if (reissueTotal != total)
         {
-            return $"The reissue holds {reissue.Quantity}, the returned position {total}; only equal quantities are handled";
+            return $"The reissue holds {reissueTotal}, the returned position {total}; only equal quantities are handled";
+        }
+
+        // The returned position takes its whole quantity from the shared delivery: the reissue's rows there and the
+        // returned rows already there give it back first, and that must cover it.
+        var shared = onDeliveries[0];
+        var freedOnShared = onDeliveries.Sum(r => r.Quantity)
+            + returned.Where(r => r.SourceReceiptId == shared.SourceReceiptId).Sum(r => r.Quantity);
+        if (freedOnShared < total)
+        {
+            return $"The reissue's delivery {shared.SourceReceiptId} frees {freedOnShared}, the returned position needs {total}";
         }
 
         // Full time, not the day: Nexo refuses an issue dated before its source receipt.
-        if (reissue.SourceReceiptDate.Value > first.Date)
+        if (shared.SourceReceiptDate!.Value > first.Date)
         {
-            return $"The reissue's receipt ({reissue.SourceReceiptDate.Value:yyyy-MM-dd HH:mm:ss}) comes after the returned issue ({first.Date:yyyy-MM-dd HH:mm:ss})";
+            return $"The reissue's receipt ({shared.SourceReceiptDate.Value:yyyy-MM-dd HH:mm:ss}) comes after the returned issue ({first.Date:yyyy-MM-dd HH:mm:ss})";
         }
 
-        if (returns[0].Date > reissue.Date)
+        if (returns[0].Date > reissueFirst.Date)
         {
-            return $"The return ({returns[0].Date:yyyy-MM-dd HH:mm:ss}) comes after the reissue ({reissue.Date:yyyy-MM-dd HH:mm:ss}), so the reissue cannot take the return receipt";
+            return $"The return ({returns[0].Date:yyyy-MM-dd HH:mm:ss}) comes after the reissue ({reissueFirst.Date:yyyy-MM-dd HH:mm:ss}), so the reissue cannot take the return receipt";
         }
 
         return null;
@@ -1042,7 +1104,10 @@ public class ReturnedReissueSwapRequest
 {
     /// <summary>Rozchody.Id of any issue of the returned position (e.g. WZ 2026/09/32); all its issues move.</summary>
     public int ReturnedIssueId { get; set; }
-    /// <summary>Rozchody.Id of the reissue (e.g. WZ 2026/09/34) whose delivery the returned position takes over.</summary>
+    /// <summary>
+    /// Rozchody.Id of any row of the reissue position (e.g. WZ 2026/09/34) whose delivery the returned position takes
+    /// over. All rows of that position move: one delivery, and possibly rows on this return's receipts.
+    /// </summary>
     public int ReissueIssueId { get; set; }
     /// <summary>False (default): only check and list the steps. True: run them.</summary>
     public bool Apply { get; set; }
@@ -1057,6 +1122,8 @@ public class ReturnedReissueSwapResultDto
     /// <summary>Document that made the return (e.g. the WZ correction), when Nexo loads it.</summary>
     public string? ReturnDocument { get; set; }
     public int ReissueIssueId { get; set; }
+    /// <summary>Every row of the reissue position; all of them take the new return receipt after the swap.</summary>
+    public List<int> ReissueIssueIds { get; set; } = new();
     /// <summary>Delivery the reissue takes today and the returned position takes after the swap.</summary>
     public int? SharedReceiptId { get; set; }
     public DateTime? SharedReceiptDate { get; set; }
