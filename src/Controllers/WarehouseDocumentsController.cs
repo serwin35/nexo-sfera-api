@@ -1087,12 +1087,17 @@ public class WarehouseDocumentsController : ControllerBase
                     bool reservationBlockLifted = QuantityReservationBypass.Applies(request.IssueDate, DateTime.Today)
                         && QuantityReservationBypass.SetLifted((object)rw, true);
 
+                    // Today's stock is read before the lines go in: adding a line disposes its stock.
+                    Dictionary<int, QuantityReservationBypass.StockToday>? stockBeforeLines = reservationBlockLifted
+                        ? ReadStockBeforeLines((InsERT.Moria.ModelDanych.Dokument)rw.Dokument, request.Items ?? new())
+                        : null;
+
                     // Add items using product ID (all validated to exist)
                     AddWarehouseDocumentItemsById(rw, request.Items);
 
                     if (reservationBlockLifted)
                     {
-                        var (lines, unreadable) = QuantityReservationBypass.Read(_sferaService.GetSfera(), (InsERT.Moria.ModelDanych.Dokument)rw.Dokument);
+                        var (lines, unreadable) = QuantityReservationBypass.Read((InsERT.Moria.ModelDanych.Dokument)rw.Dokument, stockBeforeLines!);
                         var (outcome, details) = QuantityReservationBypass.Decide(lines, unreadable);
                         if (outcome == QuantityReservationBypass.Outcome.KeepBlock && !QuantityReservationBypass.SetLifted((object)rw, false))
                         {
@@ -2239,6 +2244,34 @@ public class WarehouseDocumentsController : ControllerBase
             errors.Add($"Product {productKey} has no unit of measure '{item.Unit}' (available: {(available.Count > 0 ? string.Join(", ", available) : "none")})");
         }
         return errors;
+    }
+
+    /// <summary>
+    /// Today's stock of the items' products (<see cref="QuantityReservationBypass.ReadStockToday"/>), the products found
+    /// as <see cref="FindAsortyment"/> finds them: by id, else by symbol, else by EAN.
+    /// </summary>
+    private Dictionary<int, QuantityReservationBypass.StockToday> ReadStockBeforeLines(
+        InsERT.Moria.ModelDanych.Dokument document, List<CreateWarehouseDocumentItemRequest> items)
+    {
+        var ids = items.Where(i => i.ProductId.HasValue).Select(i => i.ProductId!.Value).ToList();
+        var symbols = items
+            .Where(i => !i.ProductId.HasValue && !string.IsNullOrEmpty(i.ProductSymbol))
+            .Select(i => i.ProductSymbol!)
+            .ToList();
+        var eanOnly = items
+            .Where(i => !i.ProductId.HasValue && string.IsNullOrEmpty(i.ProductSymbol) && !string.IsNullOrEmpty(i.ProductEan))
+            .ToList();
+        var asortymentyManager = eanOnly.Count > 0 ? _sferaService.GetManager("Asortymenty") : null;
+        foreach (var item in eanOnly)
+        {
+            var asortyment = asortymentyManager == null ? null : FindAsortyment(asortymentyManager, null, null, item.ProductEan);
+            if (asortyment != null)
+            {
+                ids.Add((int)DynamicPropertyHelper.GetId(asortyment));
+            }
+        }
+
+        return QuantityReservationBypass.ReadStockToday(_sferaService.GetSfera(), document, ids, symbols);
     }
 
     private List<string> ValidateProductsExist(List<CreateWarehouseDocumentItemRequest> items)
