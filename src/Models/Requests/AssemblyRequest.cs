@@ -187,3 +187,38 @@ public class CreateAssemblyFromOrderLineRequest
     [StringLength(500)]
     public string? Notes { get; set; }
 }
+
+/// <summary>
+/// POST /api/assembly/realize: an assembly order (ZPM) of a kit that Nexo realizes on save into an RW of the components
+/// and a PW of the kit, all dated <see cref="IssueDate"/>.
+/// </summary>
+public class RealizeAssemblyRequest
+{
+    /// <summary>Symbol of the kit card (a product with components), e.g. "DMSUMDP00107_01".</summary>
+    public string? KitSymbol { get; set; }
+
+    /// <summary>Number of kits, in the kit line's unit that <c>Montuj</c> sets (the kit's own unit).</summary>
+    public decimal Quantity { get; set; }
+
+    /// <summary>Warehouse of the kit and of its components, e.g. "MG".</summary>
+    public string? WarehouseSymbol { get; set; }
+
+    /// <summary>
+    /// Day of the order, the RW and the PW: their entry, issue and stock dates. Required, not after today; the time of day
+    /// is ignored.
+    /// </summary>
+    public DateTime? IssueDate { get; set; }
+
+    /// <summary>Optional notes (Uwagi) of the order.</summary>
+    [StringLength(500)]
+    public string? Notes { get; set; }
+
+    /// <summary>
+    /// Status that realizes the order on save (it must create automatic documents); default 35 "Przyjęty towar", the
+    /// status of the assembly orders in production.
+    /// </summary>
+    public int? StatusId { get; set; }
+
+    /// <summary>False (default): a dry run, the order is built and checked, then discarded unsaved.</summary>
+    public bool Apply { get; set; }
+}

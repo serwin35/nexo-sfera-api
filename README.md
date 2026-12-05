@@ -463,6 +463,10 @@ curl "http://localhost:5000/api/assembly/max-quantity?productSymbol=ZESTAW-01&wa
 curl -X POST http://localhost:5000/api/assembly/assemble -H "Content-Type: application/json" -H "Authorization: Bearer your-api-key" \
   -d '{ "productSymbol": "ZESTAW-01", "quantity": 5, "warehouseSymbol": "MG", "componentsWarehouseSymbol": "MG" }'
 
+# montaż z datą wsteczną: ZPM zrealizowane w RW składników i PW kompletu (bez apply = próba, nic nie zapisuje)
+curl -X POST http://localhost:5000/api/assembly/realize -H "Content-Type: application/json" -H "Authorization: Bearer your-api-key" \
+  -d '{ "kitSymbol": "ZESTAW-01", "quantity": 10, "warehouseSymbol": "MG", "issueDate": "2024-11-17", "apply": false }'
+
 # braki składników dla istniejącego zlecenia / montaż z pozycji zamówienia od klienta
 curl http://localhost:5000/api/assembly/1234/shortages -H "Authorization: Bearer your-api-key"
 curl -X POST http://localhost:5000/api/assembly/from-order-line -H "Content-Type: application/json" -H "Authorization: Bearer your-api-key" \

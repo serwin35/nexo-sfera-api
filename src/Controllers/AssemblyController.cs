@@ -355,6 +355,86 @@ public class AssemblyController : ControllerBase
         }
     }
 
+    /// <summary>
+    /// Assembles a kit on a stated day: an assembly order (ZPM) saved in a status that creates automatic documents, so one
+    /// save makes the order, an RW of its components and a PW of the kit, all dated <c>issueDate</c>.
+    /// </summary>
+    /// <remarks>
+    /// For back-dated stock of an in-house kit (embroidered caps, fleece jackets) that Subiekt shows as missing: what the
+    /// owner does by hand, e.g. ZM MG/2024/11/1 with RW MG/2024/11/8 and PW MG/2024/11/8 on 17.11.2024. Components come from
+    /// the kit card (<c>Montuj</c>), scaled to <c>quantity</c>. Dry run unless <c>apply</c>: the order is built, checked and
+    /// discarded unsaved. Refused (400, nothing saved): a card without components, a status that creates no RW and PW, a
+    /// component short of free stock at the end of <c>issueDate</c> (<c>shortages</c>), a date Nexo did not take,
+    /// <c>MoznaZapisac</c> false. Unknown kit or warehouse: 404. After a save every date, stock row and line of the order,
+    /// the RW and the PW is read back; if the RW or the PW is missing or anything differs the answer is 409 with
+    /// <c>state</c> and <c>stayedSaved</c>, the documents to fix or delete in Subiekt.
+    /// </remarks>
+    [HttpPost("realize")]
+    [ProducesResponseType(typeof(ApiResponse<AssemblyRealizationDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<AssemblyRealizationDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<AssemblyRealizationDto>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<AssemblyRealizationDto>), StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<ApiResponse<AssemblyRealizationDto>>> RealizeAssembly([FromBody] RealizeAssemblyRequest request)
+    {
+        AssemblyRealizationDto result;
+        try
+        {
+            result = await _sferaService.ExecuteWithLockAsync(() =>
+                AssemblyRealization.Realize(_sferaService.GetSfera(), request, DateTime.Today));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[ZPM realize] {Kit} x{Quantity} on {Day:yyyy-MM-dd}: failed; with apply the outcome is unknown",
+                request.KitSymbol, request.Quantity, request.IssueDate);
+            return StatusCode(500, ApiResponse<AssemblyRealizationDto>.Error(
+                "Assembly realization failed; with apply, look for the order (GET /api/assembly?dateFrom=&dateTo=) before retrying",
+                new List<string> { ex.Message }));
+        }
+
+        if (result.NotFound)
+        {
+            return NotFound(new ApiResponse<AssemblyRealizationDto>
+            {
+                Success = false,
+                Data = result,
+                Message = result.Refusals.First(),
+                Errors = result.Refusals,
+            });
+        }
+
+        if (result.Saved && result.State != "realized")
+        {
+            _logger.LogWarning("[ZPM realize] {Kit} x{Quantity}: saved as {State}; stays saved: {Saved}; differences: {Differences}",
+                result.KitSymbol, result.Quantity, result.State, string.Join("; ", result.StayedSaved), string.Join("; ", result.Differences));
+            return StatusCode(StatusCodes.Status409Conflict, new ApiResponse<AssemblyRealizationDto>
+            {
+                Success = false,
+                Data = result,
+                Message = $"Saved, but not realized as requested ({result.State}): see stayedSaved",
+                Errors = result.Differences.Concat(result.Errors).ToList(),
+            });
+        }
+
+        if (result.Refusals.Count > 0 || result.CanSave == false || (request.Apply && !result.Saved))
+        {
+            return BadRequest(new ApiResponse<AssemblyRealizationDto>
+            {
+                Success = false,
+                Data = result,
+                Message = "Not realized; nothing saved",
+                Errors = result.Refusals.Concat(result.Errors).ToList(),
+            });
+        }
+
+        if (request.Apply)
+        {
+            _logger.LogInformation("[ZPM realize] {Kit} x{Quantity} on {Day:yyyy-MM-dd}: {Saved}",
+                result.KitSymbol, result.Quantity, result.IssueDate, string.Join("; ", result.StayedSaved));
+        }
+
+        return Ok(ApiResponse<AssemblyRealizationDto>.Ok(result, request.Apply ? "Realized" : "Dry run: nothing saved"));
+    }
+
     private IActionResult ToCreatedResponse(OperationResult<AssemblyDto> result, string tag, AssemblyType type)
     {
         string what = type == AssemblyType.Assembly ? "assembly" : "disassembly";
