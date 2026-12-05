@@ -17,7 +17,8 @@ namespace NexoSferaApi.Helpers;
 /// przez rezerwacje stanów") lifts that block for one document. The bridge lifts it for a document dated before today
 /// only. The check runs on the document's own lines and warehouse, in the card's base unit: today's free stock minus
 /// what the document issues must still cover today's quantity reservations, else nothing is saved. A line that cannot
-/// be read refuses the document too.
+/// be read refuses the document too. Today's stock is read before the lines go in: Nexo disposes a line's stock as the
+/// line is added, so a read after that already lacks the document's own quantity.
 /// </remarks>
 public static class QuantityReservationBypass
 {
@@ -79,26 +80,65 @@ public static class QuantityReservationBypass
         return reserved.Count > 0 ? (Outcome.Lift, reserved) : (Outcome.KeepBlock, reserved);
     }
 
+    /// <summary>Today's free stock and quantity reservations of one product in the document's warehouse.</summary>
+    public readonly record struct StockToday(decimal Free, decimal Reserved);
+
+    /// <summary>
+    /// Reads today's free stock (<c>IMagazynier.IloscWolna</c>) and quantity reservations
+    /// (<c>StanMagazynowy.IloscZarezerwowanaIlosciowo</c>) of the products named by id or symbol in the document's
+    /// warehouse, keyed by product id. Call it before the document's lines go in: Nexo disposes a line's stock as the line is added, so
+    /// IloscWolna read after that already lacks the document's own quantity and the check would take it off twice.
+    /// RW MG/24/12/000036 (dated 23.12.2024): DMSUDKP00032_0117 has 12 free today and 1 reserved, the RW issues 10,
+    /// the read after the lines gave 2 and the RW was refused with "leaves -8". No warehouse: nothing is read.
+    /// </summary>
+    public static Dictionary<int, StockToday> ReadStockToday(
+        Uchwyt sfera, Dokument document, IEnumerable<int> productIds, IEnumerable<string> productSymbols)
+    {
+        var stock = new Dictionary<int, StockToday>();
+        var magazyn = document.Magazyn;
+        if (magazyn == null)
+        {
+            return stock;
+        }
+
+        var magazynId = magazyn.Id;
+        var ids = productIds.Distinct().ToList();
+        var symbols = productSymbols.Distinct().ToList();
+        var magazynier = sfera.PodajObiektTypu<IMagazynier>();
+        var asortymenty = sfera.Asortymenty().Dane.Wszystkie()
+            .Where(a => ids.Contains(a.Id) || symbols.Contains(a.Symbol))
+            .ToList();
+        foreach (var asortyment in asortymenty)
+        {
+            var asortymentId = asortyment.Id;
+            var reserved = sfera.Asortymenty().Dane.Wszystkie()
+                .Where(a => a.Id == asortymentId)
+                .SelectMany(a => a.StanyMagazynowe)
+                .Where(s => s.Magazyn_Id == magazynId)
+                .Select(s => (decimal?)s.IloscZarezerwowanaIlosciowo)
+                .Sum() ?? 0m;
+            stock[asortymentId] = new StockToday(StockAtDate.Free(magazynier, null, asortyment, magazyn), reserved);
+        }
+
+        return stock;
+    }
+
     /// <summary>
     /// Reads every line of the document as it will be saved: its product, its quantity in the base unit, and the
-    /// card's free stock (<c>IMagazynier.IloscWolna</c>) and quantity reservations
-    /// (<c>StanMagazynowy.IloscZarezerwowanaIlosciowo</c>) today in the document's warehouse. Lines that cannot be read
-    /// come back as reasons.
+    /// product's stock today from <paramref name="stockBeforeLines"/> (<see cref="ReadStockToday"/>, read before the
+    /// lines went in). Lines that cannot be read, a product without that stock among them, come back as reasons.
     /// </summary>
-    public static (List<LineStock> Lines, List<string> Unreadable) Read(Uchwyt sfera, Dokument document)
+    public static (List<LineStock> Lines, List<string> Unreadable) Read(
+        Dokument document, IReadOnlyDictionary<int, StockToday> stockBeforeLines)
     {
         var lines = new List<LineStock>();
         var unreadable = new List<string>();
-        var magazyn = document.Magazyn;
-        if (magazyn == null)
+        if (document.Magazyn == null)
         {
             unreadable.Add("The document has no warehouse; today's reservations cannot be checked");
             return (lines, unreadable);
         }
 
-        var magazynId = magazyn.Id;
-        var magazynier = sfera.PodajObiektTypu<IMagazynier>();
-        var stock = new Dictionary<int, (decimal Free, decimal Reserved)>();
         foreach (var pozycja in document.Pozycje)
         {
             var asortyment = pozycja.AsortymentAktualny;
@@ -118,17 +158,10 @@ public static class QuantityReservationBypass
                 continue;
             }
 
-            var asortymentId = asortyment.Id;
-            if (!stock.TryGetValue(asortymentId, out var today))
+            if (!stockBeforeLines.TryGetValue(asortyment.Id, out var today))
             {
-                var reserved = sfera.Asortymenty().Dane.Wszystkie()
-                    .Where(a => a.Id == asortymentId)
-                    .SelectMany(a => a.StanyMagazynowe)
-                    .Where(s => s.Magazyn_Id == magazynId)
-                    .Select(s => (decimal?)s.IloscZarezerwowanaIlosciowo)
-                    .Sum() ?? 0m;
-                today = (StockAtDate.Free(magazynier, null, asortyment, magazyn), reserved);
-                stock[asortymentId] = today;
+                unreadable.Add($"Line {pozycja.LP} ({asortyment.Symbol}): today's stock was not read before the lines went in");
+                continue;
             }
 
             lines.Add(new LineStock(asortyment.Symbol, quantity.Value, today.Free, today.Reserved));
