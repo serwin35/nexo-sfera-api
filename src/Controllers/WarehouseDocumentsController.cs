@@ -1081,6 +1081,31 @@ public class WarehouseDocumentsController : ControllerBase
                         }
                     }
 
+                    // A back-dated RW: today's quantity reservations must not block the stock of its own date
+                    // (QuantityReservationBypass), as long as they keep their stock today.
+                    if (QuantityReservationBypass.Applies(request.IssueDate, DateTime.Today) && request.Items is { Count: > 0 })
+                    {
+                        var stock = QuantityReservationBypass.Read(_sferaService.GetSfera(), request.WarehouseSymbol, request.Items);
+                        var reservationErrors = QuantityReservationBypass.LineErrors(stock);
+                        if (reservationErrors.Count > 0)
+                        {
+                            return (false, null, "The back-dated RW would take stock that today's quantity reservations need - document not created", reservationErrors);
+                        }
+
+                        var reserved = stock.Where(l => l.ReservedToday > 0).Select(l => l.Symbol).Distinct().ToList();
+                        if (reserved.Count > 0)
+                        {
+                            if (!QuantityReservationBypass.Lift((object)rw))
+                            {
+                                return (false, null, "The RW cannot lift quantity-reservation blocks - document not created",
+                                    new List<string> { $"Reserved by quantity today: {string.Join(", ", reserved)}" });
+                            }
+
+                            _logger.LogWarning("RW dated {Date:yyyy-MM-dd}: quantity-reservation block lifted for {Products}",
+                                request.IssueDate, string.Join(", ", reserved));
+                        }
+                    }
+
                     // Add items using product ID (all validated to exist)
                     AddWarehouseDocumentItemsById(rw, request.Items);
 
