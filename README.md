@@ -521,6 +521,18 @@ PUT /api/customer-orders/4567   { "deliveryMethodId": 5 }
   Odmowę zapisu przez Subiekta zwraca `400` z błędami Sfery.
 - Sposób z wymaganym numerem przesyłki daje na ZK tylko ostrzeżenie Subiekta, które nie blokuje zapisu.
 
+### Powiązania dokumentu
+
+`GET /api/documents/{id}` zwraca `relatedDocuments`: dokumenty, które nexo wiąże z tym dokumentem. Każdy wiersz ma
+`id`, `number`, `symbol`, `date` i `relationType`:
+
+- `related` — „Dokumenty powiązane” (np. RW i PW z produkcji, FS i jej WZ);
+- `realizes` — dokumenty realizowane przez ten dokument;
+- `realized-by` — dokumenty, które realizują ten dokument.
+
+Ten sam dokument może pojawić się raz w każdej relacji. Pusta lista oznacza dokument bez powiązań. Wcześniej pole
+zawsze było `null`.
+
 ### Stan opłacenia faktury i terminy płatności
 
 `GET /api/documents/{id}` zwraca `settlement` (rozrachunek dokumentu — źródło prawdy o zapłacie), `payments`

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-05) - document read lists the documents nexo links to it
+- `GET /api/documents/{id}` always returned `relatedDocuments: null`: the field was never filled. Listing production
+  RW/PW without a pair needs the links nexo keeps. The field now lists `DokumentyPowiazane` (`related`),
+  `DokumentyRealizowane` (`realizes`) and `DokumentyRealizujace` (`realized-by`), read typed, one row per document and
+  relation, without the document itself.
+
 ### Added (2026-12-05) - lot swap moves a fully returned issue with its return
 - `POST /api/inventory/lot-swap` refused every issue a receipt points at ("The issue was returned or moved already").
   Dragon helmet KIXUDRH01372: WZ MG/2026/09/10 issued 3 from PZ MG/2024/11/32 and 4 from PZ MG/2026/08/47, and KWZ
