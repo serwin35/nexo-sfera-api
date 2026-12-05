@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-05) - lot swap moves a fully returned issue with its return
+- `POST /api/inventory/lot-swap` refused every issue a receipt points at ("The issue was returned or moved already").
+  Dragon helmet KIXUDRH01372: WZ MG/2026/09/10 issued 3 from PZ MG/2024/11/32 and 4 from PZ MG/2026/08/47, and KWZ
+  MG/2026/09/3 returned all 7. WZ MG/2026/09/23 reissued 4 from the return receipt of the 2026 piece, so the
+  returned-reissue swap does not fit, and the 3 from 2024 stayed taken: the ILUO FS 24/12/00105 (27.12.2024) needs 6
+  and finds 3 free.
+- With `moveReturn: true` an issue returned in full by one return (one `Zwrot`, one day) whose return receipts nothing
+  took from moves with its return: `IZwrot.Wycofaj` takes the return off, the issue moves as before
+  (`IWydanie.Wycofaj` / `Zadysponuj`), and `IZwrot.DodajPrzychod` adds the return again on its day for the moved part
+  and for the part that stays. One `Zapisz`. The issue and its return net to zero, so stock and quantities do not
+  change; the warehouse costs of the WZ and its correction move by the same amount (cost-correction for the issue day
+  and the return day afterwards).
+- Refused (400, also in the dry run): a partial return, two returns or two days, a receipt without a return (e.g. a
+  warehouse transfer), anything taken from the return receipts, KK rows on them. Without the flag a returned issue is
+  refused as before, now with a hint. The result reports `returnReceiptIds`, `returnDocument`, `returnDate` and, after
+  an apply, `movedReturn`.
+- Not run on a database yet: Windows contract tests and a dry run on the helmet first.
+
 ### Fixed (2026-12-05) - returned-reissue swap handles a reissue that took the returned pieces back
 - `POST /api/inventory/lot-swap/returned-reissue` moved one reissue row and refused when anything took from the
   return receipts. Silencer MSKSRWT01438: WZ MG/2026/11/39 issued 1 from PZ 2024/05/31 and 1 from PZ 2026/11/38, was

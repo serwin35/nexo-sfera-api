@@ -267,6 +267,25 @@ public class InventoryLotSwapController : ControllerBase
                     .Select(r => (decimal?)r.Ilosc).Sum() ?? 0m;
                 dto.ToReceiptFree = target.Ilosc - targetTaken;
 
+                // Receipts pointing at the issue as their source: its returns (e.g. a KWZ), or a transfer's receipt.
+                var returnRows = magazynier.Dane.Przychody("RozchodZrodlowy", "Zwrot", "KorektyKosztowRuchuMagazynowego")
+                    .Where(p => p.RozchodZrodlowy != null && p.RozchodZrodlowy.Id == issueId)
+                    .ToList()
+                    .OrderBy(p => p.Id)
+                    .ToList();
+                var returnReceiptIds = returnRows.Select(p => p.Id).ToList();
+                var takenFromReturns = returnReceiptIds.Count == 0
+                    ? new List<(int ReceiptId, decimal Quantity)>()
+                    : magazynier.Dane.Rozchody()
+                        .Where(r => r.PrzychodZrodlowy != null && returnReceiptIds.Contains(r.PrzychodZrodlowy.Id))
+                        .Select(r => new { ReceiptId = r.PrzychodZrodlowy.Id, r.Ilosc })
+                        .ToList()
+                        .Select(r => (ReceiptId: r.ReceiptId, Quantity: r.Ilosc))
+                        .ToList();
+                dto.ReturnReceiptIds = returnReceiptIds;
+                dto.ReturnDate = returnRows.FirstOrDefault()?.Data;
+                dto.ReturnDocument = DocumentNumberOfReturn(returnRows.FirstOrDefault()?.Zwrot);
+
                 var refusal = LotSwapRules.Check(
                     issueIsWarehouseIssue: rozchod.Wydanie != null,
                     issueQuantity: rozchod.Ilosc,
@@ -278,11 +297,17 @@ public class InventoryLotSwapController : ControllerBase
                     targetDate: target.Data,
                     hasSourceReceipt: rozchod.PrzychodZrodlowy != null,
                     belongsToReservation: rozchod.Rezerwacja != null,
-                    wasReturned: magazynier.Dane.Przychody().Any(p => p.RozchodZrodlowy.Id == issueId),
+                    wasReturned: returnRows.Count > 0,
                     isSessionDisposition: rozchod.SesjaRezerwujaca != null,
                     targetFree: dto.ToReceiptFree.Value,
                     costCorrectionRows: dto.CostCorrectionRows,
-                    moveReservation: request.MoveReservation);
+                    moveReservation: request.MoveReservation,
+                    moveReturn: request.MoveReturn)
+                    ?? ReturnMoveRules.Check(
+                        rozchod.Ilosc,
+                        returnRows.Select(p => new ReturnReceiptFacts(p.Id, p.Ilosc, p.Data, issueId, p.Zwrot?.Id,
+                            takenFromReturns.Where(t => t.ReceiptId == p.Id).Sum(t => t.Quantity))).ToList(),
+                        returnRows.Sum(p => p.KorektyKosztowRuchuMagazynowego.Count));
                 if (refusal != null)
                 {
                     return LotSwapOutcome.Refused(400, refusal, dto);
@@ -296,6 +321,11 @@ public class InventoryLotSwapController : ControllerBase
                             ? $" The issue has {dto.CostCorrectionRows} cost-correction row(s) on {kkNumbers}: apply needs "
                               + "withdrawCostCorrections=true, which takes those KKs' correction of this document out first; "
                               + "run cost-correction for the issue day afterwards to correct the document again."
+                            : "")
+                        + (returnRows.Count > 0
+                            ? $" Return {dto.ReturnDocument ?? "?"} ({dto.ReturnDate:yyyy-MM-dd}) comes off the issue and is added "
+                              + "again on its day for the moved part and the part that stays; run cost-correction for the "
+                              + "issue day and the return day afterwards."
                             : "");
                     return LotSwapOutcome.Done(dto);
                 }
@@ -307,6 +337,12 @@ public class InventoryLotSwapController : ControllerBase
 
                 _logger.LogWarning("LOT SWAP apply: issue {IssueId} ({IssueDate:o}) {Quantity} from receipt {From} ({FromDate:o}) to receipt {To} ({ToDate:o})",
                     issueId, rozchod.Data, request.Quantity, rozchod.PrzychodZrodlowy!.Id, rozchod.PrzychodZrodlowy.Data, targetId, target.Data);
+                if (returnRows.Count > 0)
+                {
+                    _logger.LogWarning("LOT SWAP apply moves return {ReturnDocument} ({ReturnDate:o}, receipts {Receipts}) with issue {IssueId}",
+                        dto.ReturnDocument, dto.ReturnDate, string.Join(",", returnReceiptIds), issueId);
+                }
+
                 if (dto.CostCorrections.Count > 0)
                 {
                     // Wycofaj deletes the issue row, and a KK row pointing at it blocks the delete
@@ -326,6 +362,32 @@ public class InventoryLotSwapController : ControllerBase
                         var rezerwacja = magazynier.Znajdz(LoadRezerwacja(magazynier, rozchod.Rezerwacja!.Id));
                         rezerwacja.Wycofaj(request.Quantity, InMemory(ReservationRowOf(rezerwacja.Dane, issueId)), true, false);
                         created = rezerwacja.Zadysponuj(request.Quantity, target, rozchod.Data);
+                    }
+                    else if (returnRows.Count > 0)
+                    {
+                        // A fully returned issue (e.g. a WZ its KWZ gave back): Nexo does not withdraw returned pieces,
+                        // so the return comes off first and goes back on its own day for the moved part and the part
+                        // that stays. The same Zwrot adds it, so the return document keeps its link.
+                        var wydanie = magazynier.Znajdz(LoadWydanie(magazynier, rozchod.Wydanie!.Id));
+                        var returnId = returnRows[0].Zwrot!.Id;
+                        var zwrot = magazynier.Znajdz(magazynier.Dane.Zwroty("Przychody", "Przychody.RozchodZrodlowy", "Przychody.Magazyn")
+                            .First(z => z.Id == returnId));
+                        var returnDate = returnRows[0].Data;
+                        var row = RowOf(wydanie.Dane, issueId);
+                        var warehouse = row.Magazyn
+                            ?? throw new InvalidOperationException($"Issue {issueId} has no loaded warehouse");
+                        var issued = row.Ilosc;
+                        zwrot.Wycofaj(issued, row, returnDate, warehouse);
+                        wydanie.Wycofaj(request.Quantity, InMemory(row), true);
+                        var moved = wydanie.Zadysponuj(request.Quantity, target, rozchod.Data);
+                        created = moved;
+                        zwrot.DodajPrzychod(request.Quantity, moved, returnDate, warehouse);
+                        if (issued > request.Quantity)
+                        {
+                            zwrot.DodajPrzychod(issued - request.Quantity, RowOf(wydanie.Dane, issueId), returnDate, warehouse);
+                        }
+
+                        dto.MovedReturn = true;
                     }
                     else
                     {
@@ -367,7 +429,9 @@ public class InventoryLotSwapController : ControllerBase
 
                 _logger.LogWarning("LOT SWAP saved: issue {IssueId} moved {Quantity} to receipt {To}", issueId, request.Quantity, targetId);
                 dto.Applied = true;
-                dto.Message = "Moved.";
+                dto.Message = dto.MovedReturn
+                    ? "Moved with its return. Run cost-correction for the issue day and the return day."
+                    : "Moved.";
                 return LotSwapOutcome.Done(dto);
             });
 
@@ -860,7 +924,7 @@ public static class LotSwapRules
     public static string? Check(bool issueIsWarehouseIssue, decimal issueQuantity, decimal quantity, bool sameProduct,
         bool sameWarehouse, bool sameReceipt, DateTime issueDate, DateTime targetDate, bool hasSourceReceipt = true,
         bool belongsToReservation = false, bool wasReturned = false, bool isSessionDisposition = false,
-        decimal? targetFree = null, int costCorrectionRows = 0, bool moveReservation = false)
+        decimal? targetFree = null, int costCorrectionRows = 0, bool moveReservation = false, bool moveReturn = false)
     {
         // A row without a warehouse issue that belongs to a reservation is the reservation itself (e.g. of a ZK).
         var isReservationRow = !issueIsWarehouseIssue && belongsToReservation;
@@ -884,9 +948,10 @@ public static class LotSwapRules
             return "The issue realizes a reservation (e.g. a WZ from a ZK); withdrawing it could give the quantity back to the reservation";
         }
 
-        if (wasReturned)
+        if (wasReturned && !moveReturn)
         {
-            return "The issue was returned or moved already (a receipt points to it as its source)";
+            return "The issue was returned or moved already (a receipt points to it as its source); if a return (e.g. a KWZ) "
+                + "gave it back in full, send moveReturn=true to move the return with it";
         }
 
         if (isSessionDisposition)
@@ -928,6 +993,65 @@ public static class LotSwapRules
         if (targetFree.HasValue && targetFree.Value < quantity)
         {
             return $"The target receipt has {targetFree.Value} left, less than {quantity}";
+        }
+
+        return null;
+    }
+}
+
+/// <summary>
+/// Checks before a lot swap moves an issue together with its return (<c>moveReturn=true</c>); no database access, so
+/// it is unit-testable.
+/// </summary>
+/// <remarks>
+/// WZ MG/2026/09/10 issued 3 Dragon helmets (KIXUDRH01372) from PZ MG/2024/11/32 and was returned in full by KWZ
+/// MG/2026/09/3, so the ILUO FS 24/12/00105 (27.12.2024) found the 2024 delivery taken. The issue and its return net to
+/// zero, so the delivery the issue takes changes neither stock nor the documents' quantities; only their warehouse
+/// costs move, by the same amount.
+/// </remarks>
+public static class ReturnMoveRules
+{
+    /// <summary>
+    /// Null when the issue has no receipts pointing at it, or when one return gave it back in full on one day and
+    /// nothing took from the return receipts since.
+    /// </summary>
+    public static string? Check(decimal issueQuantity, IReadOnlyList<ReturnReceiptFacts> returns, int returnCostCorrectionRows = 0)
+    {
+        if (returns.Count == 0)
+        {
+            return null;
+        }
+
+        if (returns.Any(p => p.ReturnId == null))
+        {
+            return "A receipt points at the issue without a return (e.g. a warehouse transfer); only a return moves with the issue";
+        }
+
+        if (returns.Select(p => p.ReturnId).Distinct().Count() != 1)
+        {
+            return "The issue's returns do not belong to one Zwrot";
+        }
+
+        var back = returns.Sum(p => p.Quantity);
+        if (back != issueQuantity)
+        {
+            return $"The issue is not returned in full ({back} of {issueQuantity}); only a fully returned issue moves with its return";
+        }
+
+        if (returns.Any(p => p.Date != returns[0].Date))
+        {
+            return "The return receipts have different dates";
+        }
+
+        var taken = returns.Sum(p => p.Taken);
+        if (taken > 0)
+        {
+            return $"Later issues took {taken} from the return receipts; move those first";
+        }
+
+        if (returnCostCorrectionRows > 0)
+        {
+            return $"{returnCostCorrectionRows} cost-correction row(s) (KK) point at the return receipts; the swap cannot move them";
         }
 
         return null;
@@ -1183,6 +1307,12 @@ public class LotSwapRequest
     /// keeps its document position, quantity and date.
     /// </summary>
     public bool MoveReservation { get; set; }
+    /// <summary>
+    /// Needed when a return (e.g. a KWZ) gave the issue back in full and nothing took from its return receipts: the
+    /// return comes off, the issue moves and the return is added again on its own day, for the moved part and the part
+    /// that stays. Run cost-correction for the issue day and the return day afterwards.
+    /// </summary>
+    public bool MoveReturn { get; set; }
 }
 
 public class LotSwapResultDto
@@ -1207,6 +1337,12 @@ public class LotSwapResultDto
     public List<LotSwapCostCorrectionDto> CostCorrections { get; set; } = new();
     /// <summary>True when apply took those KKs' correction of the document out.</summary>
     public bool WithdrawnCostCorrections { get; set; }
+    /// <summary>Receipts made by the issue's return (Przychody.Id), its document and day.</summary>
+    public List<int> ReturnReceiptIds { get; set; } = new();
+    public string? ReturnDocument { get; set; }
+    public DateTime? ReturnDate { get; set; }
+    /// <summary>True when apply took the return off and added it again for the moved and the remaining part.</summary>
+    public bool MovedReturn { get; set; }
     public bool Applied { get; set; }
     public string? Message { get; set; }
 }
