@@ -31,15 +31,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   
 ### Fixed (2026-12-05) - a back-dated RW is no longer blocked by today's quantity reservations
 - ILUO RW MG/24/11/000010 (dated 20.11.2024) was refused with "Zadysponowano 0 szt." for `DMSUMDP02076_0712`
-  although Nexo's own `IloscWolna` gave 1 free on that day. The card has 2 reserved by quantity today
+  with 1, and later 2, free on that day by Nexo's own `IloscWolna`. The card has 2 reserved by quantity today
   (`StanMagazynowy.IloscZarezerwowanaIlosciowo`, no open ZK reservation behind it in `GET /api/inventory/reservations`),
   and Nexo applies that block to the issue's own date. Moving the free piece to another delivery changed nothing.
 - `POST /api/warehouse-documents/rw` dated before today sets
-  `IDokumentRozchodujacy.WylaczBlokowanieStanowPrzezRezerwacjeIlosciowa` when a requested product has quantity
-  reservations today, and only when today's free stock (`IMagazynier.IloscWolna`) minus the issued quantity still
-  covers them; otherwise it refuses with 400 and the product, nothing saved (`QuantityReservationBypass`). The lift is
-  logged. Documents dated today or later keep Nexo's block. The quantity is compared as sent (the migrator sends the
-  card's base unit).
+  `IDokumentRozchodujacy.WylaczBlokowanieStanowPrzezRezerwacjeIlosciowa` before the lines go in, then checks the
+  document's own lines and warehouse (`QuantityReservationBypass`): each line in the card's base unit
+  (`IloscWJednostceBazowej` for a line in another unit), today's free stock (`IMagazynier.IloscWolna`) minus what the
+  document issues must still cover today's quantity reservations. A reservation that would lose its stock, or a line
+  that cannot be read (no product, no warehouse, no base quantity), refuses the document with 400, nothing saved. No
+  reserved product: the block is put back and read back. A lift is logged. Documents dated today or later keep
+  Nexo's block.
 
 ### Fixed (2026-12-04) - an invoice correction defers its refund when Nexo leaves it unpaid
 - ILUO KFS 24/10/000001 (full return of FS 24/01/00009 = FS 2024/01/9, Przelew, deferred, unpaid in INSERT) was

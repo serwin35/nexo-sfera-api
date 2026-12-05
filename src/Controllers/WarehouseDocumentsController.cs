@@ -1082,32 +1082,37 @@ public class WarehouseDocumentsController : ControllerBase
                     }
 
                     // A back-dated RW: today's quantity reservations must not block the stock of its own date
-                    // (QuantityReservationBypass), as long as they keep their stock today.
-                    if (QuantityReservationBypass.Applies(request.IssueDate, DateTime.Today) && request.Items is { Count: > 0 })
-                    {
-                        var stock = QuantityReservationBypass.Read(_sferaService.GetSfera(), request.WarehouseSymbol, request.Items);
-                        var reservationErrors = QuantityReservationBypass.LineErrors(stock);
-                        if (reservationErrors.Count > 0)
-                        {
-                            return (false, null, "The back-dated RW would take stock that today's quantity reservations need - document not created", reservationErrors);
-                        }
-
-                        var reserved = stock.Where(l => l.ReservedToday > 0).Select(l => l.Symbol).Distinct().ToList();
-                        if (reserved.Count > 0)
-                        {
-                            if (!QuantityReservationBypass.Lift((object)rw))
-                            {
-                                return (false, null, "The RW cannot lift quantity-reservation blocks - document not created",
-                                    new List<string> { $"Reserved by quantity today: {string.Join(", ", reserved)}" });
-                            }
-
-                            _logger.LogWarning("RW dated {Date:yyyy-MM-dd}: quantity-reservation block lifted for {Products}",
-                                request.IssueDate, string.Join(", ", reserved));
-                        }
-                    }
+                    // (QuantityReservationBypass). Lifted before the lines go in, then checked on the document's own
+                    // lines and warehouse: kept only while the reservations keep their stock today.
+                    bool reservationBlockLifted = QuantityReservationBypass.Applies(request.IssueDate, DateTime.Today)
+                        && QuantityReservationBypass.SetLifted((object)rw, true);
 
                     // Add items using product ID (all validated to exist)
                     AddWarehouseDocumentItemsById(rw, request.Items);
+
+                    if (reservationBlockLifted)
+                    {
+                        var (lines, unreadable) = QuantityReservationBypass.Read(_sferaService.GetSfera(), (InsERT.Moria.ModelDanych.Dokument)rw.Dokument);
+                        var (outcome, details) = QuantityReservationBypass.Decide(lines, unreadable);
+                        if (outcome == QuantityReservationBypass.Outcome.KeepBlock && !QuantityReservationBypass.SetLifted((object)rw, false))
+                        {
+                            (outcome, details) = (QuantityReservationBypass.Outcome.Refuse,
+                                new List<string> { "The quantity-reservation block could not be put back" });
+                        }
+
+                        if (outcome == QuantityReservationBypass.Outcome.Refuse)
+                        {
+                            _logger.LogWarning("RW dated {Date:yyyy-MM-dd} refused, quantity reservations today: {Details}",
+                                request.IssueDate, string.Join("; ", details));
+                            return (false, null, "The back-dated RW would take stock that today's quantity reservations need, or a line could not be checked - document not created", details);
+                        }
+
+                        if (outcome == QuantityReservationBypass.Outcome.Lift)
+                        {
+                            _logger.LogWarning("RW dated {Date:yyyy-MM-dd}: quantity-reservation block lifted for {Products}",
+                                request.IssueDate, string.Join(", ", details));
+                        }
+                    }
 
                     _logger.LogInformation("RW: Calling Zapisz() with {Count} positions", request.Items?.Count ?? 0);
 

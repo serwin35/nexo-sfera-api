@@ -2,7 +2,6 @@ using InsERT.Moria.Dokumenty.Logistyka;
 using InsERT.Moria.EgzekutorMagazynowy;
 using InsERT.Moria.ModelDanych;
 using InsERT.Moria.Sfera;
-using NexoSferaApi.Models.Requests;
 
 namespace NexoSferaApi.Helpers;
 
@@ -12,21 +11,42 @@ namespace NexoSferaApi.Helpers;
 /// <remarks>
 /// Nexo applies a quantity reservation that holds stock today to the stock of an issue's own, earlier date. RW
 /// MG/24/11/000010 (ILUO backfill, dated 20.11.2024) was refused with "Zadysponowano 0 szt." for DMSUMDP02076_0712:
-/// Nexo's own IloscWolna gave 1 free on 20.11.2024, and the card has 2 reserved by quantity today. The refusal
-/// stayed when the free piece moved to another delivery, so the delivery was not the cause.
+/// the card has 2 reserved by quantity today, and the refusal stayed both with 1 and with 2 free on 20.11.2024
+/// (Nexo's own IloscWolna) and when the free piece moved to another delivery.
 /// <c>IDokumentRozchodujacy.WylaczBlokowanieStanowPrzezRezerwacjeIlosciowa</c> ("pozwala na wyłączenie blokad dyspozycji
-/// przez rezerwacje stanów") lifts that block for one document. The bridge lifts it for a document dated before
-/// today only, and only when today's free stock still covers today's quantity reservations once the document has
-/// issued its lines; otherwise the reservation would lose its stock and nothing is saved.
+/// przez rezerwacje stanów") lifts that block for one document. The bridge lifts it for a document dated before today
+/// only. The check runs on the document's own lines and warehouse, in the card's base unit: today's free stock minus
+/// what the document issues must still cover today's quantity reservations, else nothing is saved. A line that cannot
+/// be read refuses the document too.
 /// </remarks>
 public static class QuantityReservationBypass
 {
-    /// <summary>One product of the document: what it issues and the card's stock today.</summary>
+    /// <summary>What the bridge does with the block once the document's lines are in.</summary>
+    public enum Outcome
+    {
+        /// <summary>No product of the document is reserved by quantity today: Nexo's block stays.</summary>
+        KeepBlock,
+
+        /// <summary>Reserved products keep their stock today: the block is lifted.</summary>
+        Lift,
+
+        /// <summary>The document is not saved.</summary>
+        Refuse,
+    }
+
+    /// <summary>One line of the document: what it issues in the base unit and the card's stock today.</summary>
     public sealed record LineStock(string Symbol, decimal Quantity, decimal FreeToday, decimal ReservedToday);
 
     /// <summary>The block is lifted only for a document dated before today.</summary>
     public static bool Applies(DateTime? issueDate, DateTime today) =>
         issueDate.HasValue && issueDate.Value.Date < today.Date;
+
+    /// <summary>
+    /// The line's quantity in the card's base unit, in which free stock and reservations are kept; null when Nexo has
+    /// not given it for a line in another unit.
+    /// </summary>
+    public static decimal? BaseQuantity(decimal quantity, decimal quantityInBaseUnit, bool inBaseUnit) =>
+        inBaseUnit ? quantity : quantityInBaseUnit > 0 ? quantityInBaseUnit : null;
 
     /// <summary>
     /// Products whose quantity reservations of today would no longer be covered by today's free stock after the
@@ -41,70 +61,94 @@ public static class QuantityReservationBypass
                 + $"{l.ReservedToday} reserved by quantity today; the reservation would lose its stock")
             .ToList();
 
+    /// <summary>The outcome for the document's read lines, with the refusals or the products the lift is for.</summary>
+    public static (Outcome Outcome, List<string> Details) Decide(IReadOnlyList<LineStock> lines, IReadOnlyList<string> unreadable)
+    {
+        if (unreadable.Count > 0)
+        {
+            return (Outcome.Refuse, unreadable.ToList());
+        }
+
+        var errors = LineErrors(lines);
+        if (errors.Count > 0)
+        {
+            return (Outcome.Refuse, errors);
+        }
+
+        var reserved = lines.Where(l => l.ReservedToday > 0).Select(l => l.Symbol).Distinct().ToList();
+        return reserved.Count > 0 ? (Outcome.Lift, reserved) : (Outcome.KeepBlock, reserved);
+    }
+
     /// <summary>
-    /// Reads today's free stock (<c>IMagazynier.IloscWolna</c>) and quantity reservations
-    /// (<c>StanMagazynowy.IloscZarezerwowanaIlosciowo</c>) of every requested product in the warehouse.
-    /// A product or warehouse that cannot be found is left out: the document's own checks refuse it.
+    /// Reads every line of the document as it will be saved: its product, its quantity in the base unit, and the
+    /// card's free stock (<c>IMagazynier.IloscWolna</c>) and quantity reservations
+    /// (<c>StanMagazynowy.IloscZarezerwowanaIlosciowo</c>) today in the document's warehouse. Lines that cannot be read
+    /// come back as reasons.
     /// </summary>
-    public static List<LineStock> Read(Uchwyt sfera, string warehouseSymbol, IEnumerable<CreateWarehouseDocumentItemRequest> items)
+    public static (List<LineStock> Lines, List<string> Unreadable) Read(Uchwyt sfera, Dokument document)
     {
         var lines = new List<LineStock>();
-        var magazyn = sfera.Magazyny().Dane.Wszystkie().FirstOrDefault(m => m.Symbol == warehouseSymbol);
+        var unreadable = new List<string>();
+        var magazyn = document.Magazyn;
         if (magazyn == null)
         {
-            return lines;
+            unreadable.Add("The document has no warehouse; today's reservations cannot be checked");
+            return (lines, unreadable);
         }
 
         var magazynId = magazyn.Id;
         var magazynier = sfera.PodajObiektTypu<IMagazynier>();
-        foreach (var item in items)
+        var stock = new Dictionary<int, (decimal Free, decimal Reserved)>();
+        foreach (var pozycja in document.Pozycje)
         {
-            var asortyment = Find(sfera, item);
+            var asortyment = pozycja.AsortymentAktualny;
             if (asortyment == null)
             {
+                unreadable.Add($"Line {pozycja.LP} has no product");
+                continue;
+            }
+
+            var lineUnitId = SdkMember.Read<int?>(() => pozycja.JednostkaMiaryAs.Id, null);
+            var baseUnitId = SdkMember.Read<int?>(() => asortyment.PodstawowaJednostkaMiaryAsortymentu.Id, null);
+            var inBaseUnit = lineUnitId.HasValue && lineUnitId == baseUnitId;
+            var quantity = BaseQuantity(pozycja.Ilosc, SdkMember.Read(() => pozycja.IloscWJednostceBazowej, 0m), inBaseUnit);
+            if (quantity == null)
+            {
+                unreadable.Add($"Line {pozycja.LP} ({asortyment.Symbol}): its quantity in the base unit is unknown");
                 continue;
             }
 
             var asortymentId = asortyment.Id;
-            var reserved = sfera.Asortymenty().Dane.Wszystkie()
-                .Where(a => a.Id == asortymentId)
-                .SelectMany(a => a.StanyMagazynowe)
-                .Where(s => s.Magazyn_Id == magazynId)
-                .Select(s => (decimal?)s.IloscZarezerwowanaIlosciowo)
-                .Sum() ?? 0m;
-            lines.Add(new LineStock(asortyment.Symbol, item.Quantity, StockAtDate.Free(magazynier, null, asortyment, magazyn), reserved));
+            if (!stock.TryGetValue(asortymentId, out var today))
+            {
+                var reserved = sfera.Asortymenty().Dane.Wszystkie()
+                    .Where(a => a.Id == asortymentId)
+                    .SelectMany(a => a.StanyMagazynowe)
+                    .Where(s => s.Magazyn_Id == magazynId)
+                    .Select(s => (decimal?)s.IloscZarezerwowanaIlosciowo)
+                    .Sum() ?? 0m;
+                today = (StockAtDate.Free(magazynier, null, asortyment, magazyn), reserved);
+                stock[asortymentId] = today;
+            }
+
+            lines.Add(new LineStock(asortyment.Symbol, quantity.Value, today.Free, today.Reserved));
         }
 
-        return lines;
+        return (lines, unreadable);
     }
 
-    /// <summary>Lifts the block on the document; false when the business object is not an issuing document.</summary>
-    public static bool Lift(object document)
+    /// <summary>
+    /// Sets the block's lift on the document and reads it back; false when the business object is not an issuing
+    /// document or did not take the value.
+    /// </summary>
+    public static bool SetLifted(object document, bool lifted)
     {
         if (document is not IDokumentRozchodujacy issuing)
         {
             return false;
         }
 
-        issuing.WylaczBlokowanieStanowPrzezRezerwacjeIlosciowa = true;
-        return true;
-    }
-
-    private static Asortyment? Find(Uchwyt sfera, CreateWarehouseDocumentItemRequest item)
-    {
-        var all = sfera.Asortymenty().Dane.Wszystkie();
-        if (item.ProductId is > 0)
-        {
-            var id = item.ProductId.Value;
-            return all.FirstOrDefault(a => a.Id == id);
-        }
-
-        if (!string.IsNullOrWhiteSpace(item.ProductSymbol))
-        {
-            var symbol = item.ProductSymbol;
-            return all.FirstOrDefault(a => a.Symbol == symbol);
-        }
-
-        return null;
+        issuing.WylaczBlokowanieStanowPrzezRezerwacjeIlosciowa = lifted;
+        return issuing.WylaczBlokowanieStanowPrzezRezerwacjeIlosciowa == lifted;
     }
 }
