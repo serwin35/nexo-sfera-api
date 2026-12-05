@@ -18,6 +18,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other rows take one delivery, and what they and the returned rows already on it give back must cover the returned
   quantity. Refused otherwise (rows of two positions or days, two deliveries, only return receipts, another issue on
   the return, a delivery too small).
+### Fixed (2026-12-05) - the reservation check of a back-dated RW no longer counts the RW's own lines twice
+- `POST /api/warehouse-documents/rw` dated before today read today's free stock (`IMagazynier.IloscWolna`) after the
+  lines went in. Nexo disposes a line's stock as the line is added, so that read already lacked the RW's own quantity
+  and the check took it off a second time. RW MG/24/12/000036 (ILUO, 23.12.2024): DMSUDKP00032_0117 has 12 free today
+  (`GET /api/inventory/free-quantity`) and 1 reserved by quantity; the RW issues 10 (8 + 1 + 1), the check read 2 and
+  refused with "issuing 10,0 leaves -8,000000 free today for 1,000000 reserved".
+- Today's free stock and quantity reservations of the RW's products are now read before the lines go in
+  (`QuantityReservationBypass.ReadStockToday`, products by id or symbol in one query, an EAN-only item as
+  `FindAsortyment` finds it). A line whose product has no such read still refuses the document.
 
 ### Added (2026-12-05) - assemble a kit on a past day: assembly order realized into RW + PW
 - `POST /api/assembly/realize` with `kitSymbol`, `quantity`, `warehouseSymbol`, `issueDate`, `notes`, `statusId`, `apply`
