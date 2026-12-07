@@ -79,6 +79,16 @@ public class CreateDocumentRequest
     public int? DocumentNumber { get; set; }
 
     /// <summary>
+    /// Manual extension of the stated number, "IT" for FS 2025/03/2/IT (<c>IObiektNumerowany.ZarezerwujNumer(int, string)</c>).
+    /// Nexo counts numbers per extension, so number 2 can be taken without one and free with it. Only
+    /// <c>POST /api/documents/sales-invoice</c> applies it (see <c>GET /api/documents/capabilities</c>), only together with
+    /// <c>documentNumber</c>; every other endpoint refuses it with 400. 1-4 letters or digits, upper case, as Nexo stores
+    /// it. The request fails with 400, and nothing is saved, when the series does not allow extensions or the reserved
+    /// number does not show it; the number is never taken without the extension instead.
+    /// </summary>
+    public string? DocumentNumberExtension { get; set; }
+
+    /// <summary>
     /// Form of the invoice, only on <c>POST /api/documents/sales-invoice</c> (see <c>GET /api/documents/capabilities</c>):
     /// <c>Papierowa</c> (a paper invoice, not sent to KSeF) or <c>KSEF</c>, case-insensitive. Applied to
     /// <c>Dokument.FormaFaktury</c> before the save; 400 and nothing saved when the invoice cannot take a form or Nexo

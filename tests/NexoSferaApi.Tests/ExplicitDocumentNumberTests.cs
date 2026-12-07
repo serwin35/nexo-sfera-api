@@ -230,6 +230,103 @@ public sealed class ExplicitDocumentNumberTests
         Assert.Equal(expected, ExplicitDocumentNumber.ParseNumber(text));
     }
 
+    [Fact]
+    public void ReservesTheNumberWithItsExtension()
+    {
+        // Production: FS 2025/03/2 is a DMs invoice; with the extension IT number 2 has its own counter.
+        var numbering = new FakeNumbering
+        {
+            PreviewPrefix = "FS 2025/03/", PreviewNumber = "2", PreviewExtension = "IT", PreviewSuffix = string.Empty
+        };
+
+        using (var reservation = new ExplicitDocumentNumber(NullLogger.Instance, "test"))
+        {
+            Assert.Null(reservation.Reserve(numbering.Document, 2, new DateTime(2025, 3, 7), "IT"));
+            Assert.Equal(2, reservation.Number);
+            Assert.Equal("IT", reservation.Extension);
+            Assert.Null(reservation.CheckBeforeSave());
+        }
+
+        Assert.Equal(new[] { 2 }, numbering.Reserved);
+        Assert.Equal(new[] { "IT" }, numbering.ReservedExtensions);
+        Assert.Equal(1, numbering.Released);
+    }
+
+    [Fact]
+    public void RefusesAnExtensionTheSeriesDoesNotAllowBeforeReserving()
+    {
+        var numbering = new FakeNumbering { ExtensionAllowed = false };
+        using var reservation = new ExplicitDocumentNumber(NullLogger.Instance, "test");
+
+        var error = reservation.Reserve(numbering.Document, 2, null, "IT");
+
+        Assert.Equal("documentNumber 2/IT: the numbering of this series does not allow a number extension " +
+                     "(allow extending numbers for the document type in Nexo, or leave documentNumberExtension out)", error);
+        Assert.Empty(numbering.Reserved);
+        Assert.False(reservation.IsReserved);
+    }
+
+    [Theory]
+    [InlineData("it")]
+    [InlineData("I/T")]
+    [InlineData(" IT")]
+    [InlineData("ITXYZ")]
+    [InlineData("")]
+    public void NeverReservesAnExtensionNexoWouldNotKeepAsSent(string extension)
+    {
+        var numbering = new FakeNumbering();
+        using var reservation = new ExplicitDocumentNumber(NullLogger.Instance, "test");
+
+        Assert.NotNull(reservation.Reserve(numbering.Document, 2, null, extension));
+        Assert.Empty(numbering.Reserved);
+    }
+
+    [Fact]
+    public void RefusesAndReleasesANumberReservedWithoutTheExtension()
+    {
+        var numbering = new FakeNumbering { PreviewNumber = "2", PreviewExtension = string.Empty };
+        using var reservation = new ExplicitDocumentNumber(NullLogger.Instance, "test");
+
+        var error = reservation.Reserve(numbering.Document, 2, null, "IT");
+
+        Assert.Equal("documentNumber 2/IT: Nexo shows FS 2/06/2024, not the extension /IT", error);
+        Assert.False(reservation.IsReserved);
+        Assert.Equal(1, numbering.Released);
+    }
+
+    [Fact]
+    public void RefusesTheSaveWhenTheExtensionIsGoneBeforeIt()
+    {
+        var numbering = new FakeNumbering { PreviewNumber = "2", PreviewExtension = "IT" };
+        using var reservation = new ExplicitDocumentNumber(NullLogger.Instance, "test");
+        Assert.Null(reservation.Reserve(numbering.Document, 2, null, "IT"));
+
+        numbering.PreviewExtension = string.Empty;
+
+        Assert.Equal("documentNumber 2/IT: Nexo shows FS 2/06/2024, not the extension /IT before the save; nothing saved",
+            reservation.CheckBeforeSave());
+    }
+
+    [Fact]
+    public void ChecksNothingBeforeTheSaveWithoutAStatedNumber()
+    {
+        using var reservation = new ExplicitDocumentNumber(NullLogger.Instance, "test");
+
+        Assert.Null(reservation.CheckBeforeSave());
+    }
+
+    [Fact]
+    public void AStatedNumberWithoutAnExtensionIsReservedAsBefore()
+    {
+        var numbering = new FakeNumbering { PreviewNumber = "24" };
+        using var reservation = new ExplicitDocumentNumber(NullLogger.Instance, "test");
+
+        Assert.Null(reservation.Reserve(numbering.Document, 24));
+        Assert.Null(reservation.Extension);
+        Assert.Empty(numbering.ReservedExtensions);
+        Assert.Null(reservation.CheckBeforeSave());
+    }
+
     /// <summary>State behind fake <see cref="IObiektNumerowany"/> and <see cref="IZrodloNumerow"/> proxies.</summary>
     private sealed class FakeNumbering
     {
@@ -237,9 +334,13 @@ public sealed class ExplicitDocumentNumberTests
         public bool ManualAllowed { get; init; } = true;
         public Exception? ReserveFailure { get; init; }
         public string? Warnings { get; init; }
+        public bool ExtensionAllowed { get; init; } = true;
+        public string PreviewPrefix { get; init; } = "FS ";
         public string PreviewNumber { get; init; } = "24";
+        public string PreviewExtension { get; set; } = string.Empty;
         public string PreviewSuffix { get; init; } = "/06/2024";
         public List<int> Reserved { get; } = new();
+        public List<string> ReservedExtensions { get; } = new();
         public int Released { get; set; }
 
         public IObiektNumerowany Document
@@ -278,10 +379,15 @@ public sealed class ExplicitDocumentNumberTests
                     if (state.ReserveFailure != null) throw state.ReserveFailure;
                     state.Reserved.Add((int)args[0]!);
                     return null;
+                case "ZarezerwujNumer" when args is { Length: 2 }:
+                    if (state.ReserveFailure != null) throw state.ReserveFailure;
+                    state.Reserved.Add((int)args[0]!);
+                    state.ReservedExtensions.Add((string)args[1]!);
+                    return null;
                 case "SprawdzOstrzezeniaRezerwacji":
                     return state.Warnings;
                 case "PodajPodgladNumeru":
-                    return new PodgladNumeru("FS ", state.PreviewNumber, '\0', string.Empty, state.PreviewSuffix);
+                    return new PodgladNumeru(state.PreviewPrefix, state.PreviewNumber, '/', state.PreviewExtension, state.PreviewSuffix);
                 case "ZwolnijNumer":
                     state.Released++;
                     return null;
@@ -301,6 +407,7 @@ public sealed class ExplicitDocumentNumberTests
             return targetMethod?.Name switch
             {
                 "get_MoznaNadacNumerRecznie" => state.ManualAllowed,
+                "get_MoznaRozszerzycNumer" => state.ExtensionAllowed,
                 _ => throw new NotSupportedException($"Unexpected call {targetMethod?.Name}")
             };
         }

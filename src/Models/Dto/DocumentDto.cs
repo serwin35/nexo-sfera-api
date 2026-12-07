@@ -61,6 +61,13 @@ public class DocumentDto
     public string Symbol { get; set; } = string.Empty;
     public string Number { get; set; } = string.Empty;
     public string? FullNumber { get; set; }
+
+    /// <summary>
+    /// The manual extension of the number ("IT" in FS 2025/03/1/IT; <c>NumerWewnetrzny.RozszerzenieNumeru</c>); null
+    /// without one. Numbers are counted per extension.
+    /// </summary>
+    public string? NumberExtension { get; set; }
+
     public string? ExternalNumber { get; set; }
     public string? ReferenceNumber { get; set; }
     public string? Title { get; set; }
@@ -473,6 +480,12 @@ public class DocumentCapabilitiesDto
     /// (<c>DefaultBranch</c>) and refuse it, with nothing saved, when Nexo would put it in another branch.
     /// </summary>
     public IReadOnlyList<string> TenantBranch { get; set; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Endpoints, relative to <c>/api/documents</c>, that apply <c>documentNumberExtension</c> (the manual extension of a
+    /// stated number, "IT" in FS 2025/03/1/IT).
+    /// </summary>
+    public IReadOnlyList<string> DocumentNumberExtension { get; set; } = Array.Empty<string>();
 }
 
 /// <summary>Outcome of POST /api/documents/{id}/recalculate-from-gross.</summary>

@@ -187,7 +187,7 @@ Różne klucze API mogą pracować jako różni operatorzy Nexo — to umożliwi
 | `IsActive` | **Tak** | Czy klucz jest aktywny |
 | `NexoLogin` / `NexoPassword` | Nie | Operator Nexo dla tego klucza; brak = operator domyślny z sekcji `Sfera` |
 | `Database` | Nie | **Osobna baza Nexo (= osobna firma) dla tego klucza**; brak = baza domyślna |
-| `DefaultWarehouse` / `DefaultBranch` | Nie | Magazyn/oddział ustawiany w kontekście każdego żądania tym kluczem. Faktura sprzedaży (`POST /api/documents/sales-invoice`) klucza z `DefaultBranch` powstaje w tym oddziale (seria numeracji oddziału, np. FS 2025/03/1/IT); gdy Nexo przypisze ją do innego oddziału, żądanie kończy się 400 i nic nie jest zapisane (`GET /api/documents/capabilities` → `tenantBranch`). Symbol nieznany w Nexo kończy żądania tego klucza błędem zamiast pracy w oddziale domyślnym |
+| `DefaultWarehouse` / `DefaultBranch` | Nie | Magazyn/oddział ustawiany w kontekście każdego żądania tym kluczem. Faktura sprzedaży (`POST /api/documents/sales-invoice`) klucza z `DefaultBranch` powstaje w tym oddziale; gdy Nexo przypisze ją do innego oddziału, żądanie kończy się 400 i nic nie jest zapisane (`GET /api/documents/capabilities` → `tenantBranch`). Symbol nieznany w Nexo kończy żądania tego klucza błędem zamiast pracy w oddziale domyślnym |
 | `CompanyDescription` | Nie | Opis do celów logowania |
 
 ### Jak to działa
@@ -379,6 +379,15 @@ Nexo. Inne endpointy odmawiają wartości pola (400); jawne `"invoiceForm": null
 papierowej FS (korekta istniejącego dokumentu) dostaje `Papierowa` w ten sam sposób. Odpowiedź z dokumentem (`POST` FS, `GET /api/documents/{id}`) podaje `invoiceForm`
 i nazwę statusu KSeF w `ksefStatus.status` (np. `DoWyslania`, `NiePodlegaWysylce`). Dla importu historycznych FS (migracja
 ILUO), żeby nie trafiły do kolejki wysyłki KSeF w Subiekcie.
+
+**Rozszerzenie numeru (`documentNumberExtension`)** - tylko `POST /api/documents/sales-invoice`, tylko razem z `documentNumber`
+(`GET /api/documents/capabilities` → `documentNumberExtension`). To ręczne rozszerzenie numeru z Nexo, np. `IT` w FS 2025/03/2/IT
+(`NumerWewnetrzny.RozszerzenieNumeru`), a nie seria oddziału. Nexo liczy numery osobno dla każdego rozszerzenia, więc FS 2025/03/2
+i FS 2025/03/2/IT mogą istnieć obok siebie. Most przyjmuje 1-4 litery lub cyfry wielkimi literami (tak, jak Nexo je zapisuje), bez `/`
+i spacji. Rezerwuje `ZarezerwujNumer(numer, rozszerzenie)`, sprawdza numer po rezerwacji i jeszcze raz tuż przed `Zapisz()`.
+Gdy rejestr numeracji nie pozwala rozszerzać numerów (`MoznaRozszerzycNr`), Nexo odmówi numeru albo pokaże numer bez
+rozszerzenia, kończy się to 400 i nic nie jest zapisane; numer nigdy nie jest brany bez rozszerzenia. Inne endpointy, także
+`POST /api/documents/receipt`, odmawiają pola (400). `GET /api/documents/{id}` podaje rozszerzenie w `numberExtension`.
 
 ### Utworzenie paragonu
 
