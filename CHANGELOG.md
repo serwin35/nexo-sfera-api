@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-07) - manual number extension on sales invoices ("/IT")
+- After #100 the IT invoice was in branch IT, yet `ZarezerwujNumer(2)` still said "Żądany numer 2 jest już zajęty". The
+  "/IT" in FS 2025/03/1/IT is not a branch series but the manual number extension
+  (`Dokumenty.NumerWewnetrzny_RozszerzenieNumeru`, nvarchar(4), "Ręcznie nadane przez użytkownika rozszerzenie numeru").
+  Nexo counts numbers per extension: FS 2025/03/1 (DMs) and FS 2025/03/1/IT both exist. This corrects the branch entry
+  below, which took "/IT" for the branch series.
+- `POST /api/documents/sales-invoice` takes `documentNumberExtension` next to `documentNumber` and reserves with
+  `IObiektNumerowany.ZarezerwujNumer(int, string)`. Accepted: 1-4 letters or digits, upper case, as Nexo stores them
+  (`ZrodloNumerow` trims, upper-cases and allows 4; `/` separates the extension in the number, `%` joins counter keys).
+  400 and nothing created when it comes without `documentNumber`, is empty, longer, lower case or holds any other sign.
+- Fails closed: a register without `MoznaRozszerzycNumer` is refused before anything is reserved; Nexo's warnings
+  (`SprawdzOstrzezeniaRezerwacji`) and a reserved number without the extension (`PodgladNumeru.Rozszerzenie`, the text
+  right after the number) give the number back and return 400. The number is never taken without the extension.
+- The stated number, with its extension, is read back again last before `Zapisz()` (`ExplicitDocumentNumber.CheckBeforeSave`,
+  logged); a different number or a missing extension returns 400 and nothing is saved. This also covers stated numbers
+  without an extension on the sales invoice.
+- Every other endpoint, `POST /api/documents/receipt` included, refuses `documentNumberExtension` with 400
+  (`DocumentNumberExtensionFieldFilter`, `[AppliesDocumentNumberExtension]`).
+- `GET /api/documents/{id}` and the created invoice show the extension as `numberExtension`
+  (`NumerWewnetrzny.RozszerzenieNumeru`). `GET /api/documents/capabilities` lists `documentNumberExtension`
+  (`sales-invoice`).
+- Not run against nexo: the build and the pure tests ran on macOS. Whether the IT register allows extensions and the
+  retry of FS 2025/03/2/IT come after deploy. The next-number preview still predicts the counter without an extension.
+
 ### Fixed (2026-12-07) - sales invoice of a branch key is created in that branch
 - A key with `DefaultBranch` IT logged "Switched branch context to IT", yet `POST /api/documents/sales-invoice` with
   `documentNumber` 2 (issue date 2025-03-07) was refused with "Żądany numer 2 jest już zajęty": the number was reserved

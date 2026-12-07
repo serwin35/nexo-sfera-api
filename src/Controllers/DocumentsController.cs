@@ -768,7 +768,8 @@ public class DocumentsController : ControllerBase
     /// <c>explicitDocumentNumber</c> lists the endpoints (relative to <c>/api/documents</c>) that apply <c>documentNumber</c>.
     /// A bridge without this endpoint (404) applies it nowhere. <c>tenantBranch</c> lists the endpoints that create the
     /// document in the API key's branch (<c>DefaultBranch</c>) and refuse it in any other; a bridge without the entry
-    /// may put a branch key's document in the default branch.
+    /// may put a branch key's document in the default branch. <c>documentNumberExtension</c> lists the endpoints that apply
+    /// the manual extension of a stated number ("IT" in FS 2025/03/2/IT); every other endpoint refuses the field.
     /// </remarks>
     [HttpGet("capabilities")]
     public ActionResult<ApiResponse<DocumentCapabilitiesDto>> GetCapabilities()
@@ -779,7 +780,8 @@ public class DocumentsController : ControllerBase
             InvoiceForm = InvoiceForm.SupportedEndpoints,
             GrossCalculation = SalesCalculation.SupportedEndpoints,
             StockIssue = InvoiceStockIssue.SupportedEndpoints,
-            TenantBranch = TenantBranch.SupportedEndpoints
+            TenantBranch = TenantBranch.SupportedEndpoints,
+            DocumentNumberExtension = DocumentNumberExtension.SupportedEndpoints
         }));
     }
 
@@ -1220,6 +1222,7 @@ public class DocumentsController : ControllerBase
     /// </remarks>
     [HttpPost("sales-invoice")]
     [AppliesDocumentNumber]
+    [AppliesDocumentNumberExtension]
     [AppliesInvoiceForm]
     public async Task<ActionResult<ApiResponse<DocumentDto>>> CreateSalesInvoice([FromBody] CreateDocumentRequest request)
     {
@@ -1233,6 +1236,12 @@ public class DocumentsController : ControllerBase
             if (request.DocumentNumber.HasValue && !request.IssueDate.HasValue)
             {
                 return BadRequest(ApiResponse<DocumentDto>.Error(ExplicitDocumentNumber.NeedsIssueDate, new List<string> { ExplicitDocumentNumber.NeedsIssueDate }));
+            }
+
+            // The manual extension of the stated number ("IT" in FS 2025/03/2/IT): only with documentNumber, only as Nexo keeps it.
+            if (DocumentNumberExtension.Validate(request.DocumentNumberExtension, request.DocumentNumber) is { } extensionError)
+            {
+                return BadRequest(ApiResponse<DocumentDto>.Error(extensionError, new List<string> { extensionError }));
             }
 
             // Validate stock availability for outgoing sales document
@@ -1831,7 +1840,8 @@ public class DocumentsController : ControllerBase
                     // Only if ReserveNumber flag is true - otherwise number is auto-assigned during Zapisz()
                     if (request.DocumentNumber.HasValue)
                     {
-                        string? numberError = explicitNumber.Reserve((object)faktura, request.DocumentNumber.Value, request.IssueDate);
+                        string? numberError = explicitNumber.Reserve((object)faktura, request.DocumentNumber.Value, request.IssueDate,
+                            request.DocumentNumberExtension);
                         if (numberError != null)
                         {
                             return (false, null, numberError, new List<string> { numberError });
@@ -2658,6 +2668,13 @@ public class DocumentsController : ControllerBase
                     if (saveBranchRefusal != null)
                     {
                         return (false, null, saveBranchRefusal, new List<string> { saveBranchRefusal });
+                    }
+
+                    // A stated number (and its extension) read back last before the save; disposing explicitNumber gives it back.
+                    string? numberBeforeSave = explicitNumber.CheckBeforeSave();
+                    if (numberBeforeSave != null)
+                    {
+                        return (false, null, numberBeforeSave, new List<string> { numberBeforeSave });
                     }
 
                     _logger.LogInformation("[FS-v2] Calling Zapisz()...");
@@ -6181,6 +6198,7 @@ public class DocumentsController : ControllerBase
                 Symbol = DynamicPropertyHelper.GetString(dokument, "Symbol") ?? "",
                 Number = DynamicPropertyHelper.GetString(dokument, "NumerWewnetrzny", "Numer") ?? "",
                 FullNumber = DynamicPropertyHelper.GetString(dokument, "NumerWewnetrzny", "PelnaSygnatura"),
+                NumberExtension = DocumentNumberExtension.Read((object)dokument),
                 ExternalNumber = DynamicPropertyHelper.GetString(dokument, "NumerZewnetrzny"),
                 ReferenceNumber = DynamicPropertyHelper.GetString(dokument, "NumerReferencyjny"),
                 Title = DynamicPropertyHelper.GetString(dokument, "Tytul"),
@@ -6452,6 +6470,7 @@ public class DocumentsController : ControllerBase
                 Symbol = DynamicPropertyHelper.GetString(dokument, "Symbol") ?? "",
                 Number = DynamicPropertyHelper.GetString(dokument, "NumerWewnetrzny", "Numer") ?? "",
                 FullNumber = DynamicPropertyHelper.GetString(dokument, "NumerWewnetrzny", "PelnaSygnatura"),
+                NumberExtension = DocumentNumberExtension.Read((object)dokument),
                 Title = DynamicPropertyHelper.GetString(dokument, "Tytul"),
                 Type = DocumentType.SalesInvoice,
                 StatusId = DynamicPropertyHelper.GetNullableInt(dokument, "StatusDokumentuId") ??

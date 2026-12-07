@@ -21,8 +21,8 @@ namespace NexoSferaApi.Helpers;
 /// </para>
 /// <para>
 /// Usage: create one per document (<c>using var</c>) after the business object, call <see cref="Reserve"/> after the
-/// dates are set (the series follows the date), and <see cref="MarkSaved"/> once <c>Zapisz()</c> succeeded. Must run on the
-/// SDK thread.
+/// dates are set (the series follows the date), <see cref="CheckBeforeSave"/> last before <c>Zapisz()</c>, and
+/// <see cref="MarkSaved"/> once <c>Zapisz()</c> succeeded. Must run on the SDK thread.
 /// </para>
 /// </remarks>
 public sealed class ExplicitDocumentNumber : IDisposable
@@ -54,6 +54,9 @@ public sealed class ExplicitDocumentNumber : IDisposable
     /// <summary>The requested number once it is reserved; null before (or without) a stated number.</summary>
     public int? Number { get; private set; }
 
+    /// <summary>The manual extension reserved with the number ("IT" in FS 2025/03/1/IT); null without one.</summary>
+    public string? Extension { get; private set; }
+
     /// <summary>
     /// True once a stated number is reserved. The save path must then refuse instead of trying saves without
     /// validation, which could keep a number Nexo refused.
@@ -64,8 +67,12 @@ public sealed class ExplicitDocumentNumber : IDisposable
     /// Reserves <paramref name="number"/> in the series of <paramref name="document"/>.
     /// Returns null when the number is reserved, or the error for the client (nothing is reserved then).
     /// With <paramref name="issueDate"/>, the period in the reserved number (year and month) must be the issue date's.
+    /// With <paramref name="extension"/> (validated by <see cref="DocumentNumberExtension.Validate"/>), the number is
+    /// reserved with that manual extension (<see cref="IObiektNumerowany.ZarezerwujNumer(int, string)"/>), which has its
+    /// own counter; the register must allow extensions, and the reserved number must show it. Never falls back to the
+    /// number without the extension.
     /// </summary>
-    public string? Reserve(object document, int number, DateTime? issueDate = null)
+    public string? Reserve(object document, int number, DateTime? issueDate = null, string? extension = null)
     {
         if (_document != null)
         {
@@ -77,6 +84,13 @@ public sealed class ExplicitDocumentNumber : IDisposable
             return $"{Field} must be 1 or more, got {number}";
         }
 
+        if (extension != null && DocumentNumberExtension.Validate(extension, number) is { } extensionError)
+        {
+            return extensionError;
+        }
+
+        string requested = extension == null ? $"{number}" : $"{number}/{extension}";
+
         if (document is not IObiektNumerowany numbered)
         {
             _logger.LogWarning("[{Tag}] {Type} does not implement IObiektNumerowany", _tag, document?.GetType().FullName ?? "(null)");
@@ -85,75 +99,102 @@ public sealed class ExplicitDocumentNumber : IDisposable
 
         IZrodloNumerow? source;
         bool manualAllowed;
+        bool extensionAllowed = false;
         try
         {
             source = numbered.ZrodloNumerowRezerwujace;
             manualAllowed = source?.MoznaNadacNumerRecznie ?? false;
+            if (extension != null)
+            {
+                extensionAllowed = source?.MoznaRozszerzycNumer ?? false;
+            }
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "[{Tag}] Reading the numbering of the series failed", _tag);
-            return $"{Field} {number}: the numbering of the series could not be read";
+            return $"{Field} {requested}: the numbering of the series could not be read";
         }
 
         if (source == null)
         {
-            return $"{Field} {number}: the document has no numbering source";
+            return $"{Field} {requested}: the document has no numbering source";
         }
 
         if (!manualAllowed)
         {
-            return $"{Field} {number}: the numbering of this series does not allow manual numbers " +
+            return $"{Field} {requested}: the numbering of this series does not allow manual numbers " +
                    "(allow manual numbering for the document type in Nexo, or leave documentNumber out)";
+        }
+
+        if (extension != null && !extensionAllowed)
+        {
+            // Nexo would refuse it too (RejestrNieMoznaNadacRozszerzeniaWlasnego); the number alone is never taken instead.
+            return $"{Field} {requested}: the numbering of this series does not allow a number extension " +
+                   $"(allow extending numbers for the document type in Nexo, or leave {DocumentNumberExtension.Field} out)";
         }
 
         try
         {
-            numbered.ZarezerwujNumer(number);
+            if (extension == null)
+            {
+                numbered.ZarezerwujNumer(number);
+            }
+            else
+            {
+                numbered.ZarezerwujNumer(number, extension);
+            }
         }
         catch (NumeracjaException ex)
         {
             // A numbering refusal from Nexo (for example a taken number); its message is for the user.
-            _logger.LogWarning(ex, "[{Tag}] Nexo refused number {Number}", _tag, number);
+            _logger.LogWarning(ex, "[{Tag}] Nexo refused number {Number}", _tag, requested);
             TryRelease(numbered, number);
-            return $"{Field} {number}: Nexo refused the number: {ex.Message}";
+            return $"{Field} {requested}: Nexo refused the number: {ex.Message}";
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "[{Tag}] Reserving number {Number} failed", _tag, number);
+            _logger.LogError(ex, "[{Tag}] Reserving number {Number} failed", _tag, requested);
             TryRelease(numbered, number);
-            return $"{Field} {number}: the number could not be reserved";
+            return $"{Field} {requested}: the number could not be reserved";
         }
 
         string? warnings = null;
+        PodgladNumeru? podglad = null;
         string? preview = null;
         int? reserved = null;
         try
         {
             warnings = numbered.SprawdzOstrzezeniaRezerwacji();
-            var podglad = numbered.PodajPodgladNumeru();
+            podglad = numbered.PodajPodgladNumeru();
             preview = podglad?.ToString();
             reserved = ParseNumber(podglad?.Numer);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "[{Tag}] Checking the reservation of number {Number} failed", _tag, number);
+            _logger.LogError(ex, "[{Tag}] Checking the reservation of number {Number} failed", _tag, requested);
             TryRelease(numbered, number);
-            return $"{Field} {number}: the reserved number could not be confirmed";
+            return $"{Field} {requested}: the reserved number could not be confirmed";
         }
 
         if (!string.IsNullOrWhiteSpace(warnings))
         {
-            _logger.LogWarning("[{Tag}] Reservation of number {Number} has warnings: {Warnings}", _tag, number, warnings);
+            _logger.LogWarning("[{Tag}] Reservation of number {Number} has warnings: {Warnings}", _tag, requested, warnings);
             TryRelease(numbered, number);
-            return $"{Field} {number}: Nexo reported a problem with the number: {warnings.Trim()}";
+            return $"{Field} {requested}: Nexo reported a problem with the number: {warnings.Trim()}";
         }
 
         if (reserved != number)
         {
-            _logger.LogError("[{Tag}] Requested number {Number}, Nexo reserved {Preview}", _tag, number, preview ?? "(none)");
+            _logger.LogError("[{Tag}] Requested number {Number}, Nexo reserved {Preview}", _tag, requested, preview ?? "(none)");
             TryRelease(numbered, number);
-            return $"{Field} {number}: Nexo reserved {preview ?? "no number"} instead";
+            return $"{Field} {requested}: Nexo reserved {preview ?? "no number"} instead";
+        }
+
+        if (extension != null && DocumentNumberExtension.Mismatch(extension, podglad) is { } extensionMismatch)
+        {
+            _logger.LogError("[{Tag}] Requested number {Number}, Nexo reserved {Preview}", _tag, requested, preview ?? "(none)");
+            TryRelease(numbered, number);
+            return $"{Field} {requested}: {extensionMismatch}";
         }
 
         var period = issueDate.HasValue ? PeriodMismatch(preview, issueDate.Value) : null;
@@ -161,12 +202,53 @@ public sealed class ExplicitDocumentNumber : IDisposable
         {
             _logger.LogError("[{Tag}] Number {Preview} is not in the period of {IssueDate:yyyy-MM-dd}", _tag, preview, issueDate);
             TryRelease(numbered, number);
-            return $"{Field} {number}: {period}";
+            return $"{Field} {requested}: {period}";
         }
 
         _document = numbered;
         Number = number;
-        _logger.LogInformation("[{Tag}] Reserved stated number {Number}: {Preview}", _tag, number, preview);
+        Extension = extension;
+        _logger.LogInformation("[{Tag}] Reserved stated number {Number}: {Preview}", _tag, requested, preview);
+        return null;
+    }
+
+    /// <summary>
+    /// Reads the number Nexo shows right before <c>Zapisz()</c> and returns the error (the caller saves nothing; disposing
+    /// gives the number back) when it is no longer the reserved number and extension; null when it is, or when no number
+    /// was reserved here. Logs the number.
+    /// </summary>
+    public string? CheckBeforeSave()
+    {
+        if (_document == null)
+        {
+            return null;
+        }
+
+        string requested = Extension == null ? $"{Number}" : $"{Number}/{Extension}";
+        PodgladNumeru? podglad;
+        try
+        {
+            podglad = _document.PodajPodgladNumeru();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[{Tag}] Reading the number before the save failed", _tag);
+            return $"{Field} {requested}: the number could not be read before the save; nothing saved";
+        }
+
+        string? preview = podglad?.ToString();
+        _logger.LogInformation("[{Tag}] Number before the save: {Preview} (stated {Requested})", _tag, preview ?? "(none)", requested);
+
+        if (ParseNumber(podglad?.Numer) != Number)
+        {
+            return $"{Field} {requested}: Nexo shows {preview ?? "no number"} before the save; nothing saved";
+        }
+
+        if (Extension != null && DocumentNumberExtension.Mismatch(Extension, podglad) is { } extensionMismatch)
+        {
+            return $"{Field} {requested}: {extensionMismatch} before the save; nothing saved";
+        }
+
         return null;
     }
 
@@ -185,9 +267,11 @@ public sealed class ExplicitDocumentNumber : IDisposable
         try
         {
             var podglad = _document.PodajPodgladNumeru();
-            if (ParseNumber(podglad?.Numer) != Number)
+            if (ParseNumber(podglad?.Numer) != Number
+                || (Extension != null && DocumentNumberExtension.Mismatch(Extension, podglad) != null))
             {
-                _logger.LogError("[{Tag}] Saved with {Saved}, requested number {Number}", _tag, podglad?.ToString() ?? "(none)", Number);
+                _logger.LogError("[{Tag}] Saved with {Saved}, requested number {Number}", _tag, podglad?.ToString() ?? "(none)",
+                    Extension == null ? $"{Number}" : $"{Number}/{Extension}");
             }
         }
         catch (Exception ex)
