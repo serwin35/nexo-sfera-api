@@ -394,6 +394,8 @@ public class DocumentsController : ControllerBase
                     _logger.LogWarning(stampEx, "Could not read document header stamps");
                 }
 
+                FillBranchSymbols(sfera, mappedItems);
+
                 return (PagedResponse<DocumentListItemDto>?)new PagedResponse<DocumentListItemDto>
                 {
                     Data = mappedItems,
@@ -417,6 +419,22 @@ public class DocumentsController : ControllerBase
         }
     }
 
+    /// <summary>
+    /// branchSymbol of list rows from one read of the organisational units (DocumentBranch); additive like the stamps, so a
+    /// failure leaves the symbols null instead of failing the list.
+    /// </summary>
+    private void FillBranchSymbols(InsERT.Moria.Sfera.Uchwyt sfera, List<DocumentListItemDto> items)
+    {
+        try
+        {
+            DocumentBranch.FillSymbols(sfera, items);
+        }
+        catch (Exception branchEx)
+        {
+            _logger.LogWarning(branchEx, "Could not read the organisational units for the documents' branch symbols");
+        }
+    }
+
     private static List<object> ApplyDocumentFilters(List<object> documents, DocumentQueryRequest query)
     {
         // Symbol filter
@@ -427,6 +445,12 @@ public class DocumentsController : ControllerBase
                 var symbol = DynamicPropertyHelper.GetString(d, "Symbol");
                 return symbol != null && symbol.Equals(query.Symbol, StringComparison.OrdinalIgnoreCase);
             }).ToList();
+        }
+
+        // Branch filter: the document's organisational unit (Dokument.MiejsceWprowadzeniaId, a column of the loaded row)
+        if (query.BranchId.HasValue)
+        {
+            documents = documents.Where(d => DocumentBranch.Id(d) == query.BranchId.Value).ToList();
         }
 
         // Search filter
@@ -6024,6 +6048,9 @@ public class DocumentsController : ControllerBase
             Id = id,
             Symbol = symbol,
             Number = number,
+            NumberExtension = DocumentNumberExtension.Read((object)dokument),
+            // The foreign key of the loaded row; branchSymbol is filled per page from one read of the units.
+            BranchId = DocumentBranch.Id((object)dokument),
             ExternalNumber = externalNumber,
             ReferenceNumber = referenceNumber,
             Title = title,
@@ -6191,6 +6218,9 @@ public class DocumentsController : ControllerBase
             var amountToPay = DynamicPropertyHelper.GetDecimal(dokument, "KwotaDoZaplaty");
             var paidAmount = totalGross - amountToPay;
 
+            // MiejsceWprowadzenia: the head office or branch the document belongs to (DocumentBranch).
+            var branch = DocumentBranch.Read((object)dokument);
+
             var dto = new DocumentDto
             {
                 // Identity
@@ -6199,6 +6229,8 @@ public class DocumentsController : ControllerBase
                 Number = DynamicPropertyHelper.GetString(dokument, "NumerWewnetrzny", "Numer") ?? "",
                 FullNumber = DynamicPropertyHelper.GetString(dokument, "NumerWewnetrzny", "PelnaSygnatura"),
                 NumberExtension = DocumentNumberExtension.Read((object)dokument),
+                BranchId = branch.Id,
+                BranchSymbol = branch.Symbol,
                 ExternalNumber = DynamicPropertyHelper.GetString(dokument, "NumerZewnetrzny"),
                 ReferenceNumber = DynamicPropertyHelper.GetString(dokument, "NumerReferencyjny"),
                 Title = DynamicPropertyHelper.GetString(dokument, "Tytul"),
@@ -6464,6 +6496,9 @@ public class DocumentsController : ControllerBase
             var totalGross = GetHeaderTotalGross(dokument);
             var amountToPay = DynamicPropertyHelper.GetDecimal(dokument, "KwotaDoZaplaty");
 
+            // MiejsceWprowadzenia: the head office or branch the document belongs to (DocumentBranch).
+            var branch = DocumentBranch.Read((object)dokument);
+
             var dto = new DocumentDto
             {
                 Id = DynamicPropertyHelper.GetId(dokument),
@@ -6471,6 +6506,8 @@ public class DocumentsController : ControllerBase
                 Number = DynamicPropertyHelper.GetString(dokument, "NumerWewnetrzny", "Numer") ?? "",
                 FullNumber = DynamicPropertyHelper.GetString(dokument, "NumerWewnetrzny", "PelnaSygnatura"),
                 NumberExtension = DocumentNumberExtension.Read((object)dokument),
+                BranchId = branch.Id,
+                BranchSymbol = branch.Symbol,
                 Title = DynamicPropertyHelper.GetString(dokument, "Tytul"),
                 Type = DocumentType.SalesInvoice,
                 StatusId = DynamicPropertyHelper.GetNullableInt(dokument, "StatusDokumentuId") ??
@@ -6527,12 +6564,18 @@ public class DocumentsController : ControllerBase
             var totalGross = GetHeaderTotalGross(dokument);
             var amountToPay = DynamicPropertyHelper.GetDecimal(dokument, "KwotaDoZaplaty");
 
+            // MiejsceWprowadzenia: the head office or branch the document belongs to (DocumentBranch).
+            var branch = DocumentBranch.Read((object)dokument);
+
             var dto = new DocumentDto
             {
                 Id = DynamicPropertyHelper.GetId(dokument),
                 Symbol = DynamicPropertyHelper.GetString(dokument, "Symbol") ?? "",
                 Number = DynamicPropertyHelper.GetString(dokument, "NumerWewnetrzny", "Numer") ?? "",
                 FullNumber = DynamicPropertyHelper.GetString(dokument, "NumerWewnetrzny", "PelnaSygnatura"),
+                NumberExtension = DocumentNumberExtension.Read((object)dokument),
+                BranchId = branch.Id,
+                BranchSymbol = branch.Symbol,
                 ExternalNumber = DynamicPropertyHelper.GetString(dokument, "NumerZewnetrzny"),
                 Title = DynamicPropertyHelper.GetString(dokument, "Tytul"),
                 Type = DocumentType.PurchaseInvoice,
@@ -6588,12 +6631,18 @@ public class DocumentsController : ControllerBase
             var totalGross = GetHeaderTotalGross(dokument);
             var amountToPay = DynamicPropertyHelper.GetDecimal(dokument, "KwotaDoZaplaty");
 
+            // MiejsceWprowadzenia: the head office or branch the document belongs to (DocumentBranch).
+            var branch = DocumentBranch.Read((object)dokument);
+
             var dto = new DocumentDto
             {
                 Id = DynamicPropertyHelper.GetId(dokument),
                 Symbol = DynamicPropertyHelper.GetString(dokument, "Symbol") ?? "",
                 Number = DynamicPropertyHelper.GetString(dokument, "NumerWewnetrzny", "Numer") ?? "",
                 FullNumber = DynamicPropertyHelper.GetString(dokument, "NumerWewnetrzny", "PelnaSygnatura"),
+                NumberExtension = DocumentNumberExtension.Read((object)dokument),
+                BranchId = branch.Id,
+                BranchSymbol = branch.Symbol,
                 ExternalNumber = DynamicPropertyHelper.GetString(dokument, "NumerZewnetrzny"),
                 ReferenceNumber = DynamicPropertyHelper.GetString(dokument, "NumerReferencyjny"),
                 Title = DynamicPropertyHelper.GetString(dokument, "Tytul"),
@@ -7557,6 +7606,7 @@ public class DocumentsController : ControllerBase
                     }
                 }
 
+                FillBranchSymbols(_sferaService.GetSfera(), associations);
                 return (true, associations);
             });
 

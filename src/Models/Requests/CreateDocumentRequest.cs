@@ -263,6 +263,12 @@ public class DocumentQueryRequest
     public int? WarehouseId { get; set; }
 
     /// <summary>
+    /// Only documents of this organisational unit (head office or branch; <c>branchId</c> of the list rows, ids from
+    /// <c>GET /api/organization/branches</c>). Documents without a unit never match.
+    /// </summary>
+    public int? BranchId { get; set; }
+
+    /// <summary>
     /// Filter by currency symbol (e.g., PLN, EUR, USD)
     /// </summary>
     public string? Currency { get; set; }

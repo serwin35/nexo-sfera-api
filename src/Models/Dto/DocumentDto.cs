@@ -9,6 +9,25 @@ public class DocumentListItemDto
     public int Id { get; set; }
     public string Symbol { get; set; } = string.Empty;
     public string? Number { get; set; }
+
+    /// <summary>
+    /// The manual extension of the number ("IT" in FS 2025/03/1/IT; <c>NumerWewnetrzny.RozszerzenieNumeru</c>); null
+    /// without one. Same as <see cref="DocumentDto.NumberExtension"/>.
+    /// </summary>
+    public string? NumberExtension { get; set; }
+
+    /// <summary>
+    /// Id of the organisational unit the document belongs to (<c>Dokument.MiejsceWprowadzeniaId</c>): the head office or
+    /// a branch, as listed by <c>GET /api/organization/branches</c>. Null when Nexo has none or it cannot be read.
+    /// </summary>
+    public int? BranchId { get; set; }
+
+    /// <summary>
+    /// Symbol of that unit ("IT", or the head office's symbol); null when <see cref="BranchId"/> is null or the unit is
+    /// not among the head office and the branches.
+    /// </summary>
+    public string? BranchSymbol { get; set; }
+
     public string? ExternalNumber { get; set; }
     public string? ReferenceNumber { get; set; }
     public string? Title { get; set; }
@@ -67,6 +86,15 @@ public class DocumentDto
     /// without one. Numbers are counted per extension.
     /// </summary>
     public string? NumberExtension { get; set; }
+
+    /// <summary>
+    /// Id of the organisational unit the document belongs to (<c>Dokument.MiejsceWprowadzenia</c>): the head office or a
+    /// branch, as listed by <c>GET /api/organization/branches</c>. Null when Nexo has none or it cannot be read.
+    /// </summary>
+    public int? BranchId { get; set; }
+
+    /// <summary>Symbol of that unit ("IT", or the head office's symbol); null when unknown.</summary>
+    public string? BranchSymbol { get; set; }
 
     public string? ExternalNumber { get; set; }
     public string? ReferenceNumber { get; set; }
