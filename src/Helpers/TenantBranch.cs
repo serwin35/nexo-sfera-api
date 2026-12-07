@@ -45,8 +45,8 @@ public static class TenantBranch
     /// </summary>
     public static Creation CreateSalesInvoice(Uchwyt sfera, string branchSymbol, string warehouseSymbol)
     {
-        var (branch, branchRefusal) = FindBranch(sfera, branchSymbol);
-        if (branch == null)
+        var (parameters, branchRefusal) = Parameters(sfera, branchSymbol, warehouseSymbol);
+        if (parameters == null)
         {
             return new Creation(null, branchRefusal, null);
         }
@@ -57,21 +57,43 @@ public static class TenantBranch
             return new Creation(null, $"Branch {branchSymbol} of this API key: Nexo has no default sales invoice configuration (FakturaVAT); nothing saved.", null);
         }
 
-        Magazyn? warehouse = sfera.Magazyny().Dane.Wszystkie()
-            .Where(m => m.Symbol == warehouseSymbol)
-            .AsEnumerable()
-            .FirstOrDefault(m => string.Equals(m.Symbol, warehouseSymbol, StringComparison.Ordinal));
+        IDokumentSprzedazy invoice = sfera.DokumentySprzedazy().Utworz(configuration, parameters);
+        return new Creation(invoice, null, SdkMember.Text(() => parameters.StanowiskoKasowe?.Symbol));
+    }
+
+    /// <summary>
+    /// The parameters of <c>Utworz(Konfiguracja, ParametryTworzeniaDokumentu)</c> for a document in
+    /// <paramref name="branchSymbol"/>: the unit (<see cref="FindBranch"/>), <paramref name="warehouseSymbol"/> when Nexo has
+    /// that warehouse (else null: the operator's default) and the unit's main cash register when it has one. Null with the
+    /// refusal when the unit is not found. Must run on the SDK thread.
+    /// </summary>
+    /// <remarks>
+    /// SDK 62 (<c>BazowyManagerDokumentow.WypelnijDanymi</c>): <c>MiejsceWprowadzenia</c> = <c>Oddzial</c> ??
+    /// <c>Uzytkownik.DomyslnyOddzial</c> ?? the head office; <c>Magazyn</c> and <c>StanowiskoKasowe</c> likewise from the
+    /// parameters, else the operator's defaults.
+    /// </remarks>
+    public static (ParametryTworzeniaDokumentu? Parameters, string? Refusal) Parameters(Uchwyt sfera, string branchSymbol, string? warehouseSymbol)
+    {
+        var (branch, branchRefusal) = FindBranch(sfera, branchSymbol);
+        if (branch == null)
+        {
+            return (null, branchRefusal);
+        }
+
+        Magazyn? warehouse = string.IsNullOrEmpty(warehouseSymbol)
+            ? null
+            : sfera.Magazyny().Dane.Wszystkie()
+                .Where(m => m.Symbol == warehouseSymbol)
+                .AsEnumerable()
+                .FirstOrDefault(m => string.Equals(m.Symbol, warehouseSymbol, StringComparison.Ordinal));
         StanowiskoKasowe? cashRegister = SdkMember.Read(() => branch.GlowneStanowiskoKasowe, null);
 
-        var parameters = new ParametryTworzeniaDokumentu
+        return (new ParametryTworzeniaDokumentu
         {
             Oddzial = branch,
             Magazyn = warehouse,
             StanowiskoKasowe = cashRegister
-        };
-
-        IDokumentSprzedazy invoice = sfera.DokumentySprzedazy().Utworz(configuration, parameters);
-        return new Creation(invoice, null, SdkMember.Text(() => cashRegister?.Symbol));
+        }, null);
     }
 
     /// <summary>
@@ -109,9 +131,10 @@ public static class TenantBranch
 
     /// <summary>
     /// Null when the document may go on: the key has no branch, or the document is in the key's branch (same symbol,
-    /// exact as Nexo's lookup). Otherwise the refusal for the client (400, nothing saved).
+    /// exact as Nexo's lookup). Otherwise the refusal for the client (400, nothing saved). <paramref name="document"/>
+    /// names the document in the refusal.
     /// </summary>
-    public static string? Check(string? keyBranch, string? documentBranch)
+    public static string? Check(string? keyBranch, string? documentBranch, string document = "invoice")
     {
         if (string.IsNullOrEmpty(keyBranch))
         {
@@ -120,11 +143,11 @@ public static class TenantBranch
 
         if (string.IsNullOrEmpty(documentBranch))
         {
-            return $"Branch {keyBranch} of this API key: the invoice has no branch (Dokument.MiejsceWprowadzenia); nothing saved.";
+            return $"Branch {keyBranch} of this API key: the {document} has no branch (Dokument.MiejsceWprowadzenia); nothing saved.";
         }
 
         return string.Equals(keyBranch, documentBranch, StringComparison.Ordinal)
             ? null
-            : $"Branch {keyBranch} of this API key: Nexo put the invoice in branch {documentBranch}; nothing saved.";
+            : $"Branch {keyBranch} of this API key: Nexo put the {document} in branch {documentBranch}; nothing saved.";
     }
 }

@@ -1,4 +1,5 @@
 using InsERT.Moria.Sfera;
+using NexoSferaApi.Helpers;
 
 namespace NexoSferaApi.Services;
 
@@ -149,8 +150,16 @@ public class SferaServiceRouter : ISferaService
         return _pool.GetConnection(CurrentTenant().Database);
     }
 
-    private SferaTenantContext CurrentTenant() =>
-        SferaTenantContext.FromPrincipal(_httpContextAccessor.HttpContext?.User);
+    /// <summary>
+    /// The tenant of the API key. A branch the request named in <c>branchSymbol</c> and the key may name
+    /// (<see cref="RequestBranch.Apply"/>) replaces its <c>DefaultBranch</c> for this request only.
+    /// </summary>
+    private SferaTenantContext CurrentTenant()
+    {
+        var httpContext = _httpContextAccessor.HttpContext;
+        var tenant = SferaTenantContext.FromPrincipal(httpContext?.User);
+        return RequestBranch.Override(httpContext) is { } requestBranch ? tenant with { Branch = requestBranch } : tenant;
+    }
 
     /// <summary>
     /// Enforces operator and working context for the tenant. Runs on the connection's STA

@@ -16,6 +16,14 @@ public class CreateDocumentRequest
     [MaxLength(20)]
     public string? WarehouseSymbol { get; set; }
 
+    /// <summary>
+    /// Branch (oddział) to create the document in: the symbol of a Nexo organisational unit the API key may name
+    /// (<c>DefaultBranch</c> or <c>AllowedBranches</c>). Leave it out for the key's branch, as before. Only the endpoints in
+    /// <c>GET /api/documents/capabilities</c> → <c>requestBranch</c> take it; every other endpoint refuses it (400).
+    /// </summary>
+    [MaxLength(50)]
+    public string? BranchSymbol { get; set; }
+
     public DateTime? IssueDate { get; set; }
 
     public DateTime? SaleDate { get; set; }

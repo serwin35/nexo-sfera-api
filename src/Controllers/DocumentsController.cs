@@ -794,6 +794,8 @@ public class DocumentsController : ControllerBase
     /// document in the API key's branch (<c>DefaultBranch</c>) and refuse it in any other; a bridge without the entry
     /// may put a branch key's document in the default branch. <c>documentNumberExtension</c> lists the endpoints that apply
     /// the manual extension of a stated number ("IT" in FS 2025/03/2/IT); every other endpoint refuses the field.
+    /// <c>requestBranch</c> lists the endpoints (as paths) that create the document in the branch the request names in
+    /// <c>branchSymbol</c>, when the API key may name it; every other endpoint refuses the field.
     /// </remarks>
     [HttpGet("capabilities")]
     public ActionResult<ApiResponse<DocumentCapabilitiesDto>> GetCapabilities()
@@ -805,7 +807,8 @@ public class DocumentsController : ControllerBase
             GrossCalculation = SalesCalculation.SupportedEndpoints,
             StockIssue = InvoiceStockIssue.SupportedEndpoints,
             TenantBranch = TenantBranch.SupportedEndpoints,
-            DocumentNumberExtension = DocumentNumberExtension.SupportedEndpoints
+            DocumentNumberExtension = DocumentNumberExtension.SupportedEndpoints,
+            RequestBranch = RequestBranch.SupportedEndpoints
         }));
     }
 
@@ -1248,10 +1251,19 @@ public class DocumentsController : ControllerBase
     [AppliesDocumentNumber]
     [AppliesDocumentNumberExtension]
     [AppliesInvoiceForm]
+    [AppliesRequestBranch]
     public async Task<ActionResult<ApiResponse<DocumentDto>>> CreateSalesInvoice([FromBody] CreateDocumentRequest request)
     {
         try
         {
+            // The invoice's branch: branchSymbol when the API key may name it, else the key's DefaultBranch (RequestBranch).
+            // Resolved here: HttpContext does not flow to the SDK thread.
+            var branch = RequestBranch.Apply(HttpContext, request.BranchSymbol);
+            if (branch.Refusal != null)
+            {
+                return BadRequest(ApiResponse<DocumentDto>.Error(branch.Refusal, new List<string> { branch.Refusal }));
+            }
+
             if (InvoiceForm.CheckRequest(request.InvoiceForm) is { } formError)
             {
                 return BadRequest(ApiResponse<DocumentDto>.Error(formError, new List<string> { formError }));
@@ -1286,9 +1298,8 @@ public class DocumentsController : ControllerBase
                 }
             }
 
-            // The API key's branch (DefaultBranch): the invoice is created in it and refused in any other (TenantBranch).
-            // Read here: HttpContext does not flow to the SDK thread.
-            string? keyBranch = SferaTenantContext.FromPrincipal(User).Branch;
+            // The invoice is created in that branch and refused in any other (TenantBranch).
+            string? invoiceBranch = branch.Branch;
 
             // Use thread-safe execution - EF6 is NOT thread-safe
             var result = await _sferaService.ExecuteWithLockAsync<(bool Success, DocumentDto? Data, string Message, List<string> Errors)>(() =>
@@ -1464,20 +1475,21 @@ public class DocumentsController : ControllerBase
                 // Set warehouse (use from request or default "MG")
                 string warehouseSymbol = !string.IsNullOrEmpty(request.WarehouseSymbol) ? request.WarehouseSymbol : "MG";
 
-                // With a branch on the API key the invoice is created in it outright (Utworz with ParametryTworzeniaDokumentu):
-                // UtworzFaktureSprzedazy() put an IT key's invoice in the default branch. Without one, as before.
+                // With a branch (named or the API key's) the invoice is created in it outright (Utworz with
+                // ParametryTworzeniaDokumentu): UtworzFaktureSprzedazy() put an IT key's invoice in the default branch.
+                // Without one, as before.
                 dynamic createdInvoice;
-                if (!string.IsNullOrEmpty(keyBranch))
+                if (!string.IsNullOrEmpty(invoiceBranch))
                 {
-                    var inBranch = TenantBranch.CreateSalesInvoice(_sferaService.GetSfera(), keyBranch, warehouseSymbol);
+                    var inBranch = TenantBranch.CreateSalesInvoice(_sferaService.GetSfera(), invoiceBranch, warehouseSymbol);
                     if (inBranch.Refusal != null)
                     {
                         _logger.LogWarning("[FS-v2] {Refusal}", inBranch.Refusal);
                         return (false, null, inBranch.Refusal, new List<string> { inBranch.Refusal });
                     }
 
-                    _logger.LogInformation("[FS-v2] Created in the API key's branch {Branch} (warehouse {Warehouse}, cash register {CashRegister})",
-                        keyBranch, warehouseSymbol, inBranch.CashRegister ?? "(operator's default)");
+                    _logger.LogInformation("[FS-v2] Created in branch {Branch} ({Source}; warehouse {Warehouse}, cash register {CashRegister})",
+                        invoiceBranch, branch.Requested ? "branchSymbol" : "API key", warehouseSymbol, inBranch.CashRegister ?? "(operator's default)");
                     createdInvoice = inBranch.Invoice!;
                 }
                 else
@@ -1493,13 +1505,13 @@ public class DocumentsController : ControllerBase
                     dynamic dane = faktura.Dane;
 
                     // The branch Nexo put the invoice in (Dokument.MiejsceWprowadzenia; DokumentDS has no Oddzial). With a
-                    // branch on the API key, any other refuses the invoice (400) before a number is reserved or anything saved.
+                    // branch, any other refuses the invoice (400) before a number is reserved or anything saved.
                     string? RefuseOtherBranch(string stage)
                     {
                         string? documentBranch = TenantBranch.Read((object)dane);
-                        _logger.LogInformation("[FS-v2] Invoice branch {Stage} (MiejsceWprowadzenia): {Branch}; API key branch: {KeyBranch}",
-                            stage, documentBranch ?? "(none)", keyBranch ?? "(none)");
-                        string? refusal = TenantBranch.Check(keyBranch, documentBranch);
+                        _logger.LogInformation("[FS-v2] Invoice branch {Stage} (MiejsceWprowadzenia): {Branch}; requested or API key branch: {KeyBranch}",
+                            stage, documentBranch ?? "(none)", invoiceBranch ?? "(none)");
+                        string? refusal = TenantBranch.Check(invoiceBranch, documentBranch);
                         if (refusal != null)
                         {
                             _logger.LogWarning("[FS-v2] {Refusal}", refusal);
@@ -3044,10 +3056,18 @@ public class DocumentsController : ControllerBase
     /// 4. Call Zapisz() to save
     /// </remarks>
     [HttpPost("customer-order")]
+    [AppliesRequestBranch]
     public async Task<ActionResult<ApiResponse<DocumentDto>>> CreateCustomerOrder([FromBody] CreateDocumentRequest request)
     {
         try
         {
+            // The branch to create the document in: branchSymbol when the API key may name it (RequestBranch).
+            var branch = RequestBranch.Apply(HttpContext, request.BranchSymbol);
+            if (branch.Refusal != null)
+            {
+                return BadRequest(ApiResponse<DocumentDto>.Error(branch.Refusal, new List<string> { branch.Refusal }));
+            }
+
             if (request.DocumentNumber.HasValue)
             {
                 return BadRequest(ApiResponse<DocumentDto>.Error(ExplicitDocumentNumber.Unsupported, new List<string> { ExplicitDocumentNumber.Unsupported }));
@@ -3065,7 +3085,14 @@ public class DocumentsController : ControllerBase
                 var konfiguracje = _sferaService.GetManager("Konfiguracje");
                 var konfiguracja = konfiguracje?.DaneDomyslne?.ZamowienieOdKlienta;
 
-                using (var zamowienie = konfiguracja != null ? zamowieniaManager.Utworz(konfiguracja) : zamowieniaManager.Utworz())
+                // A named branch: the document is created in it outright (RequestBranch); otherwise as before.
+                var inBranch = RequestBranch.Create(_sferaService.GetSfera(), branch, request.WarehouseSymbol, RequestBranch.Kind.CustomerOrder);
+                if (inBranch.Refusal != null)
+                {
+                    return (false, null, inBranch.Refusal, new List<string> { inBranch.Refusal });
+                }
+
+                using (var zamowienie = inBranch.Document ?? (konfiguracja != null ? zamowieniaManager.Utworz(konfiguracja) : zamowieniaManager.Utworz()))
                 {
                     dynamic dane = zamowienie.Dane;
 
@@ -3103,6 +3130,11 @@ public class DocumentsController : ControllerBase
                         }
                     }
 
+                    if (RequestBranch.Check(branch, (object)dane, RequestBranch.Kind.CustomerOrder, "before the number", _logger) is { } branchRefusal)
+                    {
+                        return (false, null, branchRefusal, new List<string> { branchRefusal });
+                    }
+
                     // CRITICAL: Reserve number AFTER setting dates - number depends on date
                     // Only if ReserveNumber flag is true - otherwise number is auto-assigned during Zapisz()
                     if (request.ReserveNumber)
@@ -3127,6 +3159,11 @@ public class DocumentsController : ControllerBase
 
                     // Add items using product ID
                     AddItemsToDocumentById(zamowienie, request.Items);
+
+                    if (RequestBranch.Check(branch, (object)dane, RequestBranch.Kind.CustomerOrder, "before Zapisz()", _logger) is { } saveBranchRefusal)
+                    {
+                        return (false, null, saveBranchRefusal, new List<string> { saveBranchRefusal });
+                    }
 
                     if ((bool)zamowienie.Zapisz())
                     {
@@ -3176,10 +3213,18 @@ public class DocumentsController : ControllerBase
     /// 4. Call Zapisz() to save
     /// </remarks>
     [HttpPost("purchase-invoice")]
+    [AppliesRequestBranch]
     public async Task<ActionResult<ApiResponse<DocumentDto>>> CreatePurchaseInvoice([FromBody] CreateDocumentRequest request)
     {
         try
         {
+            // The branch to create the document in: branchSymbol when the API key may name it (RequestBranch).
+            var branch = RequestBranch.Apply(HttpContext, request.BranchSymbol);
+            if (branch.Refusal != null)
+            {
+                return BadRequest(ApiResponse<DocumentDto>.Error(branch.Refusal, new List<string> { branch.Refusal }));
+            }
+
             if (request.DocumentNumber.HasValue)
             {
                 return BadRequest(ApiResponse<DocumentDto>.Error(ExplicitDocumentNumber.Unsupported, new List<string> { ExplicitDocumentNumber.Unsupported }));
@@ -3194,7 +3239,14 @@ public class DocumentsController : ControllerBase
                     return (false, null, "Failed to get DokumentyZakupu manager", new List<string>());
                 }
 
-                using (var faktura = dokumentyZakupu.UtworzFaktureZakupu())
+                // A named branch: the document is created in it outright (RequestBranch); otherwise as before.
+                var inBranch = RequestBranch.Create(_sferaService.GetSfera(), branch, request.WarehouseSymbol, RequestBranch.Kind.PurchaseInvoice);
+                if (inBranch.Refusal != null)
+                {
+                    return (false, null, inBranch.Refusal, new List<string> { inBranch.Refusal });
+                }
+
+                using (var faktura = inBranch.Document ?? dokumentyZakupu.UtworzFaktureZakupu())
                 {
                     dynamic dane = faktura.Dane;
 
@@ -3233,6 +3285,11 @@ public class DocumentsController : ControllerBase
                         }
                     }
 
+                    if (RequestBranch.Check(branch, (object)dane, RequestBranch.Kind.PurchaseInvoice, "before the number", _logger) is { } branchRefusal)
+                    {
+                        return (false, null, branchRefusal, new List<string> { branchRefusal });
+                    }
+
                     // Reserve number AFTER setting date (number depends on date!)
                     // Only if ReserveNumber flag is true - otherwise number is auto-assigned during Zapisz()
                     if (request.ReserveNumber)
@@ -3257,6 +3314,11 @@ public class DocumentsController : ControllerBase
 
                     // Add items using product ID
                     AddItemsToDocumentById(faktura, request.Items);
+
+                    if (RequestBranch.Check(branch, (object)dane, RequestBranch.Kind.PurchaseInvoice, "before Zapisz()", _logger) is { } saveBranchRefusal)
+                    {
+                        return (false, null, saveBranchRefusal, new List<string> { saveBranchRefusal });
+                    }
 
                     if ((bool)faktura.Zapisz())
                     {
@@ -3452,6 +3514,7 @@ public class DocumentsController : ControllerBase
                 }
 
                 dynamic korekta;
+                dynamic? corrected = null;
 
                 if (request.OriginalDocumentId.HasValue)
                 {
@@ -3469,6 +3532,7 @@ public class DocumentsController : ControllerBase
                     }
 
                     korekta = korektyManager.UtworzKorekteFakturyZakupu(oryginal);
+                    corrected = oryginal;
                 }
                 else
                 {
@@ -3503,6 +3567,12 @@ public class DocumentsController : ControllerBase
 
                 // Add correction items
                 AddCorrectionItems(korekta, request.Items, usePurchaseUnit: true);
+
+                // Nexo puts the correction in the corrected invoice's branch (DokumentPart.PrzepiszDoKorekty); anywhere else refuses it.
+                if (RequestBranch.CheckInherited((object)dane, (object?)corrected, "purchase invoice correction") is { } branchRefusal)
+                {
+                    return (false, false, null, branchRefusal, new List<string> { branchRefusal });
+                }
 
                 if ((bool)korekta.Zapisz())
                 {
@@ -3558,10 +3628,18 @@ public class DocumentsController : ControllerBase
     /// </remarks>
     [HttpPost("receipt")]
     [AppliesDocumentNumber]
+    [AppliesRequestBranch]
     public async Task<ActionResult<ApiResponse<DocumentDto>>> CreateReceipt([FromBody] CreateReceiptRequest request)
     {
         try
         {
+            // The branch to create the document in: branchSymbol when the API key may name it (RequestBranch).
+            var branch = RequestBranch.Apply(HttpContext, request.BranchSymbol);
+            if (branch.Refusal != null)
+            {
+                return BadRequest(ApiResponse<DocumentDto>.Error(branch.Refusal, new List<string> { branch.Refusal }));
+            }
+
             if (request.DocumentNumber.HasValue && !request.IssueDate.HasValue)
             {
                 return BadRequest(ApiResponse<DocumentDto>.Error(ExplicitDocumentNumber.NeedsIssueDate, new List<string> { ExplicitDocumentNumber.NeedsIssueDate }));
@@ -3601,7 +3679,20 @@ public class DocumentsController : ControllerBase
                     return (false, null, "Unknown VAT rate - document not created", unknownVat);
                 }
 
-                dynamic paragon = request.Type switch
+                // A named branch: the document is created in it outright (RequestBranch); otherwise as before.
+                var receiptKind = request.Type switch
+                {
+                    ReceiptType.Named => RequestBranch.Kind.NamedReceipt,
+                    ReceiptType.Fiscal => RequestBranch.Kind.FiscalReceipt,
+                    _ => RequestBranch.Kind.Receipt
+                };
+                var inBranch = RequestBranch.Create(_sferaService.GetSfera(), branch, request.WarehouseSymbol, receiptKind);
+                if (inBranch.Refusal != null)
+                {
+                    return (false, null, inBranch.Refusal, new List<string> { inBranch.Refusal });
+                }
+
+                dynamic paragon = inBranch.Document ?? request.Type switch
                 {
                     ReceiptType.Named => dokumentySprzedazy.UtworzParagonImienny(),
                     ReceiptType.Fiscal => dokumentySprzedazy.UtworzParagonFiskalny(),
@@ -3717,6 +3808,11 @@ public class DocumentsController : ControllerBase
                 catch (Exception verifyEx)
                 {
                     _logger.LogDebug("[PA] Date verification before ZarezerwujNumer failed: {Msg}", verifyEx.Message);
+                }
+
+                if (RequestBranch.Check(branch, (object)dane, receiptKind, "before the number", _logger) is { } branchRefusal)
+                {
+                    return (false, null, branchRefusal, new List<string> { branchRefusal });
                 }
 
                 // CRITICAL: Reserve number AFTER setting dates - number depends on date
@@ -3924,6 +4020,11 @@ public class DocumentsController : ControllerBase
                 catch (Exception idEx)
                 {
                     _logger.LogDebug("[PA] Could not read InvalidData before save: {Msg}", idEx.Message);
+                }
+
+                if (RequestBranch.Check(branch, (object)dane, receiptKind, "before Zapisz()", _logger) is { } saveBranchRefusal)
+                {
+                    return (false, null, saveBranchRefusal, new List<string> { saveBranchRefusal });
                 }
 
                 _logger.LogInformation("[PA] Calling Zapisz()...");
@@ -4288,10 +4389,18 @@ public class DocumentsController : ControllerBase
     /// Create an advance invoice (Faktura zaliczkowa)
     /// </summary>
     [HttpPost("advance-invoice")]
+    [AppliesRequestBranch]
     public async Task<ActionResult<ApiResponse<DocumentDto>>> CreateAdvanceInvoice([FromBody] CreateAdvanceInvoiceRequest request)
     {
         try
         {
+            // The branch to create the document in: branchSymbol when the API key may name it (RequestBranch).
+            var branch = RequestBranch.Apply(HttpContext, request.BranchSymbol);
+            if (branch.Refusal != null)
+            {
+                return BadRequest(ApiResponse<DocumentDto>.Error(branch.Refusal, new List<string> { branch.Refusal }));
+            }
+
             var result = await _sferaService.ExecuteWithLockAsync<(bool Success, DocumentDto? Data, string Message, List<string> Errors)>(() =>
             {
                 var dokumentySprzedazy = _sferaService.GetManager("DokumentySprzedazy");
@@ -4300,7 +4409,14 @@ public class DocumentsController : ControllerBase
                     return (false, null, "Failed to get DokumentySprzedazy manager", new List<string>());
                 }
 
-                using (var faktura = dokumentySprzedazy.UtworzFaktureZaliczkowa())
+                // A named branch: the document is created in it outright (RequestBranch); otherwise as before.
+                var inBranch = RequestBranch.Create(_sferaService.GetSfera(), branch, request.WarehouseSymbol, RequestBranch.Kind.AdvanceInvoice);
+                if (inBranch.Refusal != null)
+                {
+                    return (false, null, inBranch.Refusal, new List<string> { inBranch.Refusal });
+                }
+
+                using (var faktura = inBranch.Document ?? dokumentySprzedazy.UtworzFaktureZaliczkowa())
                 {
                     dynamic dane = faktura.Dane;
 
@@ -4356,6 +4472,11 @@ public class DocumentsController : ControllerBase
                         AddItemsToDocument(faktura, request.Items);
                     }
 
+                    if (RequestBranch.Check(branch, (object)dane, RequestBranch.Kind.AdvanceInvoice, "before the number and Zapisz()", _logger) is { } saveBranchRefusal)
+                    {
+                        return (false, null, saveBranchRefusal, new List<string> { saveBranchRefusal });
+                    }
+
                     if ((bool)faktura.Zapisz())
                     {
                         string? fullNumber = DynamicPropertyHelper.GetString(dane, "NumerWewnetrzny", "PelnaSygnatura");
@@ -4398,10 +4519,18 @@ public class DocumentsController : ControllerBase
     /// Create a VAT margin invoice (Faktura VAT marza)
     /// </summary>
     [HttpPost("vat-margin-invoice")]
+    [AppliesRequestBranch]
     public async Task<ActionResult<ApiResponse<DocumentDto>>> CreateVatMarginInvoice([FromBody] CreateDocumentRequest request)
     {
         try
         {
+            // The branch to create the document in: branchSymbol when the API key may name it (RequestBranch).
+            var branch = RequestBranch.Apply(HttpContext, request.BranchSymbol);
+            if (branch.Refusal != null)
+            {
+                return BadRequest(ApiResponse<DocumentDto>.Error(branch.Refusal, new List<string> { branch.Refusal }));
+            }
+
             if (request.DocumentNumber.HasValue)
             {
                 return BadRequest(ApiResponse<DocumentDto>.Error(ExplicitDocumentNumber.Unsupported, new List<string> { ExplicitDocumentNumber.Unsupported }));
@@ -4415,7 +4544,14 @@ public class DocumentsController : ControllerBase
                     return (false, null, "Failed to get DokumentySprzedazy manager", new List<string>());
                 }
 
-                using (var faktura = dokumentySprzedazy.UtworzFaktureVATMarza())
+                // A named branch: the document is created in it outright (RequestBranch); otherwise as before.
+                var inBranch = RequestBranch.Create(_sferaService.GetSfera(), branch, request.WarehouseSymbol, RequestBranch.Kind.VatMarginInvoice);
+                if (inBranch.Refusal != null)
+                {
+                    return (false, null, inBranch.Refusal, new List<string> { inBranch.Refusal });
+                }
+
+                using (var faktura = inBranch.Document ?? dokumentySprzedazy.UtworzFaktureVATMarza())
                 {
                     dynamic dane = faktura.Dane;
 
@@ -4467,6 +4603,11 @@ public class DocumentsController : ControllerBase
 
                     // Add items
                     AddItemsToDocument(faktura, request.Items);
+
+                    if (RequestBranch.Check(branch, (object)dane, RequestBranch.Kind.VatMarginInvoice, "before the number and Zapisz()", _logger) is { } saveBranchRefusal)
+                    {
+                        return (false, null, saveBranchRefusal, new List<string> { saveBranchRefusal });
+                    }
 
                     if ((bool)faktura.Zapisz())
                     {

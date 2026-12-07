@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-08) - one API key for several branches (`AllowedBranches`, `branchSymbol`)
+- A document's branch came only from the API key (`DefaultBranch`), so issuing in branch IT took a second key. Now one key
+  may name the branch per request.
+- `ApiKeys:Keys:n:AllowedBranches` (array of branch symbols, optional): the branches a request with this key may name,
+  besides its `DefaultBranch`. Without it a key may name only its `DefaultBranch`, and a key without a branch may name
+  none, so every existing key works as before. Read at start-up like the other key settings (restart to change); the
+  handler puts one `NexoAllowedBranch` claim per branch.
+- `branchSymbol` on `POST /api/documents/sales-invoice`, `receipt`, `advance-invoice`, `vat-margin-invoice`,
+  `purchase-invoice`, `customer-order` and `POST /api/warehouse-documents/wz`, `pz`, `rw`, `pw`. The branch is
+  `branchSymbol` when the key may name it, else the key's `DefaultBranch`, else none (as before). A symbol the key may not
+  name, an empty one, or one in another letter case is refused (400) before anything reaches Nexo, and the message lists
+  the allowed branches. A symbol Nexo lacks is refused (400) with nothing saved.
+- With a named branch the document is created in it outright: `Utworz(Konfiguracja, ParametryTworzeniaDokumentu)` with the
+  endpoint's own default configuration (SDK 62: `UtworzParagon()` is `Utworz(DaneDomyslne.Paragon)`, and so on), `Oddzial`
+  = the unit (head office first, then branches, exact symbol), `Magazyn` = the request's warehouse, else the key's
+  `DefaultWarehouse`, and `StanowiskoKasowe` = the unit's main register. The sales invoice keeps its #100 path
+  (`TenantBranch.CreateSalesInvoice`) with the resolved branch. Without `branchSymbol` every endpoint creates documents
+  exactly as before.
+- The named branch also replaces the key's `DefaultBranch` in `SferaServiceRouter` for that request only, so
+  `ApplyRequestContext` switches the Sfera context to it, as it did for the separate IT key. The next request puts back
+  its own branch (unchanged), and the tenant cache key carries the branch.
+- The document's branch (`Dokument.MiejsceWprowadzenia`) is checked before a number is reserved and again before
+  `Zapisz()`; another branch or none is refused (400) with nothing saved. The advance and VAT margin invoices get their
+  number on save, so they are checked once, before `Zapisz()`.
+- Corrections take no `branchSymbol`: setting the corrected document copies its `MiejsceWprowadzenia` (SDK 62
+  `KorektaDokumentuSprzedazyBO`/`KorektaDokumentuZakupuBO` → `DokumentPart.PrzepiszDoKorekty`). A sales invoice
+  correction or a receipt return of a stated document (also on a dry run) and a purchase invoice correction of a stated
+  invoice are refused when the correction would be in another branch than the corrected document.
+- Every other endpoint refuses `branchSymbol` (400, `RequestBranchFieldFilter`), like `documentNumberExtension`. A client
+  that sent the field and had it ignored now gets 400.
+- `GET /api/documents/capabilities` → `requestBranch` lists the endpoints as paths (they span two controllers).
+- `TenantBranch.Parameters` holds the unit, warehouse and register lookup the sales invoice already used;
+  `TenantBranch.Check` names the document in its refusal.
+- Not run against nexo. The build and the pure tests ran on macOS. Not yet supported: MM, RW from an order, order
+  realization (the document follows the order's branch), shop sale, supplier orders, offers, assembly, KP/KW/BP/BW and
+  KSeF import.
+
 ### Added (2026-12-08) - the branch of a document; the head office in organization/branches
 - WolfFire counts the sales of branch IT apart, but no document DTO said which branch a document belongs to, and
   `GET /api/organization/branches` listed only IT: no head office, `isActive` false and the address as an entity's

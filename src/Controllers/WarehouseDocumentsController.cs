@@ -2,6 +2,7 @@ using System.Linq;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using NexoSferaApi.Filters;
 using NexoSferaApi.Models.Dto;
 using NexoSferaApi.Models.Requests;
 using NexoSferaApi.Models.Responses;
@@ -462,10 +463,18 @@ public class WarehouseDocumentsController : ControllerBase
     /// 4. Call Zapisz() to save
     /// </remarks>
     [HttpPost("wz")]
+    [AppliesRequestBranch]
     public async Task<ActionResult<ApiResponse<WarehouseDocumentDto>>> CreateWZ([FromBody] CreateWarehouseDocumentRequest request)
     {
         try
         {
+            // The branch to create the document in: branchSymbol when the API key may name it (RequestBranch).
+            var branch = RequestBranch.Apply(HttpContext, request.BranchSymbol);
+            if (branch.Refusal != null)
+            {
+                return BadRequest(ApiResponse<WarehouseDocumentDto>.Error(branch.Refusal, new List<string> { branch.Refusal }));
+            }
+
             // Validate stock availability for outgoing document
             if (request.Items != null && request.Items.Any() && !string.IsNullOrEmpty(request.WarehouseSymbol))
             {
@@ -493,7 +502,14 @@ public class WarehouseDocumentsController : ControllerBase
                     return (false, null, "Failed to get WydaniaZewnetrzne manager", new List<string>());
                 }
 
-                using (var wz = wydania.UtworzWydanieZewnetrzne())
+                // A named branch: the document is created in it outright (RequestBranch); otherwise as before.
+                var inBranch = RequestBranch.Create(_sferaService.GetSfera(), branch, request.WarehouseSymbol, RequestBranch.Kind.ExternalIssue);
+                if (inBranch.Refusal != null)
+                {
+                    return (false, null, inBranch.Refusal, new List<string> { inBranch.Refusal });
+                }
+
+                using (var wz = inBranch.Document ?? wydania.UtworzWydanieZewnetrzne())
                 {
                     // SDK Pattern: Set contractor (Odbiorca) using PodmiotyDokumentu
                     SetWZContractor(wz, request.ContractorSymbol, request.ContractorNIP, request.ContractorId);
@@ -524,6 +540,11 @@ public class WarehouseDocumentsController : ControllerBase
                         _logger.LogInformation("Setting WZ IssueDate to: {Date}", request.IssueDate.Value);
                         wz.Dane.DataWydaniaWystawienia = request.IssueDate.Value;
                         wz.Dane.DataWprowadzenia = request.IssueDate.Value;
+                    }
+
+                    if (RequestBranch.Check(branch, (object)wz.Dane, RequestBranch.Kind.ExternalIssue, "before the number", _logger) is { } branchRefusal)
+                    {
+                        return (false, null, branchRefusal, new List<string> { branchRefusal });
                     }
 
                     // Reserve number AFTER setting date (number format includes year/month)
@@ -571,6 +592,11 @@ public class WarehouseDocumentsController : ControllerBase
                     // SDK Pattern: Przelicz() before Zapisz()
                     wz.Przelicz();
                     _logger.LogInformation("WZ recalculated before save");
+
+                    if (RequestBranch.Check(branch, (object)wz.Dane, RequestBranch.Kind.ExternalIssue, "before Zapisz()", _logger) is { } saveBranchRefusal)
+                    {
+                        return (false, null, saveBranchRefusal, new List<string> { saveBranchRefusal });
+                    }
 
                     if ((bool)wz.Zapisz())
                     {
@@ -620,10 +646,18 @@ public class WarehouseDocumentsController : ControllerBase
     /// 4. Call Zapisz() to save
     /// </remarks>
     [HttpPost("pz")]
+    [AppliesRequestBranch]
     public async Task<ActionResult<ApiResponse<WarehouseDocumentDto>>> CreatePZ([FromBody] CreateWarehouseDocumentRequest request)
     {
         try
         {
+            // The branch to create the document in: branchSymbol when the API key may name it (RequestBranch).
+            var branch = RequestBranch.Apply(HttpContext, request.BranchSymbol);
+            if (branch.Refusal != null)
+            {
+                return BadRequest(ApiResponse<WarehouseDocumentDto>.Error(branch.Refusal, new List<string> { branch.Refusal }));
+            }
+
             // Use thread-safe execution - EF6 is NOT thread-safe
             var result = await _sferaService.ExecuteWithLockAsync<(bool Success, WarehouseDocumentDto? Data, string Message, List<string> Errors)>(() =>
             {
@@ -654,12 +688,24 @@ public class WarehouseDocumentsController : ControllerBase
                     _logger.LogWarning("Could not get PZ configuration: {Error}. Falling back to standard creation.", ex.Message);
                 }
 
+                // A named branch: the document is created in it outright (RequestBranch); otherwise as before.
+                var inBranch = RequestBranch.Create(_sferaService.GetSfera(), branch, request.WarehouseSymbol, RequestBranch.Kind.ExternalReceipt);
+                if (inBranch.Refusal != null)
+                {
+                    return (false, null, inBranch.Refusal, new List<string> { inBranch.Refusal });
+                }
+
                 // Try to create document using configuration to avoid VAT initialization issues
                 dynamic pz;
                 Exception? firstAttemptError = null;
                 try
                 {
-                    if (pzKonfiguracja != null)
+                    if (inBranch.Document != null)
+                    {
+                        pz = inBranch.Document;
+                        _logger.LogInformation("Created PZ in branch {Branch} (branchSymbol)", branch.Branch);
+                    }
+                    else if (pzKonfiguracja != null)
                     {
                         // Use Utworz(Konfiguracja) - may avoid some VAT loading paths
                         pz = przyjecia.Utworz(pzKonfiguracja);
@@ -780,6 +826,11 @@ public class WarehouseDocumentsController : ControllerBase
                         pz.Dane.DataWprowadzenia = request.IssueDate.Value;
                     }
 
+                    if (RequestBranch.Check(branch, (object)pz.Dane, RequestBranch.Kind.ExternalReceipt, "before the number", _logger) is { } branchRefusal)
+                    {
+                        return (false, null, branchRefusal, new List<string> { branchRefusal });
+                    }
+
                     // Reserve number AFTER setting date (number format includes year/month)
                     // Only if ReserveNumber flag is true - otherwise number is auto-assigned during Zapisz()
                     if (request.ReserveNumber)
@@ -872,6 +923,11 @@ public class WarehouseDocumentsController : ControllerBase
                     pz.Przelicz();
                     _logger.LogInformation("PZ recalculated before save");
 
+                    if (RequestBranch.Check(branch, (object)pz.Dane, RequestBranch.Kind.ExternalReceipt, "before Zapisz()", _logger) is { } saveBranchRefusal)
+                    {
+                        return (false, null, saveBranchRefusal, new List<string> { saveBranchRefusal });
+                    }
+
                     if ((bool)pz.Zapisz())
                     {
                         string docNumber = pz.PodajPodgladNumeru()?.ToString() ?? "";
@@ -920,10 +976,18 @@ public class WarehouseDocumentsController : ControllerBase
     /// 4. Call Zapisz() to save
     /// </remarks>
     [HttpPost("rw")]
+    [AppliesRequestBranch]
     public async Task<ActionResult<ApiResponse<WarehouseDocumentDto>>> CreateRW([FromBody] CreateWarehouseDocumentRequest request)
     {
         try
         {
+            // The branch to create the document in: branchSymbol when the API key may name it (RequestBranch).
+            var branch = RequestBranch.Apply(HttpContext, request.BranchSymbol);
+            if (branch.Refusal != null)
+            {
+                return BadRequest(ApiResponse<WarehouseDocumentDto>.Error(branch.Refusal, new List<string> { branch.Refusal }));
+            }
+
             // Validate stock availability for outgoing document
             // NOTE: Stock validation only works for current-date documents.
             // For historical documents, the SDK validates during Zapisz() using historical stock levels.
@@ -963,7 +1027,14 @@ public class WarehouseDocumentsController : ControllerBase
                 var konfiguracje = _sferaService.GetManager("Konfiguracje");
                 dynamic? konfig = konfiguracje?.DaneDomyslne?.RozchodWewnetrzny;
 
-                using (var rw = konfig != null ? rozchody.Utworz(konfig) : rozchody.Utworz())
+                // A named branch: the document is created in it outright (RequestBranch); otherwise as before.
+                var inBranch = RequestBranch.Create(_sferaService.GetSfera(), branch, request.WarehouseSymbol, RequestBranch.Kind.InternalIssue);
+                if (inBranch.Refusal != null)
+                {
+                    return (false, null, inBranch.Refusal, new List<string> { inBranch.Refusal });
+                }
+
+                using (var rw = inBranch.Document ?? (konfig != null ? rozchody.Utworz(konfig) : rozchody.Utworz()))
                 {
                     // CRITICAL: Set warehouse on Dokument (not Dane!) - required for document numbering
                     var magazynyManager = _sferaService.GetManager("Magazyny");
@@ -1039,6 +1110,11 @@ public class WarehouseDocumentsController : ControllerBase
                         {
                             _logger.LogInformation("Direct assignment Dokument.DataWydaniaWystawienia: Failed - {Error}", ex.Message);
                         }
+                    }
+
+                    if (RequestBranch.Check(branch, (object)rw.Dane, RequestBranch.Kind.InternalIssue, "before the number", _logger) is { } branchRefusal)
+                    {
+                        return (false, null, branchRefusal, new List<string> { branchRefusal });
                     }
 
                     // Reserve number AFTER setting date (number format includes year/month)
@@ -1120,6 +1196,11 @@ public class WarehouseDocumentsController : ControllerBase
                     }
 
                     _logger.LogInformation("RW: Calling Zapisz() with {Count} positions", request.Items?.Count ?? 0);
+
+                    if (RequestBranch.Check(branch, (object)rw.Dane, RequestBranch.Kind.InternalIssue, "before Zapisz()", _logger) is { } saveBranchRefusal)
+                    {
+                        return (false, null, saveBranchRefusal, new List<string> { saveBranchRefusal });
+                    }
 
                     try
                     {
@@ -1410,10 +1491,18 @@ public class WarehouseDocumentsController : ControllerBase
     /// 4. Call Zapisz() to save
     /// </remarks>
     [HttpPost("pw")]
+    [AppliesRequestBranch]
     public async Task<ActionResult<ApiResponse<WarehouseDocumentDto>>> CreatePW([FromBody] CreateWarehouseDocumentRequest request)
     {
         try
         {
+            // The branch to create the document in: branchSymbol when the API key may name it (RequestBranch).
+            var branch = RequestBranch.Apply(HttpContext, request.BranchSymbol);
+            if (branch.Refusal != null)
+            {
+                return BadRequest(ApiResponse<WarehouseDocumentDto>.Error(branch.Refusal, new List<string> { branch.Refusal }));
+            }
+
             // Use thread-safe execution - EF6 is NOT thread-safe
             var result = await _sferaService.ExecuteWithLockAsync<(bool Success, WarehouseDocumentDto? Data, string Message, List<string> Errors)>(() =>
             {
@@ -1427,7 +1516,14 @@ public class WarehouseDocumentsController : ControllerBase
                 var konfiguracje = _sferaService.GetManager("Konfiguracje");
                 dynamic? konfig = konfiguracje?.DaneDomyslne?.PrzychodWewnetrzny;
 
-                using (var pw = konfig != null ? przychody.Utworz(konfig) : przychody.Utworz())
+                // A named branch: the document is created in it outright (RequestBranch); otherwise as before.
+                var inBranch = RequestBranch.Create(_sferaService.GetSfera(), branch, request.WarehouseSymbol, RequestBranch.Kind.InternalReceipt);
+                if (inBranch.Refusal != null)
+                {
+                    return (false, null, inBranch.Refusal, new List<string> { inBranch.Refusal });
+                }
+
+                using (var pw = inBranch.Document ?? (konfig != null ? przychody.Utworz(konfig) : przychody.Utworz()))
                 {
                     // CRITICAL: Set warehouse on Dokument (not Dane!) - required for document numbering
                     var magazynyManager = _sferaService.GetManager("Magazyny");
@@ -1505,6 +1601,11 @@ public class WarehouseDocumentsController : ControllerBase
                         }
                     }
 
+                    if (RequestBranch.Check(branch, (object)pw.Dane, RequestBranch.Kind.InternalReceipt, "before the number", _logger) is { } branchRefusal)
+                    {
+                        return (false, null, branchRefusal, new List<string> { branchRefusal });
+                    }
+
                     // Reserve number AFTER setting date (number format includes year/month)
                     // Only if ReserveNumber flag is true - otherwise number is auto-assigned during Zapisz()
                     if (request.ReserveNumber)
@@ -1547,6 +1648,11 @@ public class WarehouseDocumentsController : ControllerBase
 
                     // Add items using product ID (all validated to exist)
                     AddWarehouseDocumentItemsById(pw, request.Items);
+
+                    if (RequestBranch.Check(branch, (object)pw.Dane, RequestBranch.Kind.InternalReceipt, "before Zapisz()", _logger) is { } saveBranchRefusal)
+                    {
+                        return (false, null, saveBranchRefusal, new List<string> { saveBranchRefusal });
+                    }
 
                     if ((bool)pw.Zapisz())
                     {

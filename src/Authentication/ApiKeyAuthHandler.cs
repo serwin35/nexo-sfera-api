@@ -5,6 +5,7 @@ using System.Text.Encodings.Web;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.Options;
 using NexoSferaApi.Configuration;
+using NexoSferaApi.Helpers;
 
 namespace NexoSferaApi.Authentication;
 
@@ -103,6 +104,9 @@ public class ApiKeyAuthenticationHandler : AuthenticationHandler<ApiKeyAuthentic
             claims.Add(new Claim("NexoWarehouse", matchingKey.DefaultWarehouse));
         if (!string.IsNullOrEmpty(matchingKey.DefaultBranch))
             claims.Add(new Claim("NexoBranch", matchingKey.DefaultBranch));
+        // The branches a request may name in branchSymbol: DefaultBranch plus AllowedBranches (RequestBranch).
+        foreach (var branch in RequestBranch.Allowed(matchingKey.DefaultBranch, matchingKey.AllowedBranches))
+            claims.Add(new Claim(RequestBranch.AllowedClaim, branch));
         if (!string.IsNullOrEmpty(matchingKey.CompanyDescription))
             claims.Add(new Claim("NexoCompany", matchingKey.CompanyDescription));
 

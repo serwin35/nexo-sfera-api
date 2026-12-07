@@ -84,6 +84,8 @@ builder.Services.AddControllers(options =>
     options.Filters.Add(new NexoSferaApi.Filters.InvoiceFormFieldFilter());
     // documentNumberExtension likewise: only sales-invoice applies it (AppliesDocumentNumberExtension).
     options.Filters.Add(new NexoSferaApi.Filters.DocumentNumberExtensionFieldFilter());
+    // branchSymbol likewise: only the endpoints in RequestBranch.SupportedEndpoints apply it (AppliesRequestBranch).
+    options.Filters.Add(new NexoSferaApi.Filters.RequestBranchFieldFilter());
 });
 builder.Services.AddRouting(options => options.LowercaseUrls = true);
 builder.Services.AddEndpointsApiExplorer();

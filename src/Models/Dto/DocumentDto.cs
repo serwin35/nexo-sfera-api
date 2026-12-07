@@ -514,6 +514,12 @@ public class DocumentCapabilitiesDto
     /// stated number, "IT" in FS 2025/03/1/IT).
     /// </summary>
     public IReadOnlyList<string> DocumentNumberExtension { get; set; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Endpoints that apply <c>branchSymbol</c> (the branch to create the document in, one the API key may name), as
+    /// paths: unlike the lists above they span <c>/api/documents</c> and <c>/api/warehouse-documents</c>.
+    /// </summary>
+    public IReadOnlyList<string> RequestBranch { get; set; } = Array.Empty<string>();
 }
 
 /// <summary>Outcome of POST /api/documents/{id}/recalculate-from-gross.</summary>

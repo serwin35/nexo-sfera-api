@@ -188,6 +188,7 @@ Różne klucze API mogą pracować jako różni operatorzy Nexo — to umożliwi
 | `NexoLogin` / `NexoPassword` | Nie | Operator Nexo dla tego klucza; brak = operator domyślny z sekcji `Sfera` |
 | `Database` | Nie | **Osobna baza Nexo (= osobna firma) dla tego klucza**; brak = baza domyślna |
 | `DefaultWarehouse` / `DefaultBranch` | Nie | Magazyn/oddział ustawiany w kontekście każdego żądania tym kluczem. Faktura sprzedaży (`POST /api/documents/sales-invoice`) klucza z `DefaultBranch` powstaje w tym oddziale; gdy Nexo przypisze ją do innego oddziału, żądanie kończy się 400 i nic nie jest zapisane (`GET /api/documents/capabilities` → `tenantBranch`). Symbol nieznany w Nexo kończy żądania tego klucza błędem zamiast pracy w oddziale domyślnym |
+| `AllowedBranches` | Nie | Oddziały (symbole), które żądanie tym kluczem może wskazać w `branchSymbol`, oprócz `DefaultBranch`. Brak = tylko `DefaultBranch`, a klucz bez oddziału nie wskaże żadnego. Patrz [Wiele oddziałów jednym kluczem](#wiele-oddziałów-jednym-kluczem-allowedbranches-branchsymbol) |
 | `CompanyDescription` | Nie | Opis do celów logowania |
 
 ### Jak to działa
@@ -198,6 +199,44 @@ Różne klucze API mogą pracować jako różni operatorzy Nexo — to umożliwi
 4. **Izolacja danych** — każdy operator widzi w Nexo tylko to, na co pozwalają jego uprawnienia; osobne bazy są odizolowane całkowicie.
 
 Uwaga wydajnościowa: operacje **w ramach jednej bazy** wykonują się sekwencyjnie (jeden wątek STA na bazę), ale różne firmy/bazy pracują na osobnych wątkach — równolegle. Pierwsze żądanie do nowej bazy płaci koszt nawiązania połączenia (kilka sekund).
+
+### Wiele oddziałów jednym kluczem (`AllowedBranches`, `branchSymbol`)
+
+Jeden klucz może wystawiać dokumenty w kilku oddziałach, bez osobnego klucza na oddział. `AllowedBranches` wymienia
+oddziały, które żądanie może wskazać; `DefaultBranch` zawsze do nich należy. Przykład klucza głównego, który wystawia też
+w oddziale IT:
+
+```json
+{
+  "Key": "klucz-glowny",
+  "Name": "Klucz główny",
+  "IsActive": true,
+  "DefaultWarehouse": "MG",
+  "DefaultBranch": "DMs",
+  "AllowedBranches": ["DMs", "IT"]
+}
+```
+
+- Żądanie bez `branchSymbol` działa jak dotąd (faktura sprzedaży powstaje w `DefaultBranch`).
+- `"branchSymbol": "IT"` tworzy dokument w oddziale IT. Symbol spoza `DefaultBranch` i `AllowedBranches`, pusty albo
+  w innej wielkości liter (`it`) kończy się 400, zanim cokolwiek trafi do Nexo, a komunikat podaje dozwolone oddziały.
+  Symbol z listy, którego Nexo nie zna, też kończy się 400 i nic nie jest zapisane.
+- Klucz bez `AllowedBranches` może wskazać tylko swój `DefaultBranch`, a klucz bez oddziału żadnego, więc istniejące klucze
+  działają bez zmian. Zmiana listy wymaga restartu mostu, jak każda zmiana kluczy.
+- Dokument powstaje od razu we wskazanym oddziale (`Utworz(Konfiguracja, ParametryTworzeniaDokumentu)`): magazyn z żądania,
+  a bez niego `DefaultWarehouse` klucza, stanowisko kasowe główne oddziału. Na czas żądania kontekst Sfery też przechodzi
+  na ten oddział; następne żądanie ustawia swój. Oddział dokumentu jest sprawdzany przed rezerwacją numeru i przed
+  `Zapisz()`: inny oddział kończy się 400 i nic nie jest zapisane.
+- `branchSymbol` przyjmują: faktura sprzedaży, paragon (zwykły, imienny, fiskalny), faktura zaliczkowa, faktura VAT marża,
+  faktura zakupu i zamówienie od klienta (`/api/documents/...`) oraz WZ, PZ, RW i PW (`/api/warehouse-documents/...`).
+  Pełna lista: `GET /api/documents/capabilities` → `requestBranch`. Każdy inny endpoint odrzuca to pole (400).
+- Korekty (korekta faktury sprzedaży, zwrot do paragonu, korekta faktury zakupu) nie przyjmują `branchSymbol`: Nexo
+  zakłada je w oddziale korygowanego dokumentu. Most sprawdza to przed zapisem i odrzuca korektę, którą Nexo umieściłby
+  gdzie indziej.
+- Jeszcze nieobsługiwane: MM, RW z zamówienia, realizacja ZK (dokument bierze oddział zamówienia), sprzedaż sklepu,
+  zamówienia do dostawców, oferty, montaż, KP/KW/BP/BW i import z KSeF.
+- Symbol centrali (`DMs` w przykładzie) nie jest potwierdzony na produkcji. Sprawdź go w `GET /api/organization/branches`
+  przed wpisaniem do konfiguracji.
 
 ### Bezpieczeństwo
 
