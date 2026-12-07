@@ -187,14 +187,14 @@ Różne klucze API mogą pracować jako różni operatorzy Nexo — to umożliwi
 | `IsActive` | **Tak** | Czy klucz jest aktywny |
 | `NexoLogin` / `NexoPassword` | Nie | Operator Nexo dla tego klucza; brak = operator domyślny z sekcji `Sfera` |
 | `Database` | Nie | **Osobna baza Nexo (= osobna firma) dla tego klucza**; brak = baza domyślna |
-| `DefaultWarehouse` / `DefaultBranch` | Nie | Magazyn/oddział ustawiany w kontekście każdego żądania tym kluczem |
+| `DefaultWarehouse` / `DefaultBranch` | Nie | Magazyn/oddział ustawiany w kontekście każdego żądania tym kluczem. Faktura sprzedaży (`POST /api/documents/sales-invoice`) klucza z `DefaultBranch` powstaje w tym oddziale (seria numeracji oddziału, np. FS 2025/03/1/IT); gdy Nexo przypisze ją do innego oddziału, żądanie kończy się 400 i nic nie jest zapisane (`GET /api/documents/capabilities` → `tenantBranch`). Symbol nieznany w Nexo kończy żądania tego klucza błędem zamiast pracy w oddziale domyślnym |
 | `CompanyDescription` | Nie | Opis do celów logowania |
 
 ### Jak to działa
 
 1. **Połączenie per baza** — `SferaConnectionPool` utrzymuje osobne połączenie SDK (z własnym wątkiem STA) dla każdej bazy z konfiguracji kluczy; połączenia powstają leniwie przy pierwszym żądaniu danym kluczem.
 2. **Routing per żądanie** — `SferaServiceRouter` czyta claims klucza i kieruje **każdą** operację (wszystkie 61 kontrolerów, bez wyjątków) do właściwego połączenia.
-3. **Operator i kontekst** — przed każdą operacją router wymusza operatora i magazyn/oddział klucza; klucz **bez** własnego operatora zawsze wraca do operatora domyślnego, więc kontekst jednej firmy nie przecieka do drugiej.
+3. **Operator i kontekst** — przed każdą operacją router wymusza operatora i magazyn/oddział klucza; klucz **bez** własnego operatora zawsze wraca do operatora domyślnego, więc kontekst jednej firmy nie przecieka do drugiej. Klucz bez własnego magazynu/oddziału wraca do `Sfera:DefaultWarehouse`/`Sfera:DefaultBranch`, a gdy są puste — do magazynu/oddziału, z którym połączenie wystartowało (odczytanego z kontekstu Sfery po połączeniu). Gdy przełączenie się nie uda albo kontekstu startowego nie da się ustalić, żądanie jest odrzucane, zamiast wykonać się w oddziale innego klucza.
 4. **Izolacja danych** — każdy operator widzi w Nexo tylko to, na co pozwalają jego uprawnienia; osobne bazy są odizolowane całkowicie.
 
 Uwaga wydajnościowa: operacje **w ramach jednej bazy** wykonują się sekwencyjnie (jeden wątek STA na bazę), ale różne firmy/bazy pracują na osobnych wątkach — równolegle. Pierwsze żądanie do nowej bazy płaci koszt nawiązania połączenia (kilka sekund).

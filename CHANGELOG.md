@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-07) - sales invoice of a branch key is created in that branch
+- A key with `DefaultBranch` IT logged "Switched branch context to IT", yet `POST /api/documents/sales-invoice` with
+  `documentNumber` 2 (issue date 2025-03-07) was refused with "Żądany numer 2 jest już zajęty": the number was reserved
+  in the default branch's series, where FS 2025/03/2 (DMs) exists; IT numbers read FS 2025/03/1/IT. The branch log line
+  before it failed too ("'DokumentDS' does not contain a definition for 'Oddzial'"), so nothing showed the invoice's
+  branch.
+- With a branch on the key the invoice is created through `DokumentySprzedazy().Utworz(Konfiguracja,
+  ParametryTworzeniaDokumentu)` with the default FS configuration (`DaneDomyslne.FakturaVAT`, as
+  `UtworzFaktureSprzedazy()`), `Oddzial` = the key's branch (head office first, then branches, exact symbol, as
+  `UstawOddzialWedlugSymbolu`), `Magazyn` = the warehouse the invoice uses and `StanowiskoKasowe` = the branch's main
+  register when it has one. A key without a branch creates the invoice as before.
+- Fails closed: the invoice's branch (`Dokument.MiejsceWprowadzenia`, read typed) is compared with the key's before a
+  number is reserved and again before `Zapisz()`; another branch, no branch, or a branch symbol Nexo lacks or has twice
+  returns 400 and nothing is saved (a stated number is given back).
+- A pooled connection now returns a key without a branch or warehouse to `Sfera:DefaultBranch` /
+  `Sfera:DefaultWarehouse`, else to the branch and warehouse it started with (read from `IKontekstBiznesowy` after
+  connect). Before, with the defaults empty, the next request after an IT key ran in IT. A failed switch, or a start
+  that could not be read after another key moved the connection, fails the request instead of running it elsewhere
+  (`WorkingContextSwitch`, unit tested).
+- `GET /api/documents/capabilities` lists the endpoints under `tenantBranch` (`sales-invoice`).
+- Not run against nexo: the build and the pure tests ran on macOS; the IT invoice is retried after deploy. Receipts
+  (PA), corrections, order realization and the other creation paths still use the context branch only.
+
 ### Added (2026-12-05) - document associations ("Dokumenty skojarzone")
 - The owner links a production RW with its PW as "Dokumenty skojarzone" (PW MG/2022/04/9 shows RW MG/2022/04/9) and
   wants the RW/PW moved from ILUO linked the same (COD-4014). That link is a `Skojarzenie` entity, which neither

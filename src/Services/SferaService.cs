@@ -66,6 +66,16 @@ public class SferaService : ISferaService, IDisposable
     private string? _currentWarehouse;
     private string? _currentBranch;
 
+    // The working context the connection started with: the configured default, else what the Sfera context held after
+    // connect; null when it could not be read. Requests without their own value return the connection to it.
+    private string? _startWarehouse;
+    private string? _startBranch;
+
+    // False when the SDK context may differ from _currentWarehouse/_currentBranch because a switch failed. The next
+    // request then sets its value again (or is refused when that value is unknown).
+    private bool _warehouseKnown = true;
+    private bool _branchKnown = true;
+
     /// <summary>Cross-request state of this connection, partitioned per tenant (cleared on reconnect and dispose).</summary>
     public TenantStateStore TenantState { get; } = new();
 
@@ -189,8 +199,7 @@ public class SferaService : ISferaService, IDisposable
                 _sfera = null;
                 _currentNexoLogin = null;
                 _currentNexoPassword = null;
-                _currentWarehouse = null;
-                _currentBranch = null;
+                ForgetWorkingContext();
             }
 
             // Cached SDK data belongs to the previous connection.
@@ -245,6 +254,7 @@ public class SferaService : ISferaService, IDisposable
             // Set working context - CRITICAL for document creation
             // SDK examples show this is required before any document operations
             SetWorkingContext();
+            RememberStartingContext();
 
             _logger.LogInformation("Successfully connected to Sfera on STA thread");
             _logger.LogInformation("SDK STA thread: Initialization complete, thread ready for work items");
@@ -259,8 +269,7 @@ public class SferaService : ISferaService, IDisposable
             _sfera = null;
             _currentNexoLogin = null;
             _currentNexoPassword = null;
-            _currentWarehouse = null;
-            _currentBranch = null;
+            ForgetWorkingContext();
 
             throw;
         }
@@ -764,6 +773,68 @@ public class SferaService : ISferaService, IDisposable
     }
 
     /// <summary>
+    /// Remembers the working context the connection starts with, so requests without their own warehouse or branch
+    /// return the connection to it (<see cref="WorkingContextSwitch"/>). A configured default is the start; otherwise
+    /// the value is read from the Sfera business context (<c>IKontekstBiznesowy</c>) after login. A value that cannot be
+    /// read stays unknown (null), which makes requests that need it fail instead of run elsewhere. Must run on the SDK
+    /// STA thread, after <see cref="SetWorkingContext"/>.
+    /// </summary>
+    private void RememberStartingContext()
+    {
+        string? contextWarehouse = null;
+        string? contextBranch = null;
+        try
+        {
+            var context = _sfera!.PodajObiektTypu<InsERT.Moria.IKontekstBiznesowy>();
+            contextWarehouse = NullIfEmpty(context.Magazyn?.Symbol);
+            contextBranch = NullIfEmpty(context.Oddzial?.Symbol);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not read the starting warehouse and branch from the Sfera context");
+        }
+
+        if (string.IsNullOrEmpty(_settings.DefaultWarehouse))
+        {
+            _startWarehouse = contextWarehouse;
+            _currentWarehouse = contextWarehouse;
+        }
+        else
+        {
+            _startWarehouse = _settings.DefaultWarehouse;
+        }
+
+        if (string.IsNullOrEmpty(_settings.DefaultBranch))
+        {
+            _startBranch = contextBranch;
+            _currentBranch = contextBranch;
+        }
+        else
+        {
+            _startBranch = _settings.DefaultBranch;
+        }
+
+        _warehouseKnown = true;
+        _branchKnown = true;
+
+        _logger.LogInformation("Connection {Database} starts in branch {Branch}, warehouse {Warehouse}",
+            _settings.Database, _startBranch ?? "(unknown)", _startWarehouse ?? "(unknown)");
+
+        static string? NullIfEmpty(string? value) => string.IsNullOrEmpty(value) ? null : value;
+    }
+
+    /// <summary>Drops the tracked working context (disconnect): the next connect reads it again.</summary>
+    private void ForgetWorkingContext()
+    {
+        _currentWarehouse = null;
+        _currentBranch = null;
+        _startWarehouse = null;
+        _startBranch = null;
+        _warehouseKnown = true;
+        _branchKnown = true;
+    }
+
+    /// <summary>
     /// Switches to a different operator if credentials differ from current login.
     /// This enables per-request operator context based on API key credentials.
     /// Must be called on the SDK STA thread (inside ExecuteWithLockAsync).
@@ -849,44 +920,61 @@ public class SferaService : ISferaService, IDisposable
     }
 
     /// <summary>
-    /// Applies the per-request working context (warehouse/branch). With no requested values,
-    /// restores this connection's defaults. Only touches the SDK when the context actually
-    /// changes. Must be called on the SDK STA thread.
+    /// Applies the per-request working context (warehouse/branch). With no requested values, returns the connection to
+    /// its configured defaults, else to the context it started with (<see cref="WorkingContextSwitch"/>). Only touches
+    /// the SDK when the context actually changes. Throws when the context cannot be set or restored, so the operation
+    /// never runs in another tenant's context. Must be called on the SDK STA thread.
     /// </summary>
     public void ApplyRequestContext(string? requestedWarehouse, string? requestedBranch)
     {
         if (_sfera == null) return;
 
-        var targetWarehouse = string.IsNullOrEmpty(requestedWarehouse) ? _settings.DefaultWarehouse : requestedWarehouse;
-        var targetBranch = string.IsNullOrEmpty(requestedBranch) ? _settings.DefaultBranch : requestedBranch;
+        var warehouse = WorkingContextSwitch.Decide("warehouse", requestedWarehouse, _settings.DefaultWarehouse,
+            _startWarehouse, _currentWarehouse, _warehouseKnown);
+        var branch = WorkingContextSwitch.Decide("branch", requestedBranch, _settings.DefaultBranch,
+            _startBranch, _currentBranch, _branchKnown);
 
-        if (targetWarehouse == _currentWarehouse && targetBranch == _currentBranch)
+        foreach (var refused in new[] { warehouse, branch }.Where(part => part.Action == WorkingContextAction.Refuse))
         {
-            return;
+            _logger.LogError("Working context refused on database {Database}: {Refusal}", _settings.Database, refused.Refusal);
+            throw new InvalidOperationException(refused.Refusal);
         }
 
+        if (warehouse.Action == WorkingContextAction.Switch)
+        {
+            var symbol = warehouse.Target!;
+            SwitchContext("warehouse", symbol, kontekst => kontekst.UstawMagazynWedlugSymbolu(symbol), known => _warehouseKnown = known);
+            _currentWarehouse = symbol;
+            _logger.LogInformation("Switched warehouse context to {Warehouse}", symbol);
+        }
+
+        if (branch.Action == WorkingContextAction.Switch)
+        {
+            var symbol = branch.Target!;
+            SwitchContext("branch", symbol, kontekst => kontekst.UstawOddzialWedlugSymbolu(symbol), known => _branchKnown = known);
+            _currentBranch = symbol;
+            _logger.LogInformation("Switched branch context to {Branch}", symbol);
+        }
+    }
+
+    /// <summary>
+    /// One context switch. A failure marks the part unknown (the SDK may hold anything now) and throws, so the request
+    /// does not run.
+    /// </summary>
+    private void SwitchContext(string part, string symbol, Action<KonfiguratorKontekstu> apply, Action<bool> setKnown)
+    {
         try
         {
-            var kontekst = _sfera.Kontekst();
-
-            if (!string.IsNullOrEmpty(targetWarehouse) && targetWarehouse != _currentWarehouse)
-            {
-                kontekst.UstawMagazynWedlugSymbolu(targetWarehouse);
-                _currentWarehouse = targetWarehouse;
-                _logger.LogInformation("Switched warehouse context to {Warehouse}", targetWarehouse);
-            }
-
-            if (!string.IsNullOrEmpty(targetBranch) && targetBranch != _currentBranch)
-            {
-                kontekst.UstawOddzialWedlugSymbolu(targetBranch);
-                _currentBranch = targetBranch;
-                _logger.LogInformation("Switched branch context to {Branch}", targetBranch);
-            }
+            apply(_sfera!.Kontekst());
+            setKnown(true);
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Failed to apply request context (warehouse: {Warehouse}, branch: {Branch})",
-                targetWarehouse, targetBranch);
+            setKnown(false);
+            _logger.LogError(ex, "Failed to switch the {Part} context to {Symbol} on database {Database}; the request was not run",
+                part, symbol, _settings.Database);
+            throw new InvalidOperationException(
+                $"Could not switch the Nexo {part} to '{symbol}' for this API key: {ex.Message} The request was not run.", ex);
         }
     }
 
