@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using NexoSferaApi.Models.Dto;
 using NexoSferaApi.Models.Responses;
 using NexoSferaApi.Services;
 using NexoSferaApi.Helpers;
@@ -7,7 +8,7 @@ using NexoSferaApi.Helpers;
 namespace NexoSferaApi.Controllers;
 
 /// <summary>
-/// Organization structure (Oddzialy, Centra Kosztow) management endpoints
+/// Organization structure (head office and branches, Centra Kosztow) endpoints
 /// </summary>
 [ApiController]
 [Route("api/organization")]
@@ -27,33 +28,20 @@ public class OrganizationController : ControllerBase
     #region Branches
 
     /// <summary>
-    /// Get all branches
+    /// Organisational units: the head office (Centrala) first, then every branch (Oddzial)
     /// </summary>
+    /// <remarks>
+    /// Each unit has <c>id</c>, <c>symbol</c>, <c>name</c>, <c>isHeadOffice</c>, <c>isActive</c>, <c>parentId</c> (a branch's
+    /// head office) and <c>address</c> (one line). A document's <c>branchId</c> is one of these ids. Nexo has no active flag
+    /// for units: <c>isActive</c> is false only for a branch Nexo marks deleted (see <see cref="OrganizationUnits"/>).
+    /// </remarks>
     [HttpGet("branches")]
     [ProducesResponseType(typeof(ApiResponse<List<BranchDto>>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<List<BranchDto>>>> GetBranches()
     {
         try
         {
-            var result = await _sferaService.ExecuteWithLockAsync(() =>
-            {
-                var manager = _sferaService.GetManager("Oddzialy");
-                if (manager == null) return (List<BranchDto>?)null;
-
-                var allBranches = DynamicPropertyHelper.SafeGetAll((object)manager);
-
-                var items = new List<BranchDto>();
-                foreach (var b in allBranches.OrderBy(b => DynamicPropertyHelper.GetString(b, "Symbol") ?? ""))
-                {
-                    items.Add(MapBranch(b));
-                }
-
-                return items;
-            });
-
-            if (result == null)
-                return StatusCode(500, ApiResponse<object>.Error("Oddzialy manager not available"));
-
+            var result = await _sferaService.ExecuteWithLockAsync(() => OrganizationUnits.ReadAll(_sferaService.GetSfera()));
             return Ok(ApiResponse<List<BranchDto>>.Ok(result));
         }
         catch (Exception ex)
@@ -64,7 +52,7 @@ public class OrganizationController : ControllerBase
     }
 
     /// <summary>
-    /// Get branch by ID
+    /// Organisational unit by ID: the head office or a branch
     /// </summary>
     [HttpGet("branches/{id}")]
     [ProducesResponseType(typeof(ApiResponse<BranchDto>), StatusCodes.Status200OK)]
@@ -73,22 +61,8 @@ public class OrganizationController : ControllerBase
     {
         try
         {
-            var (managerNull, dto) = await _sferaService.ExecuteWithLockAsync(() =>
-            {
-                var manager = _sferaService.GetManager("Oddzialy");
-                if (manager == null) return (true, (BranchDto?)null);
-
-                var allBranches = DynamicPropertyHelper.SafeGetAll((object)manager);
-                var branch = allBranches.FirstOrDefault(b => DynamicPropertyHelper.GetId(b) == id);
-
-                if (branch == null)
-                    return (false, (BranchDto?)null);
-
-                return (false, MapBranch(branch));
-            });
-
-            if (managerNull)
-                return StatusCode(500, ApiResponse<object>.Error("Oddzialy manager not available"));
+            var dto = await _sferaService.ExecuteWithLockAsync(() =>
+                OrganizationUnits.ReadAll(_sferaService.GetSfera()).FirstOrDefault(u => u.Id == id));
 
             if (dto == null)
                 return NotFound(ApiResponse<BranchDto>.Error($"Branch with ID {id} not found"));
@@ -186,21 +160,6 @@ public class OrganizationController : ControllerBase
 
     #region Mapping
 
-    private static BranchDto MapBranch(dynamic b)
-    {
-        var rodzic = DynamicPropertyHelper.GetProperty(b, "Rodzic");
-
-        return new BranchDto
-        {
-            Id = DynamicPropertyHelper.GetId(b),
-            Name = DynamicPropertyHelper.GetString(b, "Nazwa"),
-            Symbol = DynamicPropertyHelper.GetString(b, "Symbol"),
-            Address = DynamicPropertyHelper.GetString(b, "Adres"),
-            IsActive = DynamicPropertyHelper.GetBool(b, "Aktywny"),
-            ParentId = rodzic != null ? DynamicPropertyHelper.GetNullableInt(rodzic, "Id") : null
-        };
-    }
-
     private static CostCenterDto MapCostCenter(dynamic c)
     {
         return new CostCenterDto
@@ -215,32 +174,3 @@ public class OrganizationController : ControllerBase
 
     #endregion
 }
-
-#region DTOs
-
-/// <summary>
-/// Branch (Oddzial) DTO
-/// </summary>
-public class BranchDto
-{
-    public int Id { get; set; }
-    public string? Name { get; set; }
-    public string? Symbol { get; set; }
-    public string? Address { get; set; }
-    public bool IsActive { get; set; }
-    public int? ParentId { get; set; }
-}
-
-/// <summary>
-/// Cost Center (Centrum Kosztow) DTO
-/// </summary>
-public class CostCenterDto
-{
-    public int Id { get; set; }
-    public string? Name { get; set; }
-    public string? Symbol { get; set; }
-    public string? Description { get; set; }
-    public bool IsActive { get; set; }
-}
-
-#endregion

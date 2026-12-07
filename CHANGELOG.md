@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-08) - the branch of a document; the head office in organization/branches
+- WolfFire counts the sales of branch IT apart, but no document DTO said which branch a document belongs to, and
+  `GET /api/organization/branches` listed only IT: no head office, `isActive` false and the address as an entity's
+  ToString() ("Entity (of type AdresOddzialu) …").
+- `DocumentListItemDto` (`GET /api/documents`, `GET /api/documents/{id}/associations`) and `DocumentDto` (detail,
+  by-number, PATCH and created documents) have `branchId` and `branchSymbol`: the document's organisational unit
+  (`Dokument.MiejsceWprowadzenia`), head office included. The list item also has `numberExtension`, as the detail does.
+  Created purchase invoices and customer orders now carry `numberExtension` too. Each field is null when unknown, and
+  reading it never fails the request.
+- No per-row lookup: the list reads the mapped column `Dokument.MiejsceWprowadzeniaId` (`int?`, `EdmScalarProperty`,
+  the getter only returns its field) from the rows it has already loaded. The symbols come from one read of the units per
+  request: two projections (id, symbol) of `Centrale()` and `Oddzialy()`, made only when a row has a unit. A single
+  document reads the navigation `MiejsceWprowadzenia`, at most one lookup.
+- `GET /api/documents?branchId=` filters by that unit.
+- `GET /api/organization/branches` and `/branches/{id}` read typed, the head office (`Centrale()`) first and then every
+  `Oddzial`. They return `isHeadOffice`, `parentId` (`Oddzial.Centrala`) and `address` as one line (`Adres.LiniaCalosc`,
+  else built from `AdresSzczegoly` or the address lines). The head office's name and address are my company's
+  (`Centrala.MojaFirma.Podmiot`: short name, else `Firma.Nazwa`; `AdresPodstawowy`).
+- `isActive`: Nexo has no active flag for organisational units (no column in `JednostkiOrganizacyjne*`, no member in
+  SDK 62). The old value read the missing member `Aktywny` through dynamic access and was always false. It is now true,
+  except a branch whose entity header has a deletion time (`Oddzial.Naglowek.Usunieto`); the head office is always true.
+- `BranchDto` and `CostCenterDto` moved to `Models/Dto/OrganizationDto.cs`. The JSON names are unchanged.
+- Not run against nexo. The build and the new pure tests ran on macOS. The actual head office symbol, the IT branch's
+  `LiniaCalosc` and whether Nexo ever lists a branch with `Usunieto` set will be confirmed after deploy.
+
 ### Added (2026-12-07) - manual number extension on sales invoices ("/IT")
 - After #100 the IT invoice was in branch IT, yet `ZarezerwujNumer(2)` still said "Żądany numer 2 jest już zajęty". The
   "/IT" in FS 2025/03/1/IT is not a branch series but the manual number extension

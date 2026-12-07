@@ -508,6 +508,43 @@ curl -X POST http://localhost:5000/api/assembly/from-order-line -H "Content-Type
 - `POST /api/payments/*` z niepustym `documentIdsToSettle` → `400` (rozliczanie nie jest obsługiwane).
 - Cache danych SDK między żądaniami tylko przez `ISferaService.GetTenantState` (per baza + operator + magazyn + oddział).
 
+### Oddział dokumentu i jednostki organizacyjne
+
+Dokument należy do jednostki organizacyjnej, w której go wprowadzono (`Dokument.MiejsceWprowadzenia`): centrali albo
+oddziału. Za tą jednostką idzie seria numeracji.
+
+- Dokumenty z `GET /api/documents` (wiersze listy), `GET /api/documents/{id}`, `GET /api/documents/by-number/{number}`,
+  `GET /api/documents/{id}/associations` oraz dokumenty zwracane przez `POST` i `PATCH` mają:
+  - `branchId`: id jednostki (`MiejsceWprowadzeniaId`), także centrali. `null`, gdy Nexo jej nie ma albo nie da się jej
+    odczytać.
+  - `branchSymbol`: symbol tej jednostki, np. `IT` albo symbol centrali. `null`, gdy `branchId` jest `null` albo jednostki
+    nie ma wśród centrali i oddziałów.
+  - `numberExtension` (teraz także na liście): ręczne rozszerzenie numeru, np. `IT` w FS 2026/02/1/IT. `null` bez
+    rozszerzenia.
+- Klucze są zawsze w JSON. Gdy wartości nie da się odczytać, pole ma `null`, a żądanie nie kończy się błędem.
+- Rozszerzenie numeru i oddział to dwie różne rzeczy. `/IT` w numerze to `numberExtension`. Oddział to `branchId` i
+  `branchSymbol`.
+- `GET /api/documents?branchId=100001` zwraca tylko dokumenty tej jednostki. Dokument bez jednostki nie pasuje do żadnego
+  `branchId`.
+- Lista czyta `branchId` z wierszy dokumentów, które już wczytała, więc nie dociąga jednostki dla każdego wiersza. Symbole
+  bierze z jednego odczytu jednostek na żądanie (dwa małe zapytania).
+
+`GET /api/organization/branches` zwraca centralę (na początku) i wszystkie oddziały. `GET /api/organization/branches/{id}`
+zwraca jedną z tych jednostek. Każda ma:
+
+- `id` i `symbol`, ten sam co `branchSymbol` dokumentów.
+- `name`: dla centrali nazwa skrócona mojej firmy, a bez niej pełna; dla oddziału `Oddzial.Nazwa`.
+- `isHeadOffice`: `true` dla centrali.
+- `parentId`: dla oddziału id centrali, dla centrali `null`.
+- `address`: jedna linia. Najpierw `Adres.LiniaCalosc` z Nexo, a bez niej ulica z numerem oraz kod z miejscowością
+  (albo linie adresu). `null` bez adresu. Centrala ma adres podstawowy mojej firmy, oddział `Oddzial.Adres`.
+- `isActive`: Nexo nie ma flagi aktywności jednostek (nie ma takiej kolumny ani pola w SDK 62). Wcześniej most czytał
+  nieistniejące pole `Aktywny` i zawsze zwracał `false`. Teraz zwraca `true`, poza oddziałem z datą usunięcia w nagłówku
+  (`NaglowekEncji.Usunieto`). Centrala ma zawsze `true`.
+
+Wcześniej endpoint zwracał tylko oddziały, bez centrali. `address` był tekstem encji („Entity (of type AdresOddzialu) …”),
+a `parentId` zawsze `null`.
+
 ### Sposób dostawy zamówienia od klienta (ZK)
 
 ```bash
