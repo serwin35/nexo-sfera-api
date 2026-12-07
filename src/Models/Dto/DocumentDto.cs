@@ -467,6 +467,12 @@ public class DocumentCapabilitiesDto
     /// historical ones, and <c>{id}/issue-stock</c>, which issues or checks a saved invoice.
     /// </summary>
     public IReadOnlyList<string> StockIssue { get; set; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Endpoints, relative to <c>/api/documents</c>, that create the document in the API key's branch
+    /// (<c>DefaultBranch</c>) and refuse it, with nothing saved, when Nexo would put it in another branch.
+    /// </summary>
+    public IReadOnlyList<string> TenantBranch { get; set; } = Array.Empty<string>();
 }
 
 /// <summary>Outcome of POST /api/documents/{id}/recalculate-from-gross.</summary>

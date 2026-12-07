@@ -766,7 +766,9 @@ public class DocumentsController : ControllerBase
     /// </summary>
     /// <remarks>
     /// <c>explicitDocumentNumber</c> lists the endpoints (relative to <c>/api/documents</c>) that apply <c>documentNumber</c>.
-    /// A bridge without this endpoint (404) applies it nowhere.
+    /// A bridge without this endpoint (404) applies it nowhere. <c>tenantBranch</c> lists the endpoints that create the
+    /// document in the API key's branch (<c>DefaultBranch</c>) and refuse it in any other; a bridge without the entry
+    /// may put a branch key's document in the default branch.
     /// </remarks>
     [HttpGet("capabilities")]
     public ActionResult<ApiResponse<DocumentCapabilitiesDto>> GetCapabilities()
@@ -776,7 +778,8 @@ public class DocumentsController : ControllerBase
             ExplicitDocumentNumber = ExplicitDocumentNumber.SupportedEndpoints,
             InvoiceForm = InvoiceForm.SupportedEndpoints,
             GrossCalculation = SalesCalculation.SupportedEndpoints,
-            StockIssue = InvoiceStockIssue.SupportedEndpoints
+            StockIssue = InvoiceStockIssue.SupportedEndpoints,
+            TenantBranch = TenantBranch.SupportedEndpoints
         }));
     }
 
@@ -1250,6 +1253,10 @@ public class DocumentsController : ControllerBase
                 }
             }
 
+            // The API key's branch (DefaultBranch): the invoice is created in it and refused in any other (TenantBranch).
+            // Read here: HttpContext does not flow to the SDK thread.
+            string? keyBranch = SferaTenantContext.FromPrincipal(User).Branch;
+
             // Use thread-safe execution - EF6 is NOT thread-safe
             var result = await _sferaService.ExecuteWithLockAsync<(bool Success, DocumentDto? Data, string Message, List<string> Errors)>(() =>
             {
@@ -1421,12 +1428,52 @@ public class DocumentsController : ControllerBase
                     }
                 }
 
-                using (var faktura = dokumentySprzedazy.UtworzFaktureSprzedazy())
+                // Set warehouse (use from request or default "MG")
+                string warehouseSymbol = !string.IsNullOrEmpty(request.WarehouseSymbol) ? request.WarehouseSymbol : "MG";
+
+                // With a branch on the API key the invoice is created in it outright (Utworz with ParametryTworzeniaDokumentu):
+                // UtworzFaktureSprzedazy() put an IT key's invoice in the default branch. Without one, as before.
+                dynamic createdInvoice;
+                if (!string.IsNullOrEmpty(keyBranch))
+                {
+                    var inBranch = TenantBranch.CreateSalesInvoice(_sferaService.GetSfera(), keyBranch, warehouseSymbol);
+                    if (inBranch.Refusal != null)
+                    {
+                        _logger.LogWarning("[FS-v2] {Refusal}", inBranch.Refusal);
+                        return (false, null, inBranch.Refusal, new List<string> { inBranch.Refusal });
+                    }
+
+                    _logger.LogInformation("[FS-v2] Created in the API key's branch {Branch} (warehouse {Warehouse}, cash register {CashRegister})",
+                        keyBranch, warehouseSymbol, inBranch.CashRegister ?? "(operator's default)");
+                    createdInvoice = inBranch.Invoice!;
+                }
+                else
+                {
+                    createdInvoice = dokumentySprzedazy.UtworzFaktureSprzedazy();
+                }
+
+                using (var faktura = createdInvoice)
                 {
                     // Disposed before the invoice: gives a stated number back when the invoice is not saved.
                     using var explicitNumber = new ExplicitDocumentNumber(_logger, "FS-v2");
 
                     dynamic dane = faktura.Dane;
+
+                    // The branch Nexo put the invoice in (Dokument.MiejsceWprowadzenia; DokumentDS has no Oddzial). With a
+                    // branch on the API key, any other refuses the invoice (400) before a number is reserved or anything saved.
+                    string? RefuseOtherBranch(string stage)
+                    {
+                        string? documentBranch = TenantBranch.Read((object)dane);
+                        _logger.LogInformation("[FS-v2] Invoice branch {Stage} (MiejsceWprowadzenia): {Branch}; API key branch: {KeyBranch}",
+                            stage, documentBranch ?? "(none)", keyBranch ?? "(none)");
+                        string? refusal = TenantBranch.Check(keyBranch, documentBranch);
+                        if (refusal != null)
+                        {
+                            _logger.LogWarning("[FS-v2] {Refusal}", refusal);
+                        }
+
+                        return refusal;
+                    }
 
                     // Set customer using SDK pattern: PodmiotyDokumentu.UstawNabywceWedlug...
                     // This is the recommended approach per SDK examples (RealizacjaBase.cs)
@@ -1499,8 +1546,6 @@ public class DocumentsController : ControllerBase
                     // Set warehouse on dane.Magazyn (SDK pattern per examples)
                     var magazyny = _sferaService.GetManager("Magazyny");
 
-                    // Set warehouse (use from request or default "MG")
-                    string warehouseSymbol = !string.IsNullOrEmpty(request.WarehouseSymbol) ? request.WarehouseSymbol : "MG";
                     if (magazyny != null)
                     {
                         dynamic? magazyn = null;
@@ -1531,23 +1576,11 @@ public class DocumentsController : ControllerBase
                         _logger.LogInformation("[FS-v2] Calculation from gross (OperacjePrzeliczaniaPozycji.Brutto_ID)");
                     }
 
-                    // Check if Oddzial is already set from context (Sfera sets it during initialization)
-                    try
+                    // The invoice must be in the API key's branch before anything below can reserve a number.
+                    string? branchRefusal = RefuseOtherBranch("before the number");
+                    if (branchRefusal != null)
                     {
-                        var currentOddzial = faktura.Dokument.Oddzial;
-                        if (currentOddzial != null)
-                        {
-                            string? oddzialSymbol = DynamicPropertyHelper.GetString(currentOddzial, "Symbol");
-                            _logger.LogInformation("[FS-v2] Dokument.Oddzial already set: {Symbol}", (object)(oddzialSymbol ?? "(no symbol)"));
-                        }
-                        else
-                        {
-                            _logger.LogWarning("[FS-v2] Dokument.Oddzial is NOT set - this may cause save to fail");
-                        }
-                    }
-                    catch (Exception oddEx)
-                    {
-                        _logger.LogDebug("[FS-v2] Could not check Oddzial: {Msg}", oddEx.Message);
+                        return (false, null, branchRefusal, new List<string> { branchRefusal });
                     }
 
                     // NEW: Try to disable validation for historical documents (imports)
@@ -2007,17 +2040,6 @@ public class DocumentsController : ControllerBase
                     catch (Exception magEx)
                     {
                         _logger.LogDebug("[FS-v2] Could not check Magazyn: {Msg}", magEx.Message);
-                    }
-
-                    try
-                    {
-                        var oddzial = faktura.Dokument.Oddzial;
-                        var oddzialSymbol = DynamicPropertyHelper.GetString(oddzial, "Symbol");
-                        _logger.LogInformation("[FS-v2] Dokument.Oddzial: {Symbol}", (object)(oddzialSymbol ?? "(not set)"));
-                    }
-                    catch (Exception oddEx)
-                    {
-                        _logger.LogDebug("[FS-v2] Could not check Oddzial: {Msg}", oddEx.Message);
                     }
 
                     // Check if document can be saved
@@ -2629,6 +2651,13 @@ public class DocumentsController : ControllerBase
                         {
                             return (false, null, formRefusal, new List<string> { formRefusal });
                         }
+                    }
+
+                    // Still in the API key's branch after the buyer, lines and payments: checked again last before the save.
+                    string? saveBranchRefusal = RefuseOtherBranch("before Zapisz()");
+                    if (saveBranchRefusal != null)
+                    {
+                        return (false, null, saveBranchRefusal, new List<string> { saveBranchRefusal });
                     }
 
                     _logger.LogInformation("[FS-v2] Calling Zapisz()...");
