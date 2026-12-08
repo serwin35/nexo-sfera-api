@@ -50,6 +50,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   errors come back. Still checked on a real save only: the rights to save, the numbering, split-payment settlements,
   the booking document and, when Nexo is set to warn, accounting settlements with non-accounting ones.
 
+### Added (2026-12-08) - merchant credit on contractors (`allowTradeCredit`)
+- `POST /api/customers` with `allowTradeCredit: true` and `PUT /api/customers/{id}` with `allowTradeCredit: true|false`
+  set `Podmiot.ZezwalajNaKredytKupiecki` ("Zezwalaj na kredyt kupiecki"), typed, before the one `Zapisz()`. Both endpoints
+  refused the field before. Without merchant credit Nexo refuses a deferred payment with days on the buyer's documents
+  (`CzyMoznaDodacPlatnosc`), so ILUO buyers whose invoices were due after issue need it.
+- On `POST`, `false` or no field writes nothing, as before: the card keeps what Nexo gives a new contractor. On `PUT`, no
+  field leaves it as it is; every other field keeps today's handling.
+- The value is checked on the card right before `Zapisz()` (400, nothing saved, when Nexo holds another) and read back
+  in SQL after it. The response's `allowTradeCredit` is the saved value; a saved card Nexo did not keep it on gives
+  500 with the card in `data`. Nexo refuses `false` while the card has a deferred default payment form
+  (`DomyslnaFormaPlatnosciOdroczonaBezZgodyNaKredytKupieckiBlad`, 400 with Nexo's error); editing it needs the Nexo
+  right `PrzyznawanieLimituKredytowego` (`KlienciCheckPoints`).
+- `tradeCreditLimit` stays unsupported (400). `GET /api/documents/capabilities` → `customerTradeCredit` lists
+  `create` and `update`.
+
 ### Added (2026-12-08) - change a saved invoice's payment to deferred (`PUT /api/documents/{id}/payment-terms`)
 - Replaces the payment of a saved FS, KFS, FZ or KFZ with one deferred payment (`paymentMethodId` or `paymentMethod`,
   `dueDate` or `dueDays`) for the full amount to pay, so a BP/BW can settle a document Nexo shows as paid at issue

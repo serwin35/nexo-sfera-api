@@ -808,6 +808,8 @@ public class DocumentsController : ControllerBase
     /// <c>requestedPayment</c> lists the endpoints that add the payment the request asks for (<c>paymentMethodId</c>/
     /// <c>paymentMethod</c>, <c>isDeferredPayment</c>, <c>dueDate</c>/<c>dueDays</c>) instead of Nexo's default; a bridge
     /// without the entry gives every document Nexo's default payment.
+    /// <c>customerTradeCredit</c> lists the customer operations that write <c>allowTradeCredit</c> (<c>create</c>,
+    /// <c>update</c>); a bridge without the entry refuses the field (400).
     /// </remarks>
     [HttpGet("capabilities")]
     public ActionResult<ApiResponse<DocumentCapabilitiesDto>> GetCapabilities()
@@ -828,7 +830,8 @@ public class DocumentsController : ControllerBase
             DocumentSettlementKinds = BankSettlementRules.DocumentSettlementKinds,
             DocumentSettlementOptions = BankSettlementRules.DocumentSettlementOptions,
             DocumentPaymentTerms = DocumentPaymentTermsRules.SupportedSymbols,
-            RequestedPayment = RequestedPaymentRules.SupportedEndpoints
+            RequestedPayment = RequestedPaymentRules.SupportedEndpoints,
+            CustomerTradeCredit = CustomerTradeCreditRules.SupportedOperations
         }));
     }
 

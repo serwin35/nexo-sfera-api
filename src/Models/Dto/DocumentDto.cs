@@ -561,6 +561,12 @@ public class DocumentCapabilitiesDto
     /// term) instead of Nexo's default, and refuse one Nexo does not allow: <c>sales-invoice</c>, <c>receipt</c>.
     /// </summary>
     public IReadOnlyList<string> RequestedPayment { get; set; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Customer operations that write <c>allowTradeCredit</c> (merchant credit, <c>Podmiot.ZezwalajNaKredytKupiecki</c>):
+    /// <c>create</c> (<c>POST /api/customers</c>) and <c>update</c> (<c>PUT /api/customers/{id}</c>).
+    /// </summary>
+    public IReadOnlyList<string> CustomerTradeCredit { get; set; } = Array.Empty<string>();
 }
 
 /// <summary>Outcome of POST /api/documents/{id}/recalculate-from-gross.</summary>

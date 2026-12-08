@@ -1152,10 +1152,13 @@ public class CustomersController : ControllerBase
     /// Typed (<see cref="CustomerCreator"/>): a company (<c>UtworzFirme</c>) or a person (<c>UtworzOsobe</c>, with
     /// firstName and lastName), symbol (or the next automatic one), NIP, EU VAT number, REGON, primary address, e-mail /
     /// phone / website contacts, notes and contractor groups, saved with one <c>Zapisz()</c>.
+    /// <c>allowTradeCredit: true</c> sets <c>Podmiot.ZezwalajNaKredytKupiecki</c> (merchant credit, <see cref="CustomerTradeCreditRules"/>),
+    /// checked before the save and read back in SQL after it; <c>false</c> or no field writes nothing, as before.
     /// <para>
     /// 400: invalid fields or a refused save, with one message per problem; nothing is saved. 409: the symbol or NIP
     /// already belongs to a contractor; nothing is saved and <c>data</c> is that contractor. Fields this endpoint does not
-    /// write (bank account, payment terms, credit limits, SUN, ...) are refused with 400 when set.
+    /// write (bank account, payment terms, the credit limit, SUN, ...) are refused with 400 when set. 500 with
+    /// <c>data</c>: the card was saved but Nexo did not keep <c>allowTradeCredit</c>.
     /// </para>
     /// </remarks>
     [HttpPost]
@@ -1195,10 +1198,39 @@ public class CustomersController : ControllerBase
                     dto ??= new CustomerDto { Id = id.Value, ShortName = request.ShortName.Trim() };
                 }
 
-                return (outcome, dto);
+                // Merchant credit as saved, read in SQL: the response says what Nexo keeps, not what was sent.
+                string? creditNotKept = null;
+                if (outcome.CustomerId is { } savedId && CustomerTradeCreditRules.ValueToCreate(request) is { } requestedCredit)
+                {
+                    try
+                    {
+                        var saved = CustomerCreator.SavedTradeCredit(sfera, savedId);
+                        creditNotKept = CustomerTradeCreditRules.NotKeptAfterSave(savedId, requestedCredit, saved);
+                        if (dto != null && saved.HasValue) dto.AllowTradeCredit = saved.Value;
+                    }
+                    catch (Exception readEx) when (readEx is not OutOfMemoryException)
+                    {
+                        _logger.LogWarning(readEx, "Customer {Id}: reading ZezwalajNaKredytKupiecki back failed", savedId);
+                        creditNotKept = CustomerTradeCreditRules.ReadBackFailed(savedId, readEx.Message);
+                    }
+                }
+
+                return (outcome, dto, creditNotKept);
             });
 
-            var (created, card) = result;
+            var (created, card, creditNotKept) = result;
+            if (created.CustomerId.HasValue && creditNotKept != null)
+            {
+                _logger.LogWarning("Created customer {Id}, but {Problem}", created.CustomerId, creditNotKept);
+                return StatusCode(500, new ApiResponse<CustomerDto>
+                {
+                    Success = false,
+                    Data = card,
+                    Message = "Customer saved, but not as requested",
+                    Errors = new List<string> { creditNotKept },
+                });
+            }
+
             if (created.CustomerId.HasValue)
             {
                 _logger.LogInformation("Created customer {Id} ({Symbol})", created.CustomerId, card?.Symbol);
@@ -1230,9 +1262,12 @@ public class CustomersController : ControllerBase
     /// Update an existing customer
     /// </summary>
     /// <remarks>
-    /// Writable: shortName, fullName (companies: Firma.Nazwa), nip, regon (companies: Firma.REGON). Every other field of
+    /// Writable: shortName, fullName (companies: Firma.Nazwa), nip, regon (companies: Firma.REGON), allowTradeCredit
+    /// (<c>Podmiot.ZezwalajNaKredytKupiecki</c>, true or false, <see cref="CustomerTradeCreditRules"/>). Every other field of
     /// the request is rejected with 400 and nothing is saved (it used to be accepted and ignored). fullName/regon on a
-    /// person are rejected with 400.
+    /// person are rejected with 400. Nexo refuses <c>allowTradeCredit: false</c> on a card with a deferred default payment
+    /// form (400 with Nexo's error). The saved allowTradeCredit is read back in SQL; 500 with <c>data</c> when Nexo did not
+    /// keep it.
     /// </remarks>
     [HttpPut("{id}")]
     [ProducesResponseType(typeof(ApiResponse<CustomerDto>), StatusCodes.Status200OK)]
@@ -1240,12 +1275,12 @@ public class CustomersController : ControllerBase
     [ProducesResponseType(typeof(ApiResponse<CustomerDto>), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<ApiResponse<CustomerDto>>> UpdateCustomer(int id, [FromBody] UpdateCustomerRequest request)
     {
-        var unsupported = UnsupportedCustomerUpdateFields(request);
+        var unsupported = CustomerTradeCreditRules.UnsupportedUpdateFields(request);
         if (unsupported.Count > 0)
         {
             return BadRequest(ApiResponse<CustomerDto>.Error(
                 "Invalid customer update; nothing was saved",
-                unsupported.Select(f => $"{f}: not supported by PUT /api/customers/{{id}} (writable: shortName, fullName, nip, regon)").ToList()));
+                unsupported.Select(CustomerTradeCreditRules.UnsupportedUpdateField).ToList()));
         }
 
         try
@@ -1302,6 +1337,24 @@ public class CustomersController : ControllerBase
                         else fieldErrors.Add("regon: only companies have a REGON in Nexo");
                     }
 
+                    // Merchant credit, typed: set and checked as the card holds it before the save.
+                    var card = (Podmiot)edytowanyPodmiot.Dane;
+                    if (request.AllowTradeCredit is { } allowTradeCredit)
+                    {
+                        try
+                        {
+                            card.ZezwalajNaKredytKupiecki = allowTradeCredit;
+                            if (CustomerTradeCreditRules.NotHeldBeforeSave(allowTradeCredit, card.ZezwalajNaKredytKupiecki) is { } held)
+                            {
+                                fieldErrors.Add(held);
+                            }
+                        }
+                        catch (Exception creditEx) when (creditEx is ArgumentException or InvalidOperationException)
+                        {
+                            fieldErrors.Add(CustomerTradeCreditRules.Rejected(creditEx.Message));
+                        }
+                    }
+
                     if (fieldErrors.Count > 0)
                     {
                         // Not saved: disposing the business object discards the changes.
@@ -1311,7 +1364,30 @@ public class CustomersController : ControllerBase
                     if ((bool)edytowanyPodmiot.Zapisz())
                     {
                         _logger.LogInformation("Updated customer {Id}", id);
-                        return (true, MapToDto(dane), "Customer updated successfully", new List<string>(), 200);
+                        var updated = MapToDto(dane);
+                        if (request.AllowTradeCredit is { } requestedCredit)
+                        {
+                            string? creditNotKept;
+                            try
+                            {
+                                var saved = CustomerCreator.SavedTradeCredit(_sferaService.GetSfera(), id);
+                                creditNotKept = CustomerTradeCreditRules.NotKeptAfterSave(id, requestedCredit, saved);
+                                if (saved.HasValue) updated.AllowTradeCredit = saved.Value;
+                            }
+                            catch (Exception readEx) when (readEx is not OutOfMemoryException)
+                            {
+                                _logger.LogWarning(readEx, "Customer {Id}: reading ZezwalajNaKredytKupiecki back failed", id);
+                                creditNotKept = CustomerTradeCreditRules.ReadBackFailed(id, readEx.Message);
+                            }
+
+                            if (creditNotKept != null)
+                            {
+                                _logger.LogWarning("Updated customer {Id}, but {Problem}", id, creditNotKept);
+                                return (false, updated, "Customer saved, but not as requested", new List<string> { creditNotKept }, 500);
+                            }
+                        }
+
+                        return (true, updated, "Customer updated successfully", new List<string>(), 200);
                     }
                     else
                     {
@@ -1331,7 +1407,10 @@ public class CustomersController : ControllerBase
             }
             else if (result.StatusCode == 500)
             {
-                return StatusCode(500, ApiResponse<CustomerDto>.Error(result.Message));
+                // With data: saved, but Nexo did not keep allowTradeCredit.
+                return StatusCode(500, result.Data == null
+                    ? ApiResponse<CustomerDto>.Error(result.Message)
+                    : new ApiResponse<CustomerDto> { Success = false, Data = result.Data, Message = result.Message, Errors = result.Errors });
             }
             else
             {
@@ -1411,40 +1490,6 @@ public class CustomersController : ControllerBase
             _logger.LogError(ex, "Error deleting customer {Id}", id);
             return StatusCode(500, ApiResponse<bool>.Error("Error deleting customer", new List<string> { ex.Message }));
         }
-    }
-
-    /// <summary>Fields of <see cref="UpdateCustomerRequest"/> that PUT does not write (JSON names).</summary>
-    private static List<string> UnsupportedCustomerUpdateFields(UpdateCustomerRequest r)
-    {
-        var fields = new List<string>();
-        void Check(bool present, string name) { if (present) fields.Add(name); }
-
-        Check(r.EuTaxId != null, "euTaxId");
-        Check(r.SUN != null, "sun");
-        Check(r.Email != null, "email");
-        Check(r.Phone != null, "phone");
-        Check(r.Website != null, "website");
-        Check(r.ContractorType.HasValue, "contractorType");
-        Check(r.IsActive.HasValue, "isActive");
-        Check(r.IsOneTime.HasValue, "isOneTime");
-        Check(r.Address != null, "address");
-        Check(r.BankAccount != null, "bankAccount");
-        Check(r.BankName != null, "bankName");
-        Check(r.PaymentTermSales.HasValue, "paymentTermSales");
-        Check(r.PaymentTermPurchase.HasValue, "paymentTermPurchase");
-        Check(r.TradeCreditLimit.HasValue, "tradeCreditLimit");
-        Check(r.AllowTradeCredit.HasValue, "allowTradeCredit");
-        Check(r.IsEuTaxpayer.HasValue, "isEuTaxpayer");
-        Check(r.AlwaysUseEuVat.HasValue, "alwaysUseEuVat");
-        Check(r.VatDeductible.HasValue, "vatDeductible");
-        Check(r.AgriculturalProducer.HasValue, "agriculturalProducer");
-        Check(r.DocumentBlock.HasValue, "documentBlock");
-        Check(r.DisplayMessage.HasValue, "displayMessage");
-        Check(r.MessageText != null, "messageText");
-        Check(r.Notes != null, "notes");
-        Check(r.LoyaltyProgramParticipant.HasValue, "loyaltyProgramParticipant");
-
-        return fields;
     }
 
     private static CustomerListItemDto MapToListItemDto(dynamic podmiot)
