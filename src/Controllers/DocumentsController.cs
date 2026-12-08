@@ -805,6 +805,9 @@ public class DocumentsController : ControllerBase
     /// (<c>receivables</c>, <c>payables</c>: one compensation of several documents; a bridge without them takes one pair
     /// only and refuses the request without <c>documentId</c>). <c>documentPaymentTerms</c> lists the document symbols
     /// <c>PUT {id}/payment-terms</c> changes to a deferred payment; a bridge without the entry has no such endpoint.
+    /// <c>requestedPayment</c> lists the endpoints that add the payment the request asks for (<c>paymentMethodId</c>/
+    /// <c>paymentMethod</c>, <c>isDeferredPayment</c>, <c>dueDate</c>/<c>dueDays</c>) instead of Nexo's default; a bridge
+    /// without the entry gives every document Nexo's default payment.
     /// </remarks>
     [HttpGet("capabilities")]
     public ActionResult<ApiResponse<DocumentCapabilitiesDto>> GetCapabilities()
@@ -824,7 +827,8 @@ public class DocumentsController : ControllerBase
             DocumentSettlement = BankSettlementRules.DocumentSettlementEndpoints,
             DocumentSettlementKinds = BankSettlementRules.DocumentSettlementKinds,
             DocumentSettlementOptions = BankSettlementRules.DocumentSettlementOptions,
-            DocumentPaymentTerms = DocumentPaymentTermsRules.SupportedSymbols
+            DocumentPaymentTerms = DocumentPaymentTermsRules.SupportedSymbols,
+            RequestedPayment = RequestedPaymentRules.SupportedEndpoints
         }));
     }
 
@@ -1296,6 +1300,15 @@ public class DocumentsController : ControllerBase
                 return BadRequest(ApiResponse<DocumentDto>.Error(extensionError, new List<string> { extensionError }));
             }
 
+            // The requested payment (form, kind, due date or term); without a form Nexo's default payment, as before.
+            var requestedPayment = new RequestedPaymentRules.Request(
+                request.PaymentMethodId, request.PaymentMethod, request.IsDeferredPayment, request.DueDate, request.DueDays);
+            var paymentErrors = RequestedPaymentRules.CheckRequest(requestedPayment);
+            if (paymentErrors.Count > 0)
+            {
+                return BadRequest(ApiResponse<DocumentDto>.Error("Invalid payment; nothing was saved", paymentErrors));
+            }
+
             // Validate stock availability for outgoing sales document
             if (request.Items != null && request.Items.Any() && !string.IsNullOrEmpty(request.WarehouseSymbol))
             {
@@ -1331,6 +1344,22 @@ public class DocumentsController : ControllerBase
                 if (unknownVat.Count > 0)
                 {
                     return (false, null, "Unknown VAT rate - document not created", unknownVat);
+                }
+
+                // The requested payment form, checked before the invoice is created (nothing reserved on a refusal).
+                InsERT.Moria.ModelDanych.FormaPlatnosci? paymentForm = null;
+                RequestedPaymentRules.Form? paymentFacts = null;
+                if (requestedPayment.Named)
+                {
+                    var resolved = RequestedPayment.Resolve(_sferaService.GetSfera(), requestedPayment, request.IssueDate ?? DateTime.Today);
+                    if (resolved.Refusal != null)
+                    {
+                        _logger.LogWarning("[FS-v3] {Refusal}", resolved.Refusal);
+                        return (false, null, resolved.Refusal, new List<string> { resolved.Refusal });
+                    }
+
+                    paymentForm = resolved.Form;
+                    paymentFacts = resolved.Facts;
                 }
 
                 // NEW: List all creation methods to find alternatives
@@ -1917,17 +1946,8 @@ public class DocumentsController : ControllerBase
                         _logger.LogInformation("[FS-v2] Invoice number will be auto-assigned during save (preview: {Number})", (string?)faktura.PodajPodgladNumeru()?.ToString() ?? "Auto");
                     }
 
-                    // Set due date - property name may vary by document type
-                    if (request.DueDate.HasValue)
-                    {
-                        if (!DynamicPropertyHelper.TrySetProperty(dane, "TerminPlatnosci", request.DueDate.Value))
-                        {
-                            DynamicPropertyHelper.TrySetProperty(dane, "DataPlatnosci", request.DueDate.Value);
-                        }
-                    }
-
-                    // Set payment method using SDK pattern
-                    SetPaymentMethodOnDocument(dane, request.PaymentMethod, request.PaymentMethodId, faktura, request.IsDeferredPayment);
+                    // The payment (the requested form with its due date, or Nexo's default) is added after the lines: its
+                    // amount is the document total. Dokument has no TerminPlatnosci; the due date is the payment's Termin.
 
                     // Set notes (uwagi) - transfer notes to invoice
                     if (!string.IsNullOrEmpty(request.Notes))
@@ -2188,26 +2208,43 @@ public class DocumentsController : ControllerBase
                         _logger.LogDebug("[FS-v2] Could not count items: {Msg}", itemEx.Message);
                     }
 
-                    // Add default payments (required for sales invoices per SDK examples)
-                    // SDK pattern: faktura.Platnosci.DodajDomyslnaPlatnoscNatychmiastowaNaKwoteDokumentu()
-                    try
+                    // The payment: the requested form through the typed IPlatnosciNaDokumencie (a refusal saves nothing,
+                    // never the default instead), or without one Nexo's default payment for the document amount, as before.
+                    var requestedPayments = new List<InsERT.Moria.ModelDanych.PlatnoscDokumentu>();
+                    if (paymentForm != null)
                     {
-                        faktura.Platnosci.DodajDomyslnaPlatnoscNatychmiastowaNaKwoteDokumentu();
-                        _logger.LogInformation("[FS-v3] Called Platnosci.DodajDomyslnaPlatnoscNatychmiastowaNaKwoteDokumentu() successfully");
-                    }
-                    catch (Exception payEx)
-                    {
-                        _logger.LogDebug("[FS-v3] DodajDomyslnaPlatnoscNatychmiastowaNaKwoteDokumentu() failed: {Msg}", payEx.Message);
+                        var (added, paymentRefusal) = RequestedPayment.Add(
+                            (object)faktura, paymentForm, paymentFacts!, requestedPayment, _logger, "FS-v3");
+                        if (paymentRefusal != null)
+                        {
+                            return (false, null, paymentRefusal, new List<string> { paymentRefusal });
+                        }
 
-                        // Try alternative payment method
+                        requestedPayments = added;
+                    }
+                    else
+                    {
+                        // Add default payments (required for sales invoices per SDK examples)
+                        // SDK pattern: faktura.Platnosci.DodajDomyslnaPlatnoscNatychmiastowaNaKwoteDokumentu()
                         try
                         {
-                            faktura.Platnosci.DodajPlatnosciDomyslne();
-                            _logger.LogInformation("[FS-v3] Called Platnosci.DodajPlatnosciDomyslne() successfully");
+                            faktura.Platnosci.DodajDomyslnaPlatnoscNatychmiastowaNaKwoteDokumentu();
+                            _logger.LogInformation("[FS-v3] Called Platnosci.DodajDomyslnaPlatnoscNatychmiastowaNaKwoteDokumentu() successfully");
                         }
-                        catch (Exception payEx2)
+                        catch (Exception payEx)
                         {
-                            _logger.LogDebug("[FS-v3] Platnosci.DodajPlatnosciDomyslne() also failed: {Msg}", payEx2.Message);
+                            _logger.LogDebug("[FS-v3] DodajDomyslnaPlatnoscNatychmiastowaNaKwoteDokumentu() failed: {Msg}", payEx.Message);
+
+                            // Try alternative payment method
+                            try
+                            {
+                                faktura.Platnosci.DodajPlatnosciDomyslne();
+                                _logger.LogInformation("[FS-v3] Called Platnosci.DodajPlatnosciDomyslne() successfully");
+                            }
+                            catch (Exception payEx2)
+                            {
+                                _logger.LogDebug("[FS-v3] Platnosci.DodajPlatnosciDomyslne() also failed: {Msg}", payEx2.Message);
+                            }
                         }
                     }
 
@@ -2715,6 +2752,19 @@ public class DocumentsController : ControllerBase
                         }
                     }
 
+                    // The requested payment as Nexo holds it after every other change (status, form, balancing): one
+                    // payment of that form and kind for the amount to pay, due as asked. A mismatch saves nothing.
+                    if (paymentFacts != null)
+                    {
+                        var paymentMismatches = RequestedPayment.CheckBeforeSave(
+                            (InsERT.Moria.ModelDanych.Dokument)dane, requestedPayments, paymentFacts, requestedPayment);
+                        if (paymentMismatches.Count > 0)
+                        {
+                            _logger.LogWarning("[FS-v3] Payment before Zapisz(): {Mismatches}", string.Join(" ", paymentMismatches));
+                            return (false, null, "The payment Nexo holds is not the requested one; nothing was saved", paymentMismatches);
+                        }
+                    }
+
                     // Still in the API key's branch after the buyer, lines and payments: checked again last before the save.
                     string? saveBranchRefusal = RefuseOtherBranch("before Zapisz()");
                     if (saveBranchRefusal != null)
@@ -2858,7 +2908,7 @@ public class DocumentsController : ControllerBase
                         int docId = (int)faktura.Dokument.Id;
                         _logger.LogInformation("[FS-v2] Created sales invoice {Number}, Id={Id}", docNumber, docId);
 
-                        return (true, MapSalesDocumentToDto(dane), "Sales invoice created successfully", new List<string>());
+                        return (true, WithSavedPayments(MapSalesDocumentToDto(dane), docId, "FS-v2"), "Sales invoice created successfully", new List<string>());
                     }
                     else
                     {
@@ -3077,6 +3127,13 @@ public class DocumentsController : ControllerBase
     {
         try
         {
+            // dueDays is applied only where the requested payment is (sales-invoice, receipt); here it would be ignored.
+            if (request.DueDays.HasValue)
+            {
+                return BadRequest(ApiResponse<DocumentDto>.Error(RequestedPaymentRules.DueDaysUnsupported,
+                    new List<string> { RequestedPaymentRules.DueDaysUnsupported }));
+            }
+
             // The branch to create the document in: branchSymbol when the API key may name it (RequestBranch).
             var branch = RequestBranch.Apply(HttpContext, request.BranchSymbol);
             if (branch.Refusal != null)
@@ -3234,6 +3291,13 @@ public class DocumentsController : ControllerBase
     {
         try
         {
+            // dueDays is applied only where the requested payment is (sales-invoice, receipt); here it would be ignored.
+            if (request.DueDays.HasValue)
+            {
+                return BadRequest(ApiResponse<DocumentDto>.Error(RequestedPaymentRules.DueDaysUnsupported,
+                    new List<string> { RequestedPaymentRules.DueDaysUnsupported }));
+            }
+
             // The branch to create the document in: branchSymbol when the API key may name it (RequestBranch).
             var branch = RequestBranch.Apply(HttpContext, request.BranchSymbol);
             if (branch.Refusal != null)
@@ -3661,6 +3725,15 @@ public class DocumentsController : ControllerBase
                 return BadRequest(ApiResponse<DocumentDto>.Error(ExplicitDocumentNumber.NeedsIssueDate, new List<string> { ExplicitDocumentNumber.NeedsIssueDate }));
             }
 
+            // The requested payment (form, kind, due date or term); without a form Nexo's default payment, as before.
+            var requestedPayment = new RequestedPaymentRules.Request(
+                request.PaymentMethodId, request.PaymentMethod, request.IsDeferredPayment, request.DueDate, request.DueDays);
+            var paymentErrors = RequestedPaymentRules.CheckRequest(requestedPayment);
+            if (paymentErrors.Count > 0)
+            {
+                return BadRequest(ApiResponse<DocumentDto>.Error("Invalid payment; nothing was saved", paymentErrors));
+            }
+
             // Validate stock availability for outgoing receipt
             if (request.Items != null && request.Items.Any() && !string.IsNullOrEmpty(request.WarehouseSymbol))
             {
@@ -3693,6 +3766,22 @@ public class DocumentsController : ControllerBase
                 if (unknownVat.Count > 0)
                 {
                     return (false, null, "Unknown VAT rate - document not created", unknownVat);
+                }
+
+                // The requested payment form, checked before the receipt is created (nothing reserved on a refusal).
+                InsERT.Moria.ModelDanych.FormaPlatnosci? paymentForm = null;
+                RequestedPaymentRules.Form? paymentFacts = null;
+                if (requestedPayment.Named)
+                {
+                    var resolved = RequestedPayment.Resolve(_sferaService.GetSfera(), requestedPayment, request.IssueDate ?? DateTime.Today);
+                    if (resolved.Refusal != null)
+                    {
+                        _logger.LogWarning("[PA] {Refusal}", resolved.Refusal);
+                        return (false, null, resolved.Refusal, new List<string> { resolved.Refusal });
+                    }
+
+                    paymentForm = resolved.Form;
+                    paymentFacts = resolved.Facts;
                 }
 
                 // A named branch: the document is created in it outright (RequestBranch); otherwise as before.
@@ -3913,8 +4002,7 @@ public class DocumentsController : ControllerBase
                     }
                 }
 
-                // Set payment method using SDK pattern
-                SetPaymentMethodOnDocument(dane, request.PaymentMethod, request.PaymentMethodId, paragon, request.IsDeferredPayment);
+                // The payment (the requested form, or Nexo's default) is added after the lines: its amount is the total.
 
                 // Calculation from gross (ILUO SposobLiczeniaCen = brutto): after the buyer, before the lines.
                 if (request.CalculatePricesFromGross)
@@ -3944,27 +4032,43 @@ public class DocumentsController : ControllerBase
                     return (false, null, SalesCalculation.NotKept, new List<string> { SalesCalculation.NotKept });
                 }
 
-                // CRITICAL: Add default payment for receipt (required by SDK for receipts)
-                // SDK pattern: paragon.Platnosci.DodajDomyslnaPlatnoscNatychmiastowaNaKwoteDokumentu()
-                _logger.LogInformation("[PA] Adding default immediate payment...");
-                try
+                // CRITICAL: a payment is required on a receipt. The requested form through the typed IPlatnosciNaDokumencie
+                // (a refusal saves nothing, never the default instead), or without one Nexo's default, as before.
+                var requestedPayments = new List<InsERT.Moria.ModelDanych.PlatnoscDokumentu>();
+                if (paymentForm != null)
                 {
-                    paragon.Platnosci.DodajDomyslnaPlatnoscNatychmiastowaNaKwoteDokumentu();
-                    _logger.LogInformation("[PA] Called Platnosci.DodajDomyslnaPlatnoscNatychmiastowaNaKwoteDokumentu() successfully");
-                }
-                catch (Exception platEx)
-                {
-                    _logger.LogDebug("[PA] DodajDomyslnaPlatnoscNatychmiastowaNaKwoteDokumentu() failed: {Msg}", platEx.Message);
+                    var (added, paymentRefusal) = RequestedPayment.Add(
+                        (object)paragon, paymentForm, paymentFacts!, requestedPayment, _logger, "PA");
+                    if (paymentRefusal != null)
+                    {
+                        return (false, null, paymentRefusal, new List<string> { paymentRefusal });
+                    }
 
-                    // Try alternative payment method
+                    requestedPayments = added;
+                }
+                else
+                {
+                    // SDK pattern: paragon.Platnosci.DodajDomyslnaPlatnoscNatychmiastowaNaKwoteDokumentu()
+                    _logger.LogInformation("[PA] Adding default immediate payment...");
                     try
                     {
-                        paragon.Platnosci.DodajPlatnosciDomyslne();
-                        _logger.LogInformation("[PA] Called Platnosci.DodajPlatnosciDomyslne() successfully");
+                        paragon.Platnosci.DodajDomyslnaPlatnoscNatychmiastowaNaKwoteDokumentu();
+                        _logger.LogInformation("[PA] Called Platnosci.DodajDomyslnaPlatnoscNatychmiastowaNaKwoteDokumentu() successfully");
                     }
-                    catch (Exception platEx2)
+                    catch (Exception platEx)
                     {
-                        _logger.LogDebug("[PA] Platnosci.DodajPlatnosciDomyslne() also failed: {Msg}", platEx2.Message);
+                        _logger.LogDebug("[PA] DodajDomyslnaPlatnoscNatychmiastowaNaKwoteDokumentu() failed: {Msg}", platEx.Message);
+
+                        // Try alternative payment method
+                        try
+                        {
+                            paragon.Platnosci.DodajPlatnosciDomyslne();
+                            _logger.LogInformation("[PA] Called Platnosci.DodajPlatnosciDomyslne() successfully");
+                        }
+                        catch (Exception platEx2)
+                        {
+                            _logger.LogDebug("[PA] Platnosci.DodajPlatnosciDomyslne() also failed: {Msg}", platEx2.Message);
+                        }
                     }
                 }
 
@@ -4036,6 +4140,18 @@ public class DocumentsController : ControllerBase
                 catch (Exception idEx)
                 {
                     _logger.LogDebug("[PA] Could not read InvalidData before save: {Msg}", idEx.Message);
+                }
+
+                // The requested payment as Nexo holds it last before the save; a mismatch saves nothing.
+                if (paymentFacts != null)
+                {
+                    var paymentMismatches = RequestedPayment.CheckBeforeSave(
+                        (InsERT.Moria.ModelDanych.Dokument)dane, requestedPayments, paymentFacts, requestedPayment);
+                    if (paymentMismatches.Count > 0)
+                    {
+                        _logger.LogWarning("[PA] Payment before Zapisz(): {Mismatches}", string.Join(" ", paymentMismatches));
+                        return (false, null, "The payment Nexo holds is not the requested one; nothing was saved", paymentMismatches);
+                    }
                 }
 
                 if (RequestBranch.Check(branch, (object)dane, receiptKind, "before Zapisz()", _logger) is { } saveBranchRefusal)
@@ -4134,7 +4250,7 @@ public class DocumentsController : ControllerBase
                     int docId = (int)paragon.Dokument.Id;
                     _logger.LogInformation("[PA] Created receipt {Number}, Id={Id}", docNumber, docId);
 
-                    return (true, MapSalesDocumentToDto(dane), "Receipt created successfully", new List<string>());
+                    return (true, WithSavedPayments(MapSalesDocumentToDto(dane), docId, "PA"), "Receipt created successfully", new List<string>());
                 }
                 else
                 {
@@ -4540,6 +4656,13 @@ public class DocumentsController : ControllerBase
     {
         try
         {
+            // dueDays is applied only where the requested payment is (sales-invoice, receipt); here it would be ignored.
+            if (request.DueDays.HasValue)
+            {
+                return BadRequest(ApiResponse<DocumentDto>.Error(RequestedPaymentRules.DueDaysUnsupported,
+                    new List<string> { RequestedPaymentRules.DueDaysUnsupported }));
+            }
+
             // The branch to create the document in: branchSymbol when the API key may name it (RequestBranch).
             var branch = RequestBranch.Apply(HttpContext, request.BranchSymbol);
             if (branch.Refusal != null)
@@ -5038,206 +5161,6 @@ public class DocumentsController : ControllerBase
         else
         {
             _logger.LogWarning("SetCustomerOnDocument: Customer NOT FOUND! ID={Id}, NIP={NIP}", customerId?.ToString() ?? "(null)", customerNIP ?? "(null)");
-        }
-    }
-
-    /// <summary>
-    /// Common payment method name mappings from various systems to Nexo symbols
-    /// </summary>
-    private static readonly Dictionary<string, string> PaymentMethodMappings = new(StringComparer.OrdinalIgnoreCase)
-    {
-        // Polish names
-        { "gotówka", "GOTOWKA" },
-        { "gotowka", "GOTOWKA" },
-        { "przelew", "PRZELEW" },
-        { "karta", "KARTA" },
-        { "kredyt", "KREDYT" },
-        { "pobranie", "POBRANIE" },
-        { "za pobraniem", "POBRANIE" },
-        { "kompensata", "KOMPENSATA" },
-        { "barter", "BARTER" },
-        { "przedpłata", "PRZEDPLATA" },
-        { "przedplata", "PRZEDPLATA" },
-        // English names
-        { "cash", "GOTOWKA" },
-        { "transfer", "PRZELEW" },
-        { "card", "KARTA" },
-        { "credit", "KREDYT" },
-        { "cod", "POBRANIE" },
-        // Electronic payments
-        { "paynow", "PAYNOW" },
-        { "blik", "PAYNOW" },
-        { "pay now", "PAYNOW" },
-        // Variations
-        { "przelew bankowy", "PRZELEW" },
-        { "karta płatnicza", "KARTA" },
-        { "karta platnicza", "KARTA" },
-    };
-
-    /// <summary>
-    /// Sets payment method on a document by symbol or ID.
-    /// Uses SDK pattern: faktura.Platnosci.DodajPlatnoscNatychmiastowa/Odroczona for proper payment handling.
-    /// </summary>
-    private void SetPaymentMethodOnDocument(dynamic dokumentDane, string? paymentMethodSymbol, int? paymentMethodId, dynamic? dokumentBO = null, bool isDeferred = false)
-    {
-        _logger.LogDebug("SetPaymentMethodOnDocument called with Symbol={Symbol}, Id={Id}, IsDeferred={IsDeferred}",
-            (object?)paymentMethodSymbol ?? "(null)", (object?)paymentMethodId?.ToString() ?? "(null)", isDeferred);
-
-        if (string.IsNullOrEmpty(paymentMethodSymbol) && !paymentMethodId.HasValue)
-        {
-            _logger.LogDebug("No payment method specified - skipping");
-            return;
-        }
-
-        try
-        {
-            var formyManager = _sferaService.GetManager("FormyPlatnosci");
-            if (formyManager == null)
-            {
-                _logger.LogWarning("FormyPlatnosci manager is null");
-                return;
-            }
-
-            // Log available payment methods for debugging
-            var availableMethods = new List<string>();
-            foreach (var f in DynamicPropertyHelper.SafeGetAll((object)formyManager))
-            {
-                var id = DynamicPropertyHelper.GetId(f);
-                var sym = DynamicPropertyHelper.GetString(f, "Symbol");
-                var nazwa = DynamicPropertyHelper.GetString(f, "Nazwa");
-                availableMethods.Add($"[{id}] {sym} ({nazwa})");
-            }
-            _logger.LogDebug("Available payment methods: {Methods}", string.Join(", ", availableMethods));
-
-            dynamic? formaPlatnosci = null;
-
-            if (paymentMethodId.HasValue)
-            {
-                foreach (var f in DynamicPropertyHelper.SafeGetAll((object)formyManager))
-                {
-                    if (DynamicPropertyHelper.GetId(f) == paymentMethodId.Value)
-                    {
-                        formaPlatnosci = f;
-                        break;
-                    }
-                }
-            }
-            else if (!string.IsNullOrEmpty(paymentMethodSymbol))
-            {
-                // Apply mapping if exists
-                string searchSymbol = paymentMethodSymbol;
-                if (PaymentMethodMappings.TryGetValue(paymentMethodSymbol, out var mappedSymbol))
-                {
-                    _logger.LogDebug("Mapped payment method '{Original}' to '{Mapped}'", paymentMethodSymbol, mappedSymbol);
-                    searchSymbol = mappedSymbol;
-                }
-
-                // Try exact match first
-                foreach (var f in DynamicPropertyHelper.SafeGetAll((object)formyManager))
-                {
-                    var symbol = DynamicPropertyHelper.GetString(f, "Symbol");
-                    if (string.Equals(symbol, searchSymbol, StringComparison.OrdinalIgnoreCase))
-                    {
-                        formaPlatnosci = f;
-                        break;
-                    }
-                }
-
-                // Try partial match on symbol or name if no exact match
-                if (formaPlatnosci == null)
-                {
-                    foreach (var f in DynamicPropertyHelper.SafeGetAll((object)formyManager))
-                    {
-                        var symbol = DynamicPropertyHelper.GetString(f, "Symbol");
-                        var nazwa = DynamicPropertyHelper.GetString(f, "Nazwa");
-                        if ((symbol != null && symbol.Contains(searchSymbol, StringComparison.OrdinalIgnoreCase)) ||
-                            (nazwa != null && nazwa.Contains(searchSymbol, StringComparison.OrdinalIgnoreCase)))
-                        {
-                            formaPlatnosci = f;
-                            int? fId = DynamicPropertyHelper.GetId(f);
-                            _logger.LogDebug("Found payment method by partial match: [{Id}] {Symbol} ({Nazwa})", (object)(fId?.ToString() ?? "?"), (object)(symbol ?? ""), (object)(nazwa ?? ""));
-                            break;
-                        }
-                    }
-                }
-
-                // Try original value if mapping didn't help
-                if (formaPlatnosci == null && searchSymbol != paymentMethodSymbol)
-                {
-                    foreach (var f in DynamicPropertyHelper.SafeGetAll((object)formyManager))
-                    {
-                        string? symbol = DynamicPropertyHelper.GetString(f, "Symbol");
-                        string? nazwa = DynamicPropertyHelper.GetString(f, "Nazwa");
-                        if ((symbol != null && symbol.Contains(paymentMethodSymbol, StringComparison.OrdinalIgnoreCase)) ||
-                            (nazwa != null && nazwa.Contains(paymentMethodSymbol, StringComparison.OrdinalIgnoreCase)))
-                        {
-                            formaPlatnosci = f;
-                            int? fId = DynamicPropertyHelper.GetId(f);
-                            _logger.LogDebug("Found payment method by original value partial match: [{Id}] {Symbol} ({Nazwa})", (object)(fId?.ToString() ?? "?"), (object)(symbol ?? ""), (object)(nazwa ?? ""));
-                            break;
-                        }
-                    }
-                }
-            }
-
-            if (formaPlatnosci != null)
-            {
-                int? id = DynamicPropertyHelper.GetId(formaPlatnosci);
-                string? symbol = DynamicPropertyHelper.GetString(formaPlatnosci, "Symbol");
-                string? nazwa = DynamicPropertyHelper.GetString(formaPlatnosci, "Nazwa");
-
-                bool paymentSet = false;
-
-                // Try SDK pattern first: use Platnosci interface for proper payment handling
-                if (dokumentBO != null)
-                {
-                    try
-                    {
-                        var platnosci = dokumentBO.Platnosci;
-                        if (platnosci != null)
-                        {
-                            if (isDeferred)
-                            {
-                                // Deferred payment (przelew)
-                                platnosci.DodajPlatnoscOdroczona(formaPlatnosci);
-                                _logger.LogInformation("Added deferred payment via Platnosci.DodajPlatnoscOdroczona: [{Id}] {Symbol} ({Nazwa})",
-                                    (object?)id?.ToString() ?? "?", (object?)symbol ?? "(null)", (object?)nazwa ?? "(null)");
-                            }
-                            else
-                            {
-                                // Immediate payment (gotówka, karta)
-                                platnosci.DodajPlatnoscNatychmiastowa(formaPlatnosci);
-                                _logger.LogInformation("Added immediate payment via Platnosci.DodajPlatnoscNatychmiastowa: [{Id}] {Symbol} ({Nazwa})",
-                                    (object?)id?.ToString() ?? "?", (object?)symbol ?? "(null)", (object?)nazwa ?? "(null)");
-                            }
-                            paymentSet = true;
-                        }
-                    }
-                    catch (Exception platEx)
-                    {
-                        _logger.LogDebug("SDK Platnosci pattern failed: {Msg}. Falling back to dane.FormaPlatnosci", platEx.Message);
-                    }
-                }
-
-                // Fallback: Set FormaPlatnosci directly on dane (legacy approach)
-                if (!paymentSet)
-                {
-                    dokumentDane.FormaPlatnosci = formaPlatnosci;
-                    _logger.LogInformation("Set payment method via dane.FormaPlatnosci: [{Id}] {Symbol} ({Nazwa})",
-                        (object?)id?.ToString() ?? "?", (object?)symbol ?? "(null)", (object?)nazwa ?? "(null)");
-                }
-            }
-            else
-            {
-                _logger.LogWarning("Payment method not found: Symbol={Symbol}, Id={Id}. Available: {Available}",
-                    (object?)paymentMethodSymbol ?? "(null)",
-                    (object?)paymentMethodId?.ToString() ?? "(null)",
-                    string.Join(", ", availableMethods));
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Error setting payment method: {Message}", ex.Message);
         }
     }
 
@@ -7126,6 +7049,46 @@ public class DocumentsController : ControllerBase
         }
         catch { /* payments not loaded */ }
         return result.OrderBy(p => p.DueDate ?? DateTime.MinValue).ToList();
+    }
+
+    /// <summary>
+    /// A created sales invoice or receipt with its payments and settlement read back in SQL after the save
+    /// (<see cref="RequestedPayment.ReadBack"/>) in place of the in-memory ones, and the payment state derived from them as
+    /// <see cref="ApplyPaymentInfo"/> does. A failed read keeps the in-memory mapping and is logged.
+    /// </summary>
+    private DocumentDto WithSavedPayments(DocumentDto dto, int documentId, string tag)
+    {
+        try
+        {
+            var (payments, settlement) = RequestedPayment.ReadBack(_sferaService.GetSfera(), documentId);
+            dto.Payments = payments;
+            dto.Settlement = settlement;
+
+            DateTime? dueDate = payments.Where(p => p.DueDate.HasValue).Select(p => p.DueDate).Max() ?? settlement?.DueDate;
+            dto.DueDate = dueDate;
+            dto.PaymentDate = dueDate;
+            dto.PaymentDays = payments.FirstOrDefault(p => p.Kind == "Deferred" && p.DueDays.HasValue)?.DueDays
+                              ?? payments.FirstOrDefault(p => p.DueDays.HasValue)?.DueDays;
+            if (settlement != null)
+            {
+                dto.RemainingAmount = settlement.RemainingAmount > 0 ? settlement.RemainingAmount : null;
+                dto.PaidAmount = dto.TotalGross - settlement.RemainingAmount > 0 ? dto.TotalGross - settlement.RemainingAmount : null;
+                dto.IsPaid = settlement.IsSettled;
+                dto.IsOverdue = settlement.IsOverdue;
+            }
+            else
+            {
+                dto.IsPaid = dto.AmountToPay <= 0;
+                dto.IsOverdue = dueDate.HasValue && dueDate.Value.Date < DateTime.Today && dto.AmountToPay > 0;
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            _logger.LogWarning(ex, "[{Tag}] Reading the saved payments of document {Id} failed; the response shows them as held in memory",
+                tag, documentId);
+        }
+
+        return dto;
     }
 
     /// <summary>

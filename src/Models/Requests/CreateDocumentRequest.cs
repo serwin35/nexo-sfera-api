@@ -28,27 +28,40 @@ public class CreateDocumentRequest
 
     public DateTime? SaleDate { get; set; }
 
+    /// <summary>
+    /// Due date of the requested deferred payment (<c>PlatnoscDokumentu.Termin</c>); <c>POST /api/documents/sales-invoice</c>
+    /// only, together with <c>paymentMethodId</c> or <c>paymentMethod</c>. With an immediate form only a date on or before
+    /// the issue date is accepted (the payment is made at issue). Not with <c>dueDays</c>.
+    /// </summary>
     public DateTime? DueDate { get; set; }
 
     /// <summary>
-    /// Payment method symbol (e.g., GOTOWKA, PRZELEW, KARTA, PAYNOW)
+    /// Term of the requested deferred payment in days (<c>PlatnoscDokumentu.TerminDni</c>, 0-3650); Nexo sets the due date
+    /// from it. <c>POST /api/documents/sales-invoice</c> only (the other endpoints sharing this model refuse it), together
+    /// with <c>paymentMethodId</c> or <c>paymentMethod</c>. Not with <c>dueDate</c>.
+    /// </summary>
+    public int? DueDays { get; set; }
+
+    /// <summary>
+    /// Name of the payment form (<c>FormaPlatnosci.Nazwa</c>, exact, case ignored), e.g. "Przelew" or "Gotówka"; or send
+    /// <c>paymentMethodId</c>. On <c>POST /api/documents/sales-invoice</c> the invoice gets one payment in this form instead
+    /// of Nexo's default; a form Nexo does not allow on the document is refused (400), never replaced by the default.
     /// </summary>
     [MaxLength(50)]
     public string? PaymentMethod { get; set; }
 
     /// <summary>
-    /// Payment method ID (alternative to PaymentMethod symbol)
+    /// Id of the payment form (<c>GET /api/dictionary/payment-methods</c>); alternative to <c>paymentMethod</c>.
     /// </summary>
     public int? PaymentMethodId { get; set; }
 
     /// <summary>
-    /// Whether the payment is deferred (e.g., bank transfer/przelew) or immediate (e.g., cash/gotówka, card/karta).
-    /// If true: uses DodajPlatnoscOdroczona (creates receivable/należność)
-    /// If false (default): uses DodajPlatnoscNatychmiastowa (marks as paid immediately)
-    /// Set to true for: PRZELEW, bank transfer, credit
-    /// Set to false for: GOTOWKA, KARTA, cash, card payments
+    /// Optional: the kind of payment the client expects. The form decides it in Nexo (a deferred form makes a deferred
+    /// payment and a receivable, an immediate form is paid at issue); a value that contradicts the form is refused (400).
+    /// Leave it out to let the form decide. <c>true</c> without a form is refused; <c>false</c> without a form keeps Nexo's
+    /// default payment.
     /// </summary>
-    public bool IsDeferredPayment { get; set; } = false;
+    public bool? IsDeferredPayment { get; set; }
 
     [MaxLength(3)]
     public string Currency { get; set; } = "PLN";
