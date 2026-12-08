@@ -73,6 +73,35 @@ public static class RequestBranch
     public sealed record Resolution(string? Branch, bool Requested, string? Refusal, string? Warehouse = null);
 
     /// <summary>
+    /// Whether a key granted <paramref name="granted"/> (<see cref="Granted"/>) acts for the whole company: it has no
+    /// branch limit, or it was granted every unit Nexo lists (<paramref name="companyUnits"/>: the head office and every
+    /// branch, as <c>OrganizationUnits.ReadAll</c> and <c>GET /api/organization/branches</c> list them, deleted ones
+    /// included). <paramref name="missing"/>: the units it was not granted; a unit without a symbol cannot be granted and
+    /// counts as missing. An unknown or empty list never covers: a branch added later and not granted makes the key limited
+    /// again.
+    /// </summary>
+    public static bool CoversCompany(
+        IReadOnlyCollection<string> granted,
+        IReadOnlyCollection<string?>? companyUnits,
+        out List<string> missing)
+    {
+        missing = new List<string>();
+        if (granted.Count == 0) return true;
+        if (companyUnits == null || companyUnits.Count == 0) return false;
+
+        foreach (var unit in companyUnits)
+        {
+            var symbol = string.IsNullOrEmpty(unit) ? "(a unit without a symbol)" : unit;
+            if ((string.IsNullOrEmpty(unit) || !granted.Contains(unit, StringComparer.Ordinal)) && !missing.Contains(symbol))
+            {
+                missing.Add(symbol);
+            }
+        }
+
+        return missing.Count == 0;
+    }
+
+    /// <summary>
     /// The branches a key may name: its <paramref name="defaultBranch"/>, then <paramref name="configured"/>
     /// (<c>AllowedBranches</c>) in order, blanks and repeats left out. Exact symbols, as Nexo looks them up.
     /// </summary>

@@ -6,8 +6,9 @@ using Xunit;
 namespace NexoSferaApi.Tests;
 
 /// <summary>
-/// A BP settles FS and KFS receivables and a BW FZ and KFZ payables of the payment's contractor, each at most its open
-/// balance, the amounts adding up to the payment; anything else is refused before Nexo is asked to save.
+/// A BP settles receivables and a BW payables of FS, KFS, FZ and KFZ of the payment's contractor, each at most its open
+/// balance, the amounts adding up to the payment (or to less, with allowUnsettledRemainder); anything else is refused
+/// before Nexo is asked to save.
 /// </summary>
 public sealed class BankSettlementRulesTests
 {
@@ -64,7 +65,43 @@ public sealed class BankSettlementRulesTests
     {
         var errors = BankSettlementRules.CheckRequest(Settling(150m, (12, 100m), (13, 40m)), income: true);
 
-        Assert.Equal(new[] { "settlements: the amounts add up to 140.00, the payment amount is 150.00; they must be equal." }, errors);
+        Assert.Equal(
+            new[]
+            {
+                "settlements: the amounts add up to 140.00, the payment amount is 150.00; they must be equal (or send " +
+                "allowUnsettledRemainder: true to leave the rest unsettled).",
+            },
+            errors);
+    }
+
+    [Fact]
+    public void AllowUnsettledRemainderLeavesTheRestOnThePayment()
+    {
+        var request = Settling(150.01m, (12, 100m), (13, 50m));
+        request.AllowUnsettledRemainder = true;
+
+        Assert.Empty(BankSettlementRules.CheckRequest(request, income: true));
+    }
+
+    [Fact]
+    public void AllowUnsettledRemainderNeverSettlesMoreThanThePayment()
+    {
+        var request = Settling(100m, (12, 100m), (13, 0.01m));
+        request.AllowUnsettledRemainder = true;
+
+        Assert.Equal(
+            new[] { "settlements: the amounts add up to 100.01, more than the payment amount 100.00." },
+            BankSettlementRules.CheckRequest(request, income: true));
+    }
+
+    [Fact]
+    public void AllowUnsettledRemainderNeedsSettlements()
+    {
+        var request = new CreatePaymentRequest { Type = PaymentType.BW, Amount = 10m, AllowUnsettledRemainder = true };
+
+        Assert.Equal(
+            new[] { "allowUnsettledRemainder: only with settlements; without them the whole amount stays unsettled." },
+            BankSettlementRules.CheckRequest(request, income: false));
     }
 
     [Fact]
@@ -171,6 +208,7 @@ public sealed class BankSettlementRulesTests
             Type = PaymentType.KP,
             Amount = 10m,
             Settlements = new List<PaymentSettlementRequest> { new() { DocumentId = 12, Amount = 10m } },
+            AllowUnsettledRemainder = true,
             ExternalReference = "ILUO-1",
             DryRun = true,
         };
@@ -179,6 +217,7 @@ public sealed class BankSettlementRulesTests
             new[]
             {
                 "settlements: BP and BW only; KP and KW do not settle documents.",
+                "allowUnsettledRemainder: BP and BW only.",
                 "externalReference: BP and BW only.",
                 "dryRun: BP and BW only.",
             },
@@ -204,19 +243,43 @@ public sealed class BankSettlementRulesTests
     }
 
     [Fact]
-    public void ABpRefusesAPurchaseInvoiceByName()
+    public void ABpPaysASupplierRefundOfAPurchaseCorrection()
     {
-        var errors = BankSettlementRules.CheckDocument(Invoice("FZ", BankSettlementRules.Payable), 10m, income: true, 7, "PLN", NoBranches);
+        var refund = Invoice("KFZ", BankSettlementRules.Receivable);
 
-        Assert.Equal(new[] { "documentId 12 (FZ 5/2024): a BP settles FS and KFS; FZ is not one of them." }, errors);
+        Assert.Empty(BankSettlementRules.CheckDocument(refund, 10m, income: true, 7, "PLN", NoBranches));
     }
 
     [Fact]
-    public void ABwRefusesASalesInvoiceByName()
+    public void ABwPaysACustomerRefundOfASalesCorrection()
+    {
+        var refund = Invoice("KFS", BankSettlementRules.Payable);
+
+        Assert.Empty(BankSettlementRules.CheckDocument(refund, 10m, income: false, 7, "PLN", NoBranches));
+    }
+
+    [Fact]
+    public void ABpRefusesAPayableByName()
+    {
+        var errors = BankSettlementRules.CheckDocument(Invoice("FZ", BankSettlementRules.Payable), 10m, income: true, 7, "PLN", NoBranches);
+
+        Assert.Equal(new[] { "documentId 12 (FZ 5/2024): its settlement is a payable (owed to the contractor); a BP pays receivables only." }, errors);
+    }
+
+    [Fact]
+    public void ABwRefusesAReceivableByName()
     {
         var errors = BankSettlementRules.CheckDocument(Invoice("FS"), 10m, income: false, 7, "PLN", NoBranches);
 
-        Assert.Equal(new[] { "documentId 12 (FS 5/2024): a BW settles FZ and KFZ; FS is not one of them." }, errors);
+        Assert.Equal(new[] { "documentId 12 (FS 5/2024): its settlement is a receivable (owed by the contractor); a BW pays payables only." }, errors);
+    }
+
+    [Fact]
+    public void OnlyInvoicesAndTheirCorrectionsAreSettled()
+    {
+        var errors = BankSettlementRules.CheckDocument(Invoice("PA"), 10m, income: true, 7, "PLN", NoBranches);
+
+        Assert.Equal(new[] { "documentId 12 (PA 5/2024): a BP settles FS, KFS, FZ and KFZ; PA is not one of them." }, errors);
     }
 
     [Fact]

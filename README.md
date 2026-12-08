@@ -716,9 +716,9 @@ curl -X POST http://localhost:5000/api/payments/cash/kp \
 
 ### Wpłata bankowa BP rozliczająca faktury (BW: zakupowe)
 
-`POST /api/payments/bank/bp` tworzy operację bankową i rozlicza nią należności FS/KFS z `settlements`;
-`POST /api/payments/bank/bw` tak samo zobowiązania FZ/KFZ. Wszystko w jednym `Zapisz()`; każda odmowa = `400`, nic nie
-jest zapisane.
+`POST /api/payments/bank/bp` tworzy operację bankową i rozlicza nią należności z `settlements` (FS, KFS zwiększająca,
+KFZ ze zwrotem od dostawcy); `POST /api/payments/bank/bw` tak samo zobowiązania (FZ, KFZ zwiększająca, KFS ze zwrotem
+dla klienta). Wszystko w jednym `Zapisz()`; każda odmowa = `400`, nic nie jest zapisane.
 
 ```bash
 curl -X POST http://localhost:5000/api/payments/bank/bp \
@@ -743,9 +743,11 @@ curl -X POST http://localhost:5000/api/payments/bank/bp \
 - `bankAccountId` albo `bankAccountSymbol` (rachunek nie ma symbolu w nexo: nazwa rachunku albo jego numer, z
   separatorami lub bez) oraz `contractorId` albo `contractorNIP` są wymagane przy rozliczaniu. Brak rachunku, kilka
   pasujących albo rachunek innego właściciela niż moja firma → `400` (bez „pierwszego z brzegu”).
-- Każdy dokument: FS/KFS z należnością (BP) albo FZ/KFZ ze zobowiązaniem (BW), płatnik rozrachunku = kontrahent wpłaty,
-  waluta rozrachunku = waluta rachunku, jedna rata, kwota ≤ pozostała do zapłaty. Suma `settlements` = `amount`
-  (nadpłata nie jest obsługiwana). Inny rodzaj dokumentu jest odrzucany z nazwy.
+- Każdy dokument: FS, KFS, FZ albo KFZ z należnością (BP) albo zobowiązaniem (BW), płatnik rozrachunku = kontrahent
+  wpłaty, waluta rozrachunku = waluta rachunku, jedna rata, kwota ≤ pozostała do zapłaty. Suma `settlements` = `amount`;
+  z `allowUnsettledRemainder: true` suma może być mniejsza, a reszta zostaje nierozliczona na operacji
+  (`unsettledAmount` w odpowiedzi). Kwota ponad saldo dokumentu jest odrzucana zawsze. Inny rodzaj dokumentu jest
+  odrzucany z nazwy.
 - `paymentDate` trafia do `Data` i `DataEfektywna`; data rozliczenia w nexo = późniejsza z dat powstania obu rozrachunków.
 - `title` jest ustawiany po rozliczeniach (nexo nadpisuje tytuł numerami rozliczonych dokumentów); bez `title` zostaje
   tytuł nexo.
@@ -761,7 +763,77 @@ curl -X POST http://localhost:5000/api/payments/bank/bp \
   (`DefaultBranch` / `AllowedBranches`) rozlicza tylko dokumenty oddziałów, które mu nadano.
 - Klient sprawdza `GET /api/documents/capabilities` → `bankSettlement`: starszy most zignorowałby `settlements` i
   zapisał nierozliczoną operację.
-- `GET /api/payments/bank` i `/bank/{id}` zwracają `settledDocuments` (wcześniej zawsze `[]`).
+- `GET /api/payments/bank` i `/bank/{id}` zwracają `settledDocuments` (wcześniej zawsze `[]`) oraz `unsettledAmount`
+  (ile zostało do rozliczenia), `source` (`manual`, `mt940`, `csv`, `online`, `custom`), `reconciled`,
+  `importedContractorName` i `counterpartyAccountNumber` (dane kontrahenta z wyciągu). Filtry: `amount` (dokładna
+  kwota) i `unsettledOnly=true`.
+
+### Rozliczenie istniejącej operacji bankowej (np. z zaimportowanego wyciągu)
+
+`POST /api/payments/bank/{id}/settlements` rozlicza operację, która już jest w nexo, dokumentami z `settlements`. Można
+rozliczać w kilku wywołaniach, aż do `unsettledAmount` operacji.
+
+```bash
+curl -X POST http://localhost:5000/api/payments/bank/4411/settlements \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer your-api-key" \
+  -d '{
+    "settlements": [
+      { "documentId": 812, "amount": 1000.00 },
+      { "documentId": 813, "amount": 499.99 }
+    ],
+    "externalReference": "ILUO-PAY-2022-0412",
+    "dryRun": true
+  }'
+```
+
+- Dokumenty jak wyżej (należności dla BP, zobowiązania dla BW, waluta operacji, jedna rata, kwota ≤ saldo dokumentu).
+  Suma ≤ `unsettledAmount` operacji; reszta zostaje nierozliczona.
+- Kontrahent: jeśli operacja go ma, każdy dokument musi być jego; `contractorId`/`contractorNIP` w żądaniu jest wtedy
+  opcjonalny, ale musi się zgadzać. Jeśli operacja z wyciągu nie ma kontrahenta, żądanie musi go podać (płatnik
+  dokumentów) i most przypisuje go operacji.
+- `TNR` (identyfikator transakcji z banku) i tytuł z wyciągu zostają bez zmian; `externalReference` trafia do opisu sesji
+  rozliczeniowej (`SesjaRozliczeniowa.Opis`). Ponowne użycie tego samego klucza → `409` z informacją, gdzie jest użyty.
+- `200`: operacja odczytana z nexo po zapisie: wszystkie rozliczenia (także wcześniejsze) i `unsettledAmount`.
+  `dryRun: true` → `200`, nic nie jest zapisane. `404`: nie ma takiej operacji.
+- Operacja bankowa w nexo nie należy do żadnego oddziału, więc istniejącą rozlicza tylko klucz całej firmy: bez
+  oddziałów albo taki, którego `DefaultBranch` + `AllowedBranches` obejmują wszystkie jednostki z
+  `GET /api/organization/branches` (centrala i każdy oddział, także usunięty; lista czytana przy każdym żądaniu). Klucz
+  z częścią oddziałów dostaje `403` z nazwą brakujących. Nowy oddział, którego klucz nie wymienia, znów daje `403`.
+
+### Rozliczenie dwóch dokumentów między sobą (kompensata, korekta)
+
+`POST /api/payments/settlements` rozlicza dwa dokumenty tego samego kontrahenta.
+
+```bash
+curl -X POST http://localhost:5000/api/payments/settlements \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer your-api-key" \
+  -d '{
+    "documentId": 812,
+    "againstDocumentId": 1907,
+    "amount": 1845.00,
+    "date": "2022-03-31",
+    "externalReference": "ILUO-KOMP-2022-07",
+    "dryRun": true
+  }'
+```
+
+- FS/KFS z FZ/KFZ → kompensata: dokument `Kompensata` w nexo, z numerem, wystawiony i zrealizowany w dniu `date`
+  (wymagana, nie wcześniej niż powstanie obu rozrachunków). W odpowiedzi `kind: "compensation"`, `compensationId`,
+  `compensationNumber`.
+- FS z KFS, FZ z KFZ → `kind: "correction"`: bezpośrednie rozliczenie rozrachunków, bez osobnego dokumentu. Datę
+  rozliczenia ustawia nexo (późniejsza z dat obu dokumentów), więc `date` jest odrzucana.
+- Zawsze: ten sam płatnik, jedna należność i jedno zobowiązanie, ta sama waluta, jedna rata, `amount` ≤ saldo każdego
+  z dokumentów. `externalReference` → opis kompensaty albo sesji rozliczeniowej; ponowne użycie → `409`.
+- `200`: oba dokumenty z saldem (`remainingAmount`) odczytanym z nexo po zapisie.
+- Czy nexo sam rozlicza KFS z fakturą przy zapisie korekty, zależy od parametru rozrachunków
+  `AutomatyczneRozliczanieRozrachunkowKorektDokumentowSprzedazy` (zakup: `…Zakupu`); wtedy ta korekta ma saldo 0 i
+  ten endpoint ją odrzuci jako rozliczoną.
+- Klient sprawdza `GET /api/documents/capabilities` → `bankOperationSettlement`, `documentSettlement`
+  (`documentSettlementKinds`) i `bankSettlementOptions` (`allowUnsettledRemainder`).
+- `GET /api/finance/bank-accounts` zwraca rachunki firmy z `symbol` = nazwa rachunku (wartość dla `bankAccountSymbol`),
+  numerem, walutą, bankiem, `isDefault` i `manualOperationsAllowed`; `ownOnly=false` dodaje rachunki kontrahentów.
 
 ## 🔬 Architektura i uwagi techniczne
 

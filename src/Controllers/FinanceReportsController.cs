@@ -257,61 +257,29 @@ public class FinanceReportsController : ControllerBase
     #region Bank Accounts
 
     /// <summary>
-    /// Get all bank accounts
+    /// Get the company's bank accounts
     /// </summary>
+    /// <remarks>
+    /// Typed (<see cref="BankAccountReader"/>). <c>symbol</c> is the account's name, the value <c>bankAccountSymbol</c>
+    /// takes in <c>/api/payments/bank</c>. <c>activeOnly</c> (default true): active accounts only. <c>ownOnly</c> (default
+    /// true): the company's own accounts only; false adds the contractors' accounts Nexo holds.
+    /// </remarks>
     [HttpGet("bank-accounts")]
     [ProducesResponseType(typeof(ApiResponse<List<BankAccountDto>>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<ApiResponse<List<BankAccountDto>>>> GetBankAccounts([FromQuery] bool? activeOnly = true)
+    public async Task<ActionResult<ApiResponse<List<BankAccountDto>>>> GetBankAccounts(
+        [FromQuery] bool? activeOnly = true,
+        [FromQuery] bool ownOnly = true)
     {
         try
         {
             var dtos = await _sferaService.ExecuteWithLockAsync(() =>
-            {
-                var rachunkiManager = _sferaService.GetManager("RachunkiBankowe");
-                if (rachunkiManager == null) return null;
-                var allRachunki = DynamicPropertyHelper.SafeGetAll((object)rachunkiManager);
-
-                if (activeOnly == true)
-                {
-                    var filteredRachunki = new List<object>();
-                    foreach (var r in allRachunki)
-                    {
-                        if (DynamicPropertyHelper.GetBool(r, "Aktywny"))
-                        {
-                            filteredRachunki.Add(r);
-                        }
-                    }
-                    allRachunki = filteredRachunki;
-                }
-
-                var result = new List<BankAccountDto>();
-                foreach (var r in allRachunki)
-                {
-                    result.Add(new BankAccountDto
-                    {
-                        Id = DynamicPropertyHelper.GetId(r),
-                        Symbol = DynamicPropertyHelper.GetString(r, "Symbol"),
-                        Name = DynamicPropertyHelper.GetString(r, "Nazwa"),
-                        AccountNumber = DynamicPropertyHelper.GetString(r, "NumerRachunku"),
-                        BankName = DynamicPropertyHelper.GetString(r, "NazwaBanku"),
-                        BankSwift = DynamicPropertyHelper.GetString(r, "Swift"),
-                        CurrencySymbol = DynamicPropertyHelper.GetString(r, "Waluta", "Symbol"),
-                        CurrentBalance = DynamicPropertyHelper.GetDecimal(r, "StanRachunku"),
-                        IsActive = DynamicPropertyHelper.GetBool(r, "Aktywny"),
-                        IsDefault = DynamicPropertyHelper.GetBool(r, "Domyslny")
-                    });
-                }
-                return result.OrderBy(b => b.Symbol).ToList();
-            });
-
-            if (dtos == null) return StatusCode(500, ApiResponse<List<BankAccountDto>>.Error("RachunkiBankowe manager not available"));
-
+                BankAccountReader.List(_sferaService.GetSfera(), activeOnly != false, ownOnly));
             return Ok(ApiResponse<List<BankAccountDto>>.Ok(dtos));
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting bank accounts");
-            return StatusCode(500, ApiResponse<List<BankAccountDto>>.Error("Error retrieving bank accounts", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<BankAccountDto>>.Error("Error retrieving bank accounts"));
         }
     }
 

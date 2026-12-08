@@ -10,8 +10,9 @@ namespace NexoSferaApi.Helpers;
 
 /// <summary>
 /// Creates a bank operation, BP (<c>Wplyw</c>) or BW, typed through <c>sfera.OperacjeBankowe().Utworz()</c>, and settles
-/// the documents the request names against it before the one <c>Zapisz()</c>. Every check runs before anything is
-/// saved; any refusal saves nothing.
+/// the documents the request names against it before the one <c>Zapisz()</c> (<see cref="Create"/>); or settles an
+/// existing one, for example imported from a statement, opened with <c>sfera.OperacjeBankowe().Znajdz</c>
+/// (<see cref="SettleExisting"/>). Every check runs before anything is saved; any refusal saves nothing.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -28,7 +29,16 @@ namespace NexoSferaApi.Helpers;
 /// <c>DataPowstania</c> (<c>SesjaRozliczeniowaBO</c>), and the operation's follows <c>PrzeplywFinansowy.Data</c>
 /// (<c>OperacjaBankowaBO.AktualizujRozrachunek</c>), so <c>Data</c> is the payment date. Each settlement rewrites
 /// <c>Tytul</c> from the settled documents (<c>AspektTytulemNaPodstawieRozliczen</c> → <c>OperacjaBankowaBO.PoleTytulem</c>),
-/// so a requested title is set after the last one.
+/// so a requested title is set after the last one, and an existing operation's title (from the statement) is put back.
+/// </para>
+/// <para>
+/// An existing operation's settlement reference goes to the settlement session (<c>IRozrachunek.SesjaRozliczeniowa</c>,
+/// the one <c>RozrachunekBO.Rozlicz</c> opens through <c>ZapewnijSesjeRozliczeniowa</c>), <c>SesjaRozliczeniowa.Opis</c>;
+/// Nexo writes that description itself only for a bank order (<c>DyspozycjaBankowa</c>). <c>TNR</c> holds the bank's
+/// transaction id of an imported operation and is never written there. A contractor set on an operation that had none
+/// reaches its settlement through <c>OperacjaBankowaBO.AktualizujRozrachunek</c> → <c>IKoordynatorRozrachunku.AktualizujPodmiot</c>,
+/// which Nexo skips for a payment form of a bank payment type; the writer refuses when the settlement's payer is not
+/// the contractor afterwards.
 /// </para>
 /// <para>Must run on the SDK thread.</para>
 /// </remarks>
@@ -53,14 +63,20 @@ public static class BankSettlementWriter
         /// <summary>The operations that already carry the request's <c>externalReference</c> (nothing saved).</summary>
         public IReadOnlyList<int> ExistingOperationIds { get; init; } = Array.Empty<int>();
 
+        /// <summary>A settlement's <c>externalReference</c> already used: where (nothing saved).</summary>
+        public IReadOnlyList<string> UsedReference { get; init; } = Array.Empty<string>();
+
+        /// <summary><see cref="SettleExisting"/>: there is no bank operation with the id.</summary>
+        public bool NotFound { get; init; }
+
         /// <summary>A dry run's settlements.</summary>
         public List<PlannedSettlement> Planned { get; } = new();
 
         /// <summary>A dry run: the operation as Nexo held it before it was discarded (no id), with <see cref="Planned"/>.</summary>
         public PaymentDto? Preview { get; init; }
 
-        public bool Conflict => ExistingOperationIds.Count > 0;
-        public bool Success => !Conflict && (DryRun || OperationId.HasValue) && Errors.Count == 0;
+        public bool Conflict => ExistingOperationIds.Count > 0 || UsedReference.Count > 0;
+        public bool Success => !Conflict && !NotFound && (DryRun || OperationId.HasValue) && Errors.Count == 0;
     }
 
     /// <summary>
@@ -93,7 +109,7 @@ public static class BankSettlementWriter
 
         var errors = new List<string>();
         var account = ResolveAccount(sfera, request, errors);
-        var contractor = ResolveContractor(sfera, request, errors);
+        var contractor = ResolveContractor(sfera, request.ContractorId, request.ContractorNIP, errors);
         var lines = (request.Settlements ?? new List<PaymentSettlementRequest>())
             .Select(s => (DocumentId: s.DocumentId!.Value, Amount: s.Amount!.Value))
             .ToList();
@@ -143,9 +159,10 @@ public static class BankSettlementWriter
         }
 
         var settled = new List<(int DocumentId, decimal Amount, decimal? RemainingAfter)>();
+        IRozrachunek? own = null;
         if (lines.Count > 0 && errors.Count == 0)
         {
-            Settle(sfera, operacja, lines, settled, errors, tag, logger);
+            own = Settle(sfera, operacja, lines, settled, errors, tag, logger);
         }
 
         // After the settlements: each one rewrote the title from the settled documents.
@@ -179,7 +196,7 @@ public static class BankSettlementWriter
             {
                 DryRun = true,
                 Message = $"Dry run: the {tag} passes every check; nothing was saved",
-                Preview = Preview(dane, income, planned),
+                Preview = Preview(dane, income, planned, Unsettled(own, dane)),
             };
             checkedOnly.Planned.AddRange(planned);
             return checkedOnly;
@@ -203,6 +220,255 @@ public static class BankSettlementWriter
     }
 
     /// <summary>
+    /// Settles the existing bank operation <paramref name="operationId"/> with the request's documents; saves unless
+    /// <see cref="SettleBankOperationRequest.DryRun"/>. The request has passed
+    /// <see cref="BankSettlementRules.CheckOperationRequest"/>. The operation's <c>TNR</c>, title and statement data stay
+    /// as they are; a contractor is set only on an operation that has none.
+    /// </summary>
+    public static Outcome SettleExisting(
+        Uchwyt sfera,
+        int operationId,
+        SettleBankOperationRequest request,
+        IReadOnlyCollection<string> grantedBranches,
+        ILogger logger)
+    {
+        var operation = ReadOperation(sfera, operationId);
+        if (operation == null)
+        {
+            return new Outcome { NotFound = true, Message = $"Bank operation with ID {operationId} not found" };
+        }
+
+        var tag = BankSettlementRules.Tag(operation.Income);
+        var reference = request.ExternalReference;
+        if (reference != null)
+        {
+            var used = FindSettlementReference(sfera, reference);
+            if (used.Count > 0)
+            {
+                return new Outcome
+                {
+                    UsedReference = used,
+                    Message = $"externalReference '{reference}' is already used ({string.Join("; ", used)}); nothing saved",
+                };
+            }
+        }
+
+        var errors = new List<string>();
+        var contractor = ResolveContractor(sfera, request.ContractorId, request.ContractorNIP, errors);
+        var named = request.ContractorId.HasValue || !string.IsNullOrWhiteSpace(request.ContractorNIP);
+        var lines = request.Settlements!
+            .Select(s => (DocumentId: s.DocumentId!.Value, Amount: s.Amount!.Value))
+            .ToList();
+        var facts = ReadFacts(sfera, lines.Select(l => l.DocumentId).ToList());
+
+        int? contractorId = null;
+        var assign = false;
+        if (!named || contractor != null)
+        {
+            var checkedOperation = BankSettlementRules.CheckOperation(operation, lines.Sum(l => l.Amount), contractor?.Id);
+            errors.AddRange(checkedOperation.Errors);
+            contractorId = checkedOperation.ContractorId;
+            assign = checkedOperation.Assign;
+        }
+
+        foreach (var line in lines)
+        {
+            if (!facts.TryGetValue(line.DocumentId, out var document))
+            {
+                errors.Add($"documentId {line.DocumentId}: not found.");
+                continue;
+            }
+
+            if (contractorId is int payer)
+            {
+                errors.AddRange(BankSettlementRules.CheckDocument(
+                    document, line.Amount, operation.Income, payer, operation.Currency, grantedBranches));
+            }
+        }
+
+        if (errors.Count > 0)
+        {
+            return Refused(tag, errors);
+        }
+
+        using IOperacjaBankowa operacja = sfera.OperacjeBankowe().Znajdz(o => o.Id == operationId);
+        if (operacja == null)
+        {
+            return new Outcome { NotFound = true, Message = $"Bank operation with ID {operationId} not found" };
+        }
+
+        OperacjaBankowa dane = operacja.Dane;
+        // Before the settlement is opened: it wires AspektTytulemNaPodstawieRozliczen, and each settlement then rewrites
+        // the title from the settled documents (TytulemStringBuilder.Build), replacing the statement's.
+        var title = dane.Tytul;
+        if (assign) dane.Kontrahent = contractor;
+
+        var settled = new List<(int DocumentId, decimal Amount, decimal? RemainingAfter)>();
+        var own = Settle(sfera, operacja, lines, settled, errors, tag, logger);
+        if (!string.Equals(dane.Tytul, title, StringComparison.Ordinal)) dane.Tytul = title;
+
+        if (own != null && assign)
+        {
+            var payerId = SdkMember.Read<int?>(() => own.Dane.Podmiot?.Id, null);
+            if (payerId != contractor!.Id)
+            {
+                errors.Add($"contractor: Nexo did not carry contractor {contractor.Id} to the {tag}'s settlement " +
+                           $"(its payer is {payerId?.ToString(CultureInfo.InvariantCulture) ?? "none"}); assign it in Subiekt and retry.");
+            }
+        }
+
+        if (own != null && reference != null && errors.Count == 0)
+        {
+            var session = own.SesjaRozliczeniowa;
+            if (session == null) errors.Add("externalReference: Nexo opened no settlement session to hold it.");
+            else session.Dane.Opis = reference;
+        }
+
+        if (errors.Count > 0)
+        {
+            return Refused(tag, errors);
+        }
+
+        if (request.DryRun)
+        {
+            var pending = SdkErrors.Of(operacja);
+            if (pending.Count > 0)
+            {
+                var refused = new Outcome { Message = $"Dry run: Nexo reports errors on the {tag}; nothing was saved" };
+                refused.Errors.AddRange(pending);
+                return refused;
+            }
+
+            var planned = settled
+                .Select(s => new PlannedSettlement(
+                    s.DocumentId, facts[s.DocumentId].Symbol, facts[s.DocumentId].Number, s.Amount, s.RemainingAfter))
+                .ToList();
+            // What Nexo holds now, read in SQL (nothing saved), with this request's settlements added.
+            var preview = BankOperationReader.Get(sfera, operationId);
+            if (preview != null)
+            {
+                preview.SettledDocuments.AddRange(planned.Select(Planned));
+                preview.UnsettledAmount = Unsettled(own, dane);
+                if (assign)
+                {
+                    preview.ContractorId = contractor!.Id;
+                    preview.ContractorName = SdkMember.Text(() => contractor.NazwaSkrocona);
+                    preview.ContractorNIP = SdkMember.Text(() => contractor.NIP);
+                }
+            }
+
+            var checkedOnly = new Outcome
+            {
+                DryRun = true,
+                Message = $"Dry run: the settlement of {tag} {operationId} passes every check; nothing was saved",
+                Preview = preview,
+            };
+            checkedOnly.Planned.AddRange(planned);
+            return checkedOnly;
+        }
+
+        if (!operacja.Zapisz())
+        {
+            var refused = new Outcome { Message = $"Nexo refused the settlement of {tag} {operationId}; nothing saved" };
+            refused.Errors.AddRange(SdkErrors.Of(operacja));
+            if (refused.Errors.Count == 0)
+            {
+                refused.Errors.Add("Nexo refused the save without naming a reason");
+            }
+
+            return refused;
+        }
+
+        logger.LogInformation("[{Tag}] Settled bank operation {Id} with {Count} document(s), {Amount}",
+            tag, operationId, settled.Count, settled.Sum(s => s.Amount).ToString("0.00", CultureInfo.InvariantCulture));
+        return new Outcome
+        {
+            OperationId = operationId,
+            Message = $"Bank operation {tag} {operationId} settled with {settled.Count} document(s)",
+        };
+    }
+
+    /// <summary>
+    /// Where a settlement reference is already used: a compensation (<c>Kompensata.Opis</c>) or a settlement session
+    /// (<c>SesjaRozliczeniowa.Opis</c>) and the payments and documents it settled. Empty when nowhere. The collation may
+    /// ignore case. Throws when the search fails, so a failed search is never read as "unused".
+    /// </summary>
+    internal static List<string> FindSettlementReference(Uchwyt sfera, string reference)
+    {
+        var used = sfera.Kompensaty().Dane.Wszystkie()
+            .Where(k => k.Opis == reference)
+            .OrderBy(k => k.Id)
+            .Select(k => new { k.Id, Number = k.Sygnatura.PelnaSygnatura })
+            .Take(ReferenceLimit)
+            .ToList()
+            .Select(k => $"compensation {k.Id} ({k.Number})")
+            .ToList();
+
+        var sessionIds = sfera.SesjeRozliczeniowe().Dane.Wszystkie()
+            .Where(s => s.Opis == reference)
+            .OrderBy(s => s.Id)
+            .Select(s => s.Id)
+            .Take(ReferenceLimit)
+            .ToList();
+        if (sessionIds.Count == 0) return used;
+
+        var parties = sfera.SesjeRozliczeniowe().Dane.Wszystkie()
+            .Where(s => sessionIds.Contains(s.Id))
+            .SelectMany(s => s.Rozliczenia
+                .SelectMany(r => r.Pozycje)
+                .Select(p => new SessionPartyRow
+                {
+                    SessionId = s.Id,
+                    PaymentId = p.PozycjaHarmonogramuRozrachunku.Rozrachunek.PrzeplywFinansowy == null
+                        ? (int?)null
+                        : p.PozycjaHarmonogramuRozrachunku.Rozrachunek.PrzeplywFinansowy.Id,
+                    DocumentId = p.PozycjaHarmonogramuRozrachunku.Rozrachunek.Dokument == null
+                        ? (int?)null
+                        : p.PozycjaHarmonogramuRozrachunku.Rozrachunek.Dokument.Id,
+                }))
+            .ToList();
+
+        foreach (var sessionId in sessionIds)
+        {
+            var mine = parties.Where(p => p.SessionId == sessionId).ToList();
+            var payments = mine.Where(p => p.PaymentId.HasValue).Select(p => p.PaymentId!.Value).Distinct().OrderBy(i => i).ToList();
+            var documents = mine.Where(p => p.DocumentId.HasValue).Select(p => p.DocumentId!.Value).Distinct().OrderBy(i => i).ToList();
+            var described = new List<string>();
+            if (payments.Count > 0) described.Add($"payment {string.Join(", ", payments)}");
+            if (documents.Count > 0) described.Add($"documents {string.Join(", ", documents)}");
+            used.Add(described.Count == 0
+                ? $"settlement session {sessionId}"
+                : $"settlement session {sessionId}: {string.Join("; ", described)}");
+        }
+
+        return used;
+    }
+
+    /// <summary>What <see cref="BankSettlementRules.CheckOperation"/> needs of an existing operation, read in SQL.</summary>
+    private static BankSettlementRules.OperationFacts? ReadOperation(Uchwyt sfera, int id)
+    {
+        var row = sfera.OperacjeBankowe().Dane.Wszystkie()
+            .Where(o => o.Id == id)
+            .Select(o => new OperationRow
+            {
+                Id = o.Id,
+                Income = o.Wplyw,
+                Amount = o.Kwota,
+                Currency = o.Waluta == null ? null : o.Waluta.Symbol,
+                ContractorId = o.Kontrahent == null ? (int?)null : o.Kontrahent.Id,
+                ContractorName = o.Kontrahent == null ? null : o.Kontrahent.NazwaSkrocona,
+                Remaining = o.Rozrachunek == null ? (decimal?)null : o.Rozrachunek.KwotaPozostala,
+                Installments = o.Rozrachunek == null ? 0 : o.Rozrachunek.Pozycje.Count(),
+            })
+            .FirstOrDefault();
+        return row == null
+            ? null
+            : new BankSettlementRules.OperationFacts(
+                row.Id, row.Income, row.Amount, row.Currency, row.ContractorId, row.ContractorName, row.Remaining,
+                row.Installments);
+    }
+
+    /// <summary>
     /// The bank operations whose <c>TNR</c> is <paramref name="reference"/>, by id. The collation may ignore case, so a
     /// reference that differs only in case is a conflict too. Throws when the search fails.
     /// </summary>
@@ -214,7 +480,8 @@ public static class BankSettlementWriter
             .Take(ReferenceLimit)
             .ToList();
 
-    private static void Settle(
+    /// <summary>Settles each line against the operation's own settlement; returns it (null when Nexo made none).</summary>
+    private static IRozrachunek? Settle(
         Uchwyt sfera,
         IOperacjaBankowa operacja,
         List<(int DocumentId, decimal Amount)> lines,
@@ -232,7 +499,7 @@ public static class BankSettlementWriter
         if (own == null)
         {
             errors.Add($"Nexo created no settlement (rozrachunek) for the {tag}, so it cannot settle documents.");
-            return;
+            return null;
         }
 
         // These entities are only read. Rozlicz loads the document's settlement again by id into the operation's own
@@ -262,7 +529,13 @@ public static class BankSettlementWriter
                 errors.Add($"documentId {documentId}: Nexo refused the settlement: {ex.Message}");
             }
         }
+
+        return own;
     }
+
+    /// <summary>What is left to settle on the operation in memory: its settlement's open balance, else its amount.</summary>
+    private static decimal? Unsettled(IRozrachunek? own, OperacjaBankowa dane) =>
+        own == null ? dane.Kwota : SdkMember.Read<decimal?>(() => own.Dane.KwotaPozostala, null);
 
     /// <summary>
     /// The document's open balance after <paramref name="rozliczenie"/>, read from the copy of its settlement that Nexo
@@ -270,7 +543,7 @@ public static class BankSettlementWriter
     /// <c>RozrachunekBO.KwotaPozostalaOfPozycjaHarmonogramuRozrachunkuChanged</c>). The caller's entity keeps the balance
     /// from before.
     /// </summary>
-    private static decimal? RemainingAfter(Rozliczenie rozliczenie, int settlementId) =>
+    internal static decimal? RemainingAfter(Rozliczenie rozliczenie, int settlementId) =>
         SdkMember.Read<decimal?>(
             () => rozliczenie.Pozycje
                 .Select(p => p.PozycjaHarmonogramuRozrachunku?.Rozrachunek)
@@ -281,7 +554,7 @@ public static class BankSettlementWriter
     /// One SQL query for the documents to settle: what <see cref="BankSettlementRules.CheckDocument"/> needs, read from the
     /// database: entities the shared context loaded earlier keep the values they had then, e.g. before a later save.
     /// </summary>
-    private static Dictionary<int, BankSettlementRules.DocumentFacts> ReadFacts(Uchwyt sfera, List<int> ids) =>
+    internal static Dictionary<int, BankSettlementRules.DocumentFacts> ReadFacts(Uchwyt sfera, List<int> ids) =>
         sfera.Dokumenty().Dane.Wszystkie()
             .Where(d => ids.Contains(d.Id))
             .Select(d => new FactsRow
@@ -298,13 +571,14 @@ public static class BankSettlementWriter
                 Installments = d.Rozrachunek == null ? 0 : d.Rozrachunek.Pozycje.Count(),
                 Currency = d.Rozrachunek == null || d.Rozrachunek.Waluta == null ? null : d.Rozrachunek.Waluta.Symbol,
                 Branch = d.MiejsceWprowadzenia == null ? null : d.MiejsceWprowadzenia.Symbol,
+                Arose = d.Rozrachunek == null ? (DateTime?)null : d.Rozrachunek.DataPowstania,
             })
             .ToList()
             .ToDictionary(
                 r => r.Id,
                 r => new BankSettlementRules.DocumentFacts(
                     r.Id, r.Symbol, r.Number, r.Canceled, r.SettlementId, r.SettlementType, r.PayerId, r.PayerName,
-                    r.Remaining, r.Installments, r.Currency, OrganizationUnits.Symbol(r.Branch)));
+                    r.Remaining, r.Installments, r.Currency, OrganizationUnits.Symbol(r.Branch), r.Arose));
 
     /// <summary>
     /// The company's own bank account (<c>Wlasciciel</c> is <c>PodmiotMojaFirma</c>) by id, or by
@@ -366,20 +640,20 @@ public static class BankSettlementWriter
         return account;
     }
 
-    /// <summary>The contractor by id, or the single one with the NIP (raw or without separators).</summary>
-    private static Podmiot? ResolveContractor(Uchwyt sfera, CreatePaymentRequest request, List<string> errors)
+    /// <summary>The contractor by id, or the single one with the NIP (raw or without separators); null when neither is sent.</summary>
+    private static Podmiot? ResolveContractor(Uchwyt sfera, int? id, string? nip, List<string> errors)
     {
         var podmioty = sfera.Podmioty().Dane.Wszystkie();
-        if (request.ContractorId is int contractorId)
+        if (id is int contractorId)
         {
             var byId = podmioty.FirstOrDefault(p => p.Id == contractorId);
             if (byId == null) errors.Add($"contractorId: contractor {contractorId} not found.");
             return byId;
         }
 
-        if (string.IsNullOrWhiteSpace(request.ContractorNIP)) return null;
+        if (string.IsNullOrWhiteSpace(nip)) return null;
 
-        var raw = request.ContractorNIP.Trim();
+        var raw = nip.Trim();
         var compact = new string(raw.Where(char.IsLetterOrDigit).ToArray());
         var matches = podmioty.Where(p => p.NIP == raw || p.NIP == compact).OrderBy(p => p.Id).Take(3).ToList();
         if (matches.Count == 1) return matches[0];
@@ -391,7 +665,7 @@ public static class BankSettlementWriter
     }
 
     /// <summary>The unsaved operation as Nexo holds it in memory: what <c>POST</c> would create, without an id.</summary>
-    private static PaymentDto Preview(OperacjaBankowa dane, bool income, List<PlannedSettlement> planned)
+    private static PaymentDto Preview(OperacjaBankowa dane, bool income, List<PlannedSettlement> planned, decimal? unsettled)
     {
         var account = SdkMember.Read(() => dane.Rachunek, null);
         var contractor = SdkMember.Read(() => dane.Kontrahent, null);
@@ -410,16 +684,20 @@ public static class BankSettlementWriter
             BankAccountNumber = account == null ? null : SdkMember.Text(() => account.Numer),
             Title = SdkMember.Text(() => dane.Tytul),
             ExternalReference = string.IsNullOrEmpty(dane.TNR) ? null : dane.TNR,
-            SettledDocuments = planned.Select(p => new SettledDocumentDto
-            {
-                DocumentId = p.DocumentId,
-                DocumentNumber = p.Number,
-                DocumentSymbol = p.Symbol,
-                SettledAmount = p.Amount,
-                RemainingAmount = p.RemainingAfter,
-            }).ToList(),
+            UnsettledAmount = unsettled,
+            Source = BankOperationReader.SourceName(dane.ZrodloOperacji),
+            SettledDocuments = planned.Select(Planned).ToList(),
         };
     }
+
+    private static SettledDocumentDto Planned(PlannedSettlement planned) => new()
+    {
+        DocumentId = planned.DocumentId,
+        DocumentNumber = planned.Number,
+        DocumentSymbol = planned.Symbol,
+        SettledAmount = planned.Amount,
+        RemainingAmount = planned.RemainingAfter,
+    };
 
     private static Outcome Refused(string tag, List<string> errors)
     {
@@ -443,5 +721,27 @@ public static class BankSettlementWriter
         public int Installments { get; set; }
         public string? Currency { get; set; }
         public string? Branch { get; set; }
+        public DateTime? Arose { get; set; }
+    }
+
+    /// <summary>Raw values of one existing bank operation, read in SQL.</summary>
+    private sealed class OperationRow
+    {
+        public int Id { get; set; }
+        public bool Income { get; set; }
+        public decimal Amount { get; set; }
+        public string? Currency { get; set; }
+        public int? ContractorId { get; set; }
+        public string? ContractorName { get; set; }
+        public decimal? Remaining { get; set; }
+        public int Installments { get; set; }
+    }
+
+    /// <summary>One party of a settlement session, read in SQL.</summary>
+    private sealed class SessionPartyRow
+    {
+        public int SessionId { get; set; }
+        public int? PaymentId { get; set; }
+        public int? DocumentId { get; set; }
     }
 }
