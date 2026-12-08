@@ -221,15 +221,31 @@ public sealed class DocumentPaymentTermsRulesTests
     }
 
     [Fact]
-    public void ADocumentInABranchTheKeyWasNotGrantedIsRefused()
+    public void ADocumentInABranchTheKeyWasNotGrantedIsAnsweredAsAMissingOne()
     {
         var granted = new[] { "IT" };
-        var expected = "documentId 12 (FZ 2022/02/8): it is in branch DMs, which this API key was not granted (granted: IT).";
 
-        Assert.Equal(expected, Rules.CheckBranch(PaidAtIssue(), granted));
-        Assert.Contains(expected, Rules.CheckDocument(PaidAtIssue(), granted));
-        Assert.Null(Rules.CheckBranch(PaidAtIssue(), new[] { "DMs", "IT" }));
-        Assert.Null(Rules.CheckBranch(PaidAtIssue(branch: null), NoBranches));
+        Assert.False(Rules.Accessible(PaidAtIssue(), granted));
+        Assert.False(Rules.Accessible(PaidAtIssue(branch: null), granted));
+        Assert.True(Rules.Accessible(PaidAtIssue(), new[] { "DMs", "IT" }));
+        Assert.True(Rules.Accessible(PaidAtIssue(branch: null), NoBranches));
+        Assert.Equal(
+            new[] { "documentId 12: not found, or not in a branch this API key was granted." },
+            Rules.CheckDocument(PaidAtIssue(), granted));
+    }
+
+    [Fact]
+    public void ADocumentOutsideTheKeysBranchesRevealsNothingOnPaymentTerms()
+    {
+        // Cancelled, fiscal, in EUR, a sales invoice sent to KSeF, settled by a compensation: none of it is said.
+        var links = new[] { new Rules.Link(DocumentSettlement, 1, 402, Rules.Compensation, 1742.20m, new[] { 991 }) };
+        var errors = Rules.CheckDocument(
+            PaidAtIssue(symbol: "FS", canceled: true, fromFiscalDevice: true, currency: "EUR",
+                ksefNumber: "5260001246-20260210-ABC", ksefStatus: "PrzyjetoWKsef", links: links),
+            new[] { "IT" });
+
+        Assert.Equal(new[] { "documentId 12: not found, or not in a branch this API key was granted." }, errors);
+        Assert.DoesNotContain(errors, e => e.Contains("2022/02/8") || e.Contains("DMs") || e.Contains("KSeF"));
     }
 
     [Fact]
