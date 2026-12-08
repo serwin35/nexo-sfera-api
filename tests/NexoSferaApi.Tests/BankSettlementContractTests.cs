@@ -118,6 +118,17 @@ public sealed class BankSettlementContractTests(NexoApiFactory factory) : IClass
     }
 
     [Fact]
+    public async Task ABranchKeyCannotSettleAnExistingOperation()
+    {
+        var response = await Post("/api/payments/bank/4411/settlements",
+            "{\"settlements\":[{\"documentId\":12,\"amount\":10}]}", NexoApiFactory.BranchesApiKey);
+        var json = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Contains("an API key limited to branches (DMs, IT) cannot settle an existing one", json);
+    }
+
+    [Fact]
     public async Task SettlingADocumentAgainstItselfIsRefusedBeforeNexo()
     {
         var response = await Post("/api/payments/settlements", "{\"documentId\":12,\"againstDocumentId\":12,\"amount\":10}");
@@ -127,13 +138,13 @@ public sealed class BankSettlementContractTests(NexoApiFactory factory) : IClass
         Assert.Contains("againstDocumentId: must be another document than documentId.", json);
     }
 
-    private Task<HttpResponseMessage> Post(string path, string json) =>
-        Client().PostAsync(path, new StringContent(json, Encoding.UTF8, "application/json"));
+    private Task<HttpResponseMessage> Post(string path, string json, string apiKey = NexoApiFactory.ApiKey) =>
+        Client(apiKey).PostAsync(path, new StringContent(json, Encoding.UTF8, "application/json"));
 
-    private HttpClient Client()
+    private HttpClient Client(string apiKey = NexoApiFactory.ApiKey)
     {
         var client = factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", NexoApiFactory.ApiKey);
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
         return client;
     }
 }

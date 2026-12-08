@@ -551,22 +551,34 @@ public class PaymentsController : ControllerBase
     /// assigned to it. <c>externalReference</c> is stored in the settlement session's description, never in <c>TNR</c>
     /// (the bank's transaction id); the operation's title stays the statement's. <c>dryRun</c> checks and saves nothing.
     /// 200: settled, the operation read back from Nexo (every settlement, <c>unsettledAmount</c>); or a dry run. 400:
-    /// refused, nothing saved. 404: no such operation. 409: <c>externalReference</c> is already used.
+    /// refused, nothing saved. 403: the API key is limited to branches (<c>DefaultBranch</c>/<c>AllowedBranches</c>): a
+    /// bank operation belongs to no branch in Nexo (<c>PrzeplywFinansowy</c> has no <c>MiejsceWprowadzenia</c>), so only a
+    /// key of the whole company settles one that exists; checked before Nexo is read. 404: no such operation. 409:
+    /// <c>externalReference</c> is already used.
     /// </remarks>
     [HttpPost("bank/{id:int}/settlements")]
     [ProducesResponseType(typeof(ApiResponse<PaymentDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<PaymentDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<PaymentDto>), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ApiResponse<PaymentDto>), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ApiResponse<PaymentDto>), StatusCodes.Status409Conflict)]
     public async Task<ActionResult<ApiResponse<PaymentDto>>> SettleBankOperation(int id, [FromBody] SettleBankOperationRequest request)
     {
+        var grantedBranches = RequestBranch.Granted(User);
+        if (grantedBranches.Count > 0)
+        {
+            // Before any read, so a branch key learns nothing about the company's operations from 404 against 400.
+            return StatusCode(StatusCodes.Status403Forbidden, ApiResponse<PaymentDto>.Error(
+                "A bank operation belongs to no branch in Nexo; an API key limited to branches " +
+                $"({string.Join(", ", grantedBranches)}) cannot settle an existing one. Use a key of the whole company."));
+        }
+
         var invalid = BankSettlementRules.CheckOperationRequest(request);
         if (invalid.Count > 0)
         {
             return BadRequest(ApiResponse<PaymentDto>.Error($"Invalid settlement of bank operation {id}; nothing was saved", invalid));
         }
 
-        var grantedBranches = RequestBranch.Granted(User);
         try
         {
             var (outcome, dto) = await _sferaService.ExecuteWithLockAsync<(BankSettlementWriter.Outcome Outcome, PaymentDto? Dto)>(() =>

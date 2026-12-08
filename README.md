@@ -796,6 +796,8 @@ curl -X POST http://localhost:5000/api/payments/bank/4411/settlements \
   rozliczeniowej (`SesjaRozliczeniowa.Opis`). Ponowne użycie tego samego klucza → `409` z informacją, gdzie jest użyty.
 - `200`: operacja odczytana z nexo po zapisie: wszystkie rozliczenia (także wcześniejsze) i `unsettledAmount`.
   `dryRun: true` → `200`, nic nie jest zapisane. `404`: nie ma takiej operacji.
+- Klucz API ograniczony do oddziałów (`DefaultBranch` / `AllowedBranches`) dostaje `403`: operacja bankowa w nexo nie
+  należy do żadnego oddziału, więc istniejącą rozlicza tylko klucz całej firmy.
 
 ### Rozliczenie dwóch dokumentów między sobą (kompensata, korekta)
 
