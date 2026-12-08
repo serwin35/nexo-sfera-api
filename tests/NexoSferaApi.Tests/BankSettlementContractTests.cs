@@ -117,15 +117,20 @@ public sealed class BankSettlementContractTests(NexoApiFactory factory) : IClass
         Assert.Contains("settlements: required, at least one document.", json);
     }
 
+    /// <remarks>
+    /// The factory's SDK stand-in returns nothing, so the company's branches cannot be read: a key with branches is
+    /// refused (fail closed). Which keys cover every branch is in <see cref="ExistingSettlementRulesTests"/>.
+    /// </remarks>
     [Fact]
-    public async Task ABranchKeyCannotSettleAnExistingOperation()
+    public async Task ABranchKeyCannotSettleAnExistingOperationWhenTheBranchesAreUnknown()
     {
         var response = await Post("/api/payments/bank/4411/settlements",
             "{\"settlements\":[{\"documentId\":12,\"amount\":10}]}", NexoApiFactory.BranchesApiKey);
         var json = await response.Content.ReadAsStringAsync();
 
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
-        Assert.Contains("an API key limited to branches (DMs, IT) cannot settle an existing one", json);
+        Assert.Contains("only a key of the whole company settles an existing one; this API key is limited to DMs, IT " +
+                        "and the company's branches could not be read.", json);
     }
 
     [Fact]

@@ -140,6 +140,48 @@ public sealed class ExistingSettlementRulesTests
     }
 
     [Fact]
+    public void AKeyWithoutBranchesActsForTheWholeCompany()
+    {
+        Assert.True(RequestBranch.CoversCompany(Array.Empty<string>(), null, out var missing));
+        Assert.Empty(missing);
+    }
+
+    [Fact]
+    public void AKeyGrantedEveryBranchActsForTheWholeCompany()
+    {
+        Assert.True(RequestBranch.CoversCompany(new[] { "IT", "DMs" }, new[] { "DMs", "IT" }, out var missing));
+        Assert.Empty(missing);
+    }
+
+    [Fact]
+    public void AKeyGrantedSomeBranchesDoesNot()
+    {
+        Assert.False(RequestBranch.CoversCompany(new[] { "DMs" }, new[] { "DMs", "IT" }, out var missing));
+        Assert.Equal(new[] { "IT" }, missing);
+    }
+
+    [Fact]
+    public void ABranchAddedLaterAndNotGrantedLimitsTheKeyAgain()
+    {
+        Assert.False(RequestBranch.CoversCompany(new[] { "DMs", "IT" }, new[] { "DMs", "IT", "WAW" }, out var missing));
+        Assert.Equal(new[] { "WAW" }, missing);
+    }
+
+    [Fact]
+    public void BranchesAreMatchedExactlyAndAnUnknownListNeverCovers()
+    {
+        Assert.False(RequestBranch.CoversCompany(new[] { "dms", "IT" }, new[] { "DMs", "IT" }, out var caseMissing));
+        Assert.Equal(new[] { "DMs" }, caseMissing);
+
+        Assert.False(RequestBranch.CoversCompany(new[] { "DMs", "IT" }, new[] { "DMs", null }, out var unnamed));
+        Assert.Equal(new[] { "(a unit without a symbol)" }, unnamed);
+
+        Assert.False(RequestBranch.CoversCompany(new[] { "DMs" }, null, out var unknown));
+        Assert.Empty(unknown);
+        Assert.False(RequestBranch.CoversCompany(new[] { "DMs" }, Array.Empty<string?>(), out _));
+    }
+
+    [Fact]
     public void ADocumentPairNamesTwoDocumentsAndAnAmountInCents()
     {
         var errors = BankSettlementRules.CheckDocumentsRequest(new SettleDocumentsRequest { DocumentId = 12, AgainstDocumentId = 12, Amount = 0.001m });

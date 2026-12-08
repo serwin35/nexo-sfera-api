@@ -16,9 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   operation's contractor must be each document's payer; one without a contractor takes it from the request and gets it
   assigned (refused if Nexo does not carry it to the settlement). `TNR` and the statement's title are left as they are
   (each settlement rewrites `Tytul`, which is put back); `externalReference` goes to `SesjaRozliczeniowa.Opis`. 200 returns
-  the operation read back with every settlement and `unsettledAmount`; 404 no operation; 409 reference used. An API key
-  limited to branches gets 403 before anything is read: a bank operation belongs to no branch in Nexo, so only a key of
-  the whole company settles an existing one.
+  the operation read back with every settlement and `unsettledAmount`; 404 no operation; 409 reference used. A bank
+  operation belongs to no branch in Nexo, so only a key of the whole company settles an existing one: a key without
+  branches, or one whose `DefaultBranch` and `AllowedBranches` cover every unit Nexo lists (head office and every
+  branch, as `GET /api/organization/branches`, read per request). Any other key gets 403, naming the missing branches,
+  before the operation is read; a branch added later and not granted makes the key limited again.
 - `POST /api/payments/settlements` settles two documents of one contractor against each other. FS/KFS with FZ/KFZ is a
   compensation, Nexo's numbered `Kompensata` (`sfera.Kompensaty().Utworz()`, `Podmiot`, `DataWystawienia`, `Opis`,
   `DodajPozycjeKompensaty` for both, `Zrealizuj(date)`), `date` required and not before either settlement arose. FS

@@ -551,9 +551,11 @@ public class PaymentsController : ControllerBase
     /// assigned to it. <c>externalReference</c> is stored in the settlement session's description, never in <c>TNR</c>
     /// (the bank's transaction id); the operation's title stays the statement's. <c>dryRun</c> checks and saves nothing.
     /// 200: settled, the operation read back from Nexo (every settlement, <c>unsettledAmount</c>); or a dry run. 400:
-    /// refused, nothing saved. 403: the API key is limited to branches (<c>DefaultBranch</c>/<c>AllowedBranches</c>): a
-    /// bank operation belongs to no branch in Nexo (<c>PrzeplywFinansowy</c> has no <c>MiejsceWprowadzenia</c>), so only a
-    /// key of the whole company settles one that exists; checked before Nexo is read. 404: no such operation. 409:
+    /// refused, nothing saved. 403: the API key is limited to some branches: a bank operation belongs to no branch in Nexo
+    /// (<c>PrzeplywFinansowy</c> has no <c>MiejsceWprowadzenia</c>), so only a key of the whole company settles one that
+    /// exists: a key without branches, or one whose <c>DefaultBranch</c> and <c>AllowedBranches</c> cover every unit Nexo
+    /// lists (<see cref="RequestBranch.CoversCompany"/>, read when the request comes; a branch added later and not granted
+    /// makes the key limited again). Checked before the operation is read. 404: no such operation. 409:
     /// <c>externalReference</c> is already used.
     /// </remarks>
     [HttpPost("bank/{id:int}/settlements")]
@@ -567,10 +569,28 @@ public class PaymentsController : ControllerBase
         var grantedBranches = RequestBranch.Granted(User);
         if (grantedBranches.Count > 0)
         {
-            // Before any read, so a branch key learns nothing about the company's operations from 404 against 400.
-            return StatusCode(StatusCodes.Status403Forbidden, ApiResponse<PaymentDto>.Error(
-                "A bank operation belongs to no branch in Nexo; an API key limited to branches " +
-                $"({string.Join(", ", grantedBranches)}) cannot settle an existing one. Use a key of the whole company."));
+            // Before the operation is read, so a limited key learns nothing about the company's operations from 404/400.
+            List<string?>? units;
+            try
+            {
+                units = await _sferaService.ExecuteWithLockAsync(() =>
+                    OrganizationUnits.ReadAll(_sferaService.GetSfera()).Select(u => u.Symbol).ToList());
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error reading the company's branches to settle bank operation {Id}", id);
+                return StatusCode(500, ApiResponse<PaymentDto>.Error($"Error settling bank operation {id}"));
+            }
+
+            if (!RequestBranch.CoversCompany(grantedBranches, units, out var missing))
+            {
+                var reason = missing.Count > 0
+                    ? $"it is not granted {string.Join(", ", missing)}"
+                    : "the company's branches could not be read";
+                return StatusCode(StatusCodes.Status403Forbidden, ApiResponse<PaymentDto>.Error(
+                    "A bank operation belongs to no branch in Nexo, so only a key of the whole company settles an existing " +
+                    $"one; this API key is limited to {string.Join(", ", grantedBranches)} and {reason}."));
+            }
         }
 
         var invalid = BankSettlementRules.CheckOperationRequest(request);
