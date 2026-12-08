@@ -544,6 +544,12 @@ public class DocumentCapabilitiesDto
 
     /// <summary><c>compensation</c> (FS/KFS with FZ/KFZ, a Nexo <c>Kompensata</c>) and <c>correction</c> (FS with KFS, FZ with KFZ).</summary>
     public IReadOnlyList<string> DocumentSettlementKinds { get; set; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Optional fields of <see cref="DocumentSettlement"/>: <c>receivables</c> and <c>payables</c>, one compensation of
+    /// several documents of one contractor. A bridge without them takes one pair only.
+    /// </summary>
+    public IReadOnlyList<string> DocumentSettlementOptions { get; set; } = Array.Empty<string>();
 }
 
 /// <summary>Outcome of POST /api/documents/{id}/recalculate-from-gross.</summary>

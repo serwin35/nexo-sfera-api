@@ -69,7 +69,8 @@ public class PaymentDto
 }
 
 /// <summary>
-/// Result of <c>POST /api/payments/settlements</c>: two documents settled against each other.
+/// Result of <c>POST /api/payments/settlements</c>: documents settled against each other, a pair or one compensation of
+/// several documents.
 /// </summary>
 public class DocumentPairSettlementDto
 {
@@ -82,7 +83,10 @@ public class DocumentPairSettlementDto
     /// <summary>The compensation's number (<c>Kompensata.Sygnatura.PelnaSygnatura</c>); null for a correction or in a dry run.</summary>
     public string? CompensationNumber { get; set; }
 
-    /// <summary>The amount settled on each document.</summary>
+    /// <summary>
+    /// A pair: the amount settled on each of the two. A compensation of several documents: each side's total, equal on
+    /// both; <see cref="Documents"/> gives each document's own amount.
+    /// </summary>
     public decimal Amount { get; set; }
 
     /// <summary>The settlement date Nexo set; null in a dry run.</summary>
@@ -91,7 +95,11 @@ public class DocumentPairSettlementDto
     /// <summary>The client's reference (<c>externalReference</c>).</summary>
     public string? ExternalReference { get; set; }
 
-    /// <summary>Both documents, with the open balance read from Nexo after the save (in a dry run: after settling in memory).</summary>
+    /// <summary>
+    /// Every document (a pair: in the request's order; a compensation of several: receivables, then payables, each in the
+    /// request's order), with the amount settled on it and its open balance read from Nexo after the save (in a dry run:
+    /// its balance less that amount).
+    /// </summary>
     public List<SettledDocumentDto> Documents { get; set; } = new();
 }
 

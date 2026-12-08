@@ -800,8 +800,10 @@ public class DocumentsController : ControllerBase
     /// <c>dryRun</c>); a bridge without the entry refuses settling or ignores those fields. <c>bankSettlementOptions</c>
     /// names their optional fields (<c>allowUnsettledRemainder</c>; a bridge without it refuses amounts that add up to less
     /// than the payment). <c>bankOperationSettlement</c> lists the endpoint that settles an existing bank operation, and
-    /// <c>documentSettlement</c> the one that settles two documents against each other (<c>documentSettlementKinds</c>);
-    /// a bridge without them has no such endpoint (404).
+    /// <c>documentSettlement</c> the one that settles documents against each other (<c>documentSettlementKinds</c>);
+    /// a bridge without them has no such endpoint (404). <c>documentSettlementOptions</c> names its optional fields
+    /// (<c>receivables</c>, <c>payables</c>: one compensation of several documents; a bridge without them takes one pair
+    /// only and refuses the request without <c>documentId</c>).
     /// </remarks>
     [HttpGet("capabilities")]
     public ActionResult<ApiResponse<DocumentCapabilitiesDto>> GetCapabilities()
@@ -819,7 +821,8 @@ public class DocumentsController : ControllerBase
             BankSettlementOptions = BankSettlementRules.SupportedOptions,
             BankOperationSettlement = BankSettlementRules.OperationSettlementEndpoints,
             DocumentSettlement = BankSettlementRules.DocumentSettlementEndpoints,
-            DocumentSettlementKinds = BankSettlementRules.DocumentSettlementKinds
+            DocumentSettlementKinds = BankSettlementRules.DocumentSettlementKinds,
+            DocumentSettlementOptions = BankSettlementRules.DocumentSettlementOptions
         }));
     }
 

@@ -63,6 +63,13 @@ public static class BankSettlementRules
     /// <summary>Capabilities → <c>documentSettlementKinds</c>.</summary>
     public static readonly IReadOnlyList<string> DocumentSettlementKinds = new[] { Compensation, Correction };
 
+    /// <summary>
+    /// Optional fields of <see cref="DocumentSettlementEndpoints"/>; capabilities → <c>documentSettlementOptions</c>:
+    /// one compensation of several documents (<see cref="SettleDocumentsRequest.Receivables"/>,
+    /// <see cref="SettleDocumentsRequest.Payables"/>).
+    /// </summary>
+    public static readonly IReadOnlyList<string> DocumentSettlementOptions = new[] { "receivables", "payables" };
+
     private static readonly string[] SettledSymbols = { "FS", "KFS", "FZ", "KFZ" };
     private static readonly string[] SalesSymbols = { "FS", "KFS" };
     private static readonly string[] PurchaseSymbols = { "FZ", "KFZ" };
@@ -331,10 +338,33 @@ public static class BankSettlementRules
         return errors;
     }
 
-    /// <summary>Checks of <see cref="SettleDocumentsRequest"/> that need no SDK.</summary>
+    /// <summary>
+    /// One document of a compensation of several documents, with what Nexo holds for it; <paramref name="Field"/> names
+    /// its line in refusals (<c>receivables[0]</c>).
+    /// </summary>
+    public sealed record CompensationLine(DocumentFacts Document, decimal Amount, string Field);
+
+    /// <summary>Whether the request is one compensation of several documents (<c>receivables</c>, <c>payables</c>), not one pair.</summary>
+    public static bool IsCompensationOfLines(SettleDocumentsRequest request) =>
+        request.Receivables != null || request.Payables != null;
+
+    /// <summary>Checks of <see cref="SettleDocumentsRequest"/> that need no SDK, for either of its shapes.</summary>
     public static List<string> CheckDocumentsRequest(SettleDocumentsRequest request)
     {
         var errors = new List<string>();
+        if (IsCompensationOfLines(request))
+        {
+            if (request.DocumentId != null || request.AgainstDocumentId != null || request.Amount != null)
+            {
+                errors.Add("documentId, againstDocumentId, amount: send one pair, or receivables and payables for one " +
+                           "compensation of several documents; not both.");
+            }
+
+            CheckCompensationLines(request, errors);
+            CheckReference(request.ExternalReference, errors);
+            return errors;
+        }
+
         if (request.DocumentId is not > 0) errors.Add("documentId: required.");
         if (request.AgainstDocumentId is not > 0) errors.Add("againstDocumentId: required.");
         if (request.DocumentId is > 0 && request.DocumentId == request.AgainstDocumentId)
@@ -444,6 +474,92 @@ public static class BankSettlementRules
         return (errors, kind);
     }
 
+    /// <summary>
+    /// Whether the documents of one compensation of several documents may be offset on <paramref name="date"/>: each an
+    /// FS, KFS, FZ or KFZ, not cancelled, of one instalment, listed on the side of its settlement's type, with its amount
+    /// open, in a granted branch, its settlement arisen by then; all of one payer and one currency, the system currency
+    /// when Nexo named it (<paramref name="systemCurrency"/>; see <see cref="CheckSystemCurrency"/>); sales documents
+    /// against purchase documents. The equal sums were checked with the request (<see cref="CheckDocumentsRequest"/>).
+    /// Returns the reasons they may not.
+    /// </summary>
+    public static List<string> CheckCompensation(
+        IReadOnlyList<CompensationLine> receivables,
+        IReadOnlyList<CompensationLine> payables,
+        DateTime date,
+        IReadOnlyCollection<string> grantedBranches,
+        string? systemCurrency)
+    {
+        var errors = new List<string>();
+        foreach (var (lines, type, otherSide) in new[] { (receivables, Receivable, "payables"), (payables, Payable, "receivables") })
+        {
+            foreach (var line in lines)
+            {
+                var document = line.Document;
+                var name = $"{line.Field}: {Name(document)}";
+                if (!SettledSymbols.Any(symbol => Is(document.Symbol, symbol)))
+                {
+                    errors.Add($"{name}: only an FS, KFS, FZ or KFZ is compensated, not {document.Symbol ?? "a document without a symbol"}.");
+                    continue;
+                }
+
+                if (!Settleable(document, name, errors)) continue;
+                if (document.SettlementType != type)
+                {
+                    var actual = type == Receivable ? "a payable" : "a receivable";
+                    errors.Add($"{name}: its settlement is {actual}; list it under {otherSide}.");
+                }
+
+                CheckBalance(document, line.Amount, name, errors);
+                CheckBranch(document, name, grantedBranches, errors);
+                if (document.SettlementArose is DateTime arose && date.Date < arose.Date)
+                {
+                    errors.Add($"date: {date:yyyy-MM-dd} is before {Name(document)}'s settlement arose ({arose:yyyy-MM-dd}).");
+                }
+            }
+        }
+
+        var documents = receivables.Concat(payables).Select(l => l.Document).ToList();
+        if (documents.Count == 0) return errors;
+
+        if (!documents.Any(d => SalesSymbols.Any(s => Is(d.Symbol, s))) || !documents.Any(d => PurchaseSymbols.Any(s => Is(d.Symbol, s))))
+        {
+            errors.Add("receivables, payables: a compensation offsets sales documents (FS, KFS) against purchase documents " +
+                       "(FZ, KFZ); for an FS with a KFS, or an FZ with a KFZ, send documentId, againstDocumentId and amount.");
+        }
+
+        var payers = documents.Select(d => d.PayerId).Distinct().ToList();
+        if (payers.Count > 1 || payers[0] == null)
+        {
+            var named = documents.GroupBy(d => d.PayerId).Select(g => Payer(g.First()));
+            errors.Add($"receivables, payables: one contractor's documents only; these are of {string.Join(", ", named)}.");
+        }
+
+        var currencies = documents.Select(d => d.Currency).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (currencies.Count > 1)
+        {
+            errors.Add("receivables, payables: their settlements are in " +
+                       $"{string.Join(", ", currencies.Select(c => c ?? "an unknown currency"))}; a compensation is in one currency.");
+        }
+        else if (CheckSystemCurrency(currencies[0], systemCurrency) is { } wrongCurrency)
+        {
+            errors.Add($"receivables, payables: {wrongCurrency}");
+        }
+
+        return errors;
+    }
+
+    /// <summary>
+    /// Why a compensation in <paramref name="currency"/> is refused, or null: the bridge compensates only in the system
+    /// currency (<c>IParametryWalut.WalutaSystemowa</c>), as it sets no exchange rates (<c>Kompensata.Kursy</c>,
+    /// <c>KompensataBO.UstawKursNaleznosci</c>), which Nexo requires for any other. Null as well when the system currency
+    /// is unknown (<paramref name="systemCurrency"/> null): Nexo's own check then decides.
+    /// </summary>
+    public static string? CheckSystemCurrency(string? currency, string? systemCurrency) =>
+        systemCurrency == null || string.Equals(currency, systemCurrency, StringComparison.OrdinalIgnoreCase)
+            ? null
+            : $"their settlements are in {currency ?? "an unknown currency"}; the bridge compensates only in the system " +
+              $"currency ({systemCurrency}), as it sets no exchange rates.";
+
     /// <summary>"documentId 12 (FS 5/2024)": the document as refusals name it, by its full number when it has one.</summary>
     public static string Name(DocumentFacts document) =>
         string.IsNullOrEmpty(document.Number)
@@ -464,37 +580,95 @@ public static class BankSettlementRules
             errors.Add($"settlements: at most {MaxSettlements} documents per payment, {settlements.Count} sent.");
         }
 
+        return CheckLines(settlements, "settlements", l => l.DocumentId, l => l.Amount, errors);
+    }
+
+    /// <summary>
+    /// The lines of <paramref name="field"/>: each a document and a positive amount in cents, no document twice. Returns
+    /// their sum when every amount is there.
+    /// </summary>
+    private static decimal? CheckLines<T>(
+        IReadOnlyList<T?> lines,
+        string field,
+        Func<T, int?> documentId,
+        Func<T, decimal?> amountOf,
+        List<string> errors)
+        where T : class
+    {
         var amounts = new List<decimal>();
-        for (var i = 0; i < settlements.Count; i++)
+        for (var i = 0; i < lines.Count; i++)
         {
-            var line = settlements[i];
+            var line = lines[i];
             if (line == null)
             {
-                errors.Add($"settlements[{i}]: empty.");
+                errors.Add($"{field}[{i}]: empty.");
                 continue;
             }
 
-            if (line.DocumentId is not > 0) errors.Add($"settlements[{i}].documentId: required.");
-            if (line.Amount is not decimal amount)
+            if (documentId(line) is not > 0) errors.Add($"{field}[{i}].documentId: required.");
+            if (amountOf(line) is not decimal amount)
             {
-                errors.Add($"settlements[{i}].amount: required.");
+                errors.Add($"{field}[{i}].amount: required.");
                 continue;
             }
 
-            if (amount <= 0) errors.Add($"settlements[{i}].amount: must be greater than 0.");
-            else if (!IsMoney(amount)) errors.Add($"settlements[{i}].amount: at most 2 decimal places.");
+            if (amount <= 0) errors.Add($"{field}[{i}].amount: must be greater than 0.");
+            else if (!IsMoney(amount)) errors.Add($"{field}[{i}].amount: at most 2 decimal places.");
             amounts.Add(amount);
         }
 
-        foreach (var repeated in settlements
-                     .Where(s => s?.DocumentId is > 0)
-                     .GroupBy(s => s.DocumentId!.Value)
+        foreach (var repeated in lines
+                     .Where(l => l != null && documentId(l) is > 0)
+                     .GroupBy(l => documentId(l!)!.Value)
                      .Where(g => g.Count() > 1))
         {
-            errors.Add($"settlements: document {repeated.Key} is listed {repeated.Count()} times; send one line per document.");
+            errors.Add($"{field}: document {repeated.Key} is listed {repeated.Count()} times; send one line per document.");
         }
 
-        return amounts.Count == settlements.Count ? amounts.Sum() : null;
+        return amounts.Count == lines.Count ? amounts.Sum() : null;
+    }
+
+    /// <summary>
+    /// <see cref="SettleDocumentsRequest.Receivables"/> and <see cref="SettleDocumentsRequest.Payables"/>: both sides
+    /// there, each line valid, no document on both sides, at most <see cref="MaxSettlements"/> documents, equal sums
+    /// (<c>BilansowanieKompensatyBlad</c>), and the date.
+    /// </summary>
+    private static void CheckCompensationLines(SettleDocumentsRequest request, List<string> errors)
+    {
+        var receivables = request.Receivables ?? new List<CompensationLineRequest>();
+        var payables = request.Payables ?? new List<CompensationLineRequest>();
+        if (receivables.Count == 0) errors.Add("receivables: at least one document whose settlement is a receivable.");
+        if (payables.Count == 0) errors.Add("payables: at least one document whose settlement is a payable.");
+
+        var count = receivables.Count + payables.Count;
+        if (count > MaxSettlements)
+        {
+            errors.Add($"receivables, payables: at most {MaxSettlements} documents per compensation, {count} sent.");
+        }
+
+        var beforeLines = errors.Count;
+        var receivableTotal = CheckLines(receivables, "receivables", l => l.DocumentId, l => l.Amount, errors);
+        var payableTotal = CheckLines(payables, "payables", l => l.DocumentId, l => l.Amount, errors);
+        var linesValid = errors.Count == beforeLines;
+
+        static IEnumerable<int> Ids(List<CompensationLineRequest> lines) =>
+            lines.Where(l => l?.DocumentId is > 0).Select(l => l.DocumentId!.Value).Distinct();
+        foreach (var both in Ids(receivables).Intersect(Ids(payables)))
+        {
+            errors.Add($"receivables, payables: document {both} is on both sides; a document is offset on one side only.");
+        }
+
+        if (linesValid && receivables.Count > 0 && payables.Count > 0
+            && receivableTotal is decimal receivable && payableTotal is decimal payable && receivable != payable)
+        {
+            errors.Add($"receivables, payables: they total {Money(receivable)} and {Money(payable)}; a compensation offsets " +
+                       "equal sums.");
+        }
+
+        if (request.Date == null)
+        {
+            errors.Add("date: required for a compensation (its issue and completion date).");
+        }
     }
 
     private static void CheckReference(string? reference, List<string> errors)

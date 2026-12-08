@@ -801,9 +801,10 @@ curl -X POST http://localhost:5000/api/payments/bank/4411/settlements \
   `GET /api/organization/branches` (centrala i każdy oddział, także usunięty; lista czytana przy każdym żądaniu). Klucz
   z częścią oddziałów dostaje `403` z nazwą brakujących. Nowy oddział, którego klucz nie wymienia, znów daje `403`.
 
-### Rozliczenie dwóch dokumentów między sobą (kompensata, korekta)
+### Rozliczenie dokumentów między sobą (kompensata, korekta)
 
-`POST /api/payments/settlements` rozlicza dwa dokumenty tego samego kontrahenta.
+`POST /api/payments/settlements` rozlicza dokumenty tego samego kontrahenta: jedną parę albo jedną kompensatę wielu
+dokumentów.
 
 ```bash
 curl -X POST http://localhost:5000/api/payments/settlements \
@@ -830,8 +831,42 @@ curl -X POST http://localhost:5000/api/payments/settlements \
 - Czy nexo sam rozlicza KFS z fakturą przy zapisie korekty, zależy od parametru rozrachunków
   `AutomatyczneRozliczanieRozrachunkowKorektDokumentowSprzedazy` (zakup: `…Zakupu`); wtedy ta korekta ma saldo 0 i
   ten endpoint ją odrzuci jako rozliczoną.
+- Kompensata wielu dokumentów (np. FS kompensowana z pięcioma FZ jednego dnia): zamiast `documentId`,
+  `againstDocumentId`, `amount` wysyła się `receivables` i `payables` (każda pozycja `{documentId, amount}`). Powstaje
+  jeden dokument `Kompensata` z pozycją dla każdego dokumentu, jedno `externalReference`.
+
+```bash
+curl -X POST http://localhost:5000/api/payments/settlements \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer your-api-key" \
+  -d '{
+    "receivables": [{ "documentId": 9017, "amount": 1000.00 }],
+    "payables": [
+      { "documentId": 9021, "amount": 200.00 },
+      { "documentId": 9022, "amount": 200.00 },
+      { "documentId": 9023, "amount": 200.00 },
+      { "documentId": 9024, "amount": 300.00 },
+      { "documentId": 9025, "amount": 100.00 }
+    ],
+    "date": "2022-05-31",
+    "externalReference": "ILUO-KOMP-2022-05-31",
+    "dryRun": true
+  }'
+```
+
+  - `receivables`: dokumenty, których rozrachunek jest należnością (FS, KFS zwiększająca, KFZ zmniejszająca);
+    `payables`: zobowiązania (FZ, KFZ zwiększająca, KFS zmniejszająca). Dokument po złej stronie jest odrzucany.
+  - Sumy obu stron muszą być równe; najwyżej 100 dokumentów; każdy dokument raz; dokumenty sprzedaży (FS, KFS) przeciw
+    dokumentom zakupu (FZ, KFZ); jeden kontrahent, jedna waluta (waluta systemowa, PLN: most nie ustawia kursów);
+    `amount` ≤ saldo dokumentu; `date` wymagana, nie wcześniej niż powstanie każdego rozrachunku.
+  - Odpowiedź: `compensationId`, `compensationNumber`, `amount` (suma jednej strony) i `documents` (najpierw należności,
+    potem zobowiązania) z kwotą i saldem odczytanym z nexo po zapisie.
+- `dryRun` sprawdza walidację nexo przed zapisem. Kontrole, które nexo robi dopiero przy zapisie kompensaty (uprawnienia,
+  numeracja, rozrachunki z płatnością podzieloną, rozrachunki księgowe z nieksięgowymi), mogą odrzucić prawdziwy zapis;
+  wtedy też nic nie jest zapisane.
 - Klient sprawdza `GET /api/documents/capabilities` → `bankOperationSettlement`, `documentSettlement`
-  (`documentSettlementKinds`) i `bankSettlementOptions` (`allowUnsettledRemainder`).
+  (`documentSettlementKinds`, `documentSettlementOptions`: `receivables`, `payables`) i `bankSettlementOptions`
+  (`allowUnsettledRemainder`).
 - `GET /api/finance/bank-accounts` zwraca rachunki firmy z `symbol` = nazwa rachunku (wartość dla `bankAccountSymbol`),
   numerem, walutą, bankiem, `isDefault` i `manualOperationsAllowed`; `ownOnly=false` dodaje rachunki kontrahentów.
 

@@ -94,6 +94,7 @@ public sealed class BankSettlementContractTests(NexoApiFactory factory) : IClass
         Assert.Equal(new[] { "/api/payments/bank/{id}/settlements" }, List("bankOperationSettlement"));
         Assert.Equal(new[] { "/api/payments/settlements" }, List("documentSettlement"));
         Assert.Equal(new[] { "compensation", "correction" }, List("documentSettlementKinds"));
+        Assert.Equal(new[] { "receivables", "payables" }, List("documentSettlementOptions"));
     }
 
     [Fact]
@@ -141,6 +142,30 @@ public sealed class BankSettlementContractTests(NexoApiFactory factory) : IClass
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Contains("againstDocumentId: must be another document than documentId.", json);
+    }
+
+    [Fact]
+    public async Task ACompensationOfSeveralDocumentsWithUnequalSidesIsRefusedBeforeNexo()
+    {
+        var response = await Post("/api/payments/settlements",
+            "{\"receivables\":[{\"documentId\":17,\"amount\":100}]," +
+            "\"payables\":[{\"documentId\":21,\"amount\":60},{\"documentId\":22,\"amount\":39.99}],\"date\":\"2022-05-31\"}");
+        var json = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("receivables, payables: they total 100.00 and 99.99; a compensation offsets equal sums.", json);
+    }
+
+    [Fact]
+    public async Task APairAndAListAreNotSentTogether()
+    {
+        var response = await Post("/api/payments/settlements",
+            "{\"documentId\":12,\"againstDocumentId\":13,\"amount\":10," +
+            "\"receivables\":[{\"documentId\":17,\"amount\":10}],\"payables\":[{\"documentId\":21,\"amount\":10}],\"date\":\"2022-05-31\"}");
+        var json = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("send one pair, or receivables and payables for one compensation of several documents; not both.", json);
     }
 
     private Task<HttpResponseMessage> Post(string path, string json, string apiKey = NexoApiFactory.ApiKey) =>

@@ -2,28 +2,42 @@ using System.Globalization;
 using InsERT.Moria.ModelDanych;
 using InsERT.Moria.Rozrachunki;
 using InsERT.Moria.Sfera;
+using InsERT.Moria.Waluty;
 using NexoSferaApi.Models.Dto;
 using NexoSferaApi.Models.Requests;
 
 namespace NexoSferaApi.Helpers;
 
 /// <summary>
-/// Settles two existing documents against each other (<c>POST /api/payments/settlements</c>). Every check
-/// (<see cref="BankSettlementRules.CheckPair"/>) runs before anything is created; any refusal saves nothing.
+/// Settles existing documents against each other (<c>POST /api/payments/settlements</c>): one pair
+/// (<see cref="BankSettlementRules.CheckPair"/>), or one compensation of several documents
+/// (<see cref="BankSettlementRules.CheckCompensation"/>). Every check runs before anything is created; any refusal saves
+/// nothing.
 /// </summary>
 /// <remarks>
 /// <para>
-/// An FS or KFS with an FZ or KFZ of the same contractor is a compensation, Nexo's own numbered document:
-/// <c>sfera.Kompensaty().Utworz()</c> (<c>IKompensata</c>, entity <c>Kompensata</c>), <c>Podmiot</c>,
-/// <c>DataWystawienia</c>, <c>Opis</c>, then <c>DodajPozycjeKompensaty(PozycjaHarmonogramuRozrachunku, decimal)</c> per
-/// document (a proposal, <c>StatusKompensaty.Propozycja</c>, reserving <c>KwotaPropozycjiKompensaty</c>) and
-/// <c>Zrealizuj(DateTime)</c>: status <c>Zrealizowana</c>, <c>DataRealizacji</c>, a settlement session dated so, and for
-/// each position its own opposite settlement (<c>StworzPrzeciwnyRozrachunek</c>) settled against the document's with
-/// <c>RodzajRozliczenia.Kompensata</c>. <c>NewInitializing</c> sets the issuer (<c>Wystawil</c>), the numbering and
-/// the place of issue. Nexo refuses a position of another contractor
-/// (<c>PodmiotKompensowanegoRozrachunkuNiezgodnyZPodmiotemKompensatyBlad</c>), unbalanced sides
-/// (<c>BilansowanieKompensatyBlad</c>) and an issue date before a settlement arose
+/// An FS or KFS with an FZ or KFZ of the same contractor, or any number of them, is a compensation, Nexo's own numbered
+/// document, built as Subiekt's "Rozlicz kompensatą" builds it (<c>KompensatyCommandsHandler.RozliczKompensata</c>):
+/// <c>sfera.Kompensaty().Utworz()</c> (<c>IKompensata</c>, entity <c>Kompensata</c>), <c>Podmiot</c>, then
+/// <c>DodajPozycjeKompensaty(PozycjaHarmonogramuRozrachunku, decimal)</c> per document (payables first; a proposal,
+/// <c>StatusKompensaty.Propozycja</c>, reserving <c>KwotaPropozycjiKompensaty</c>), then the two sides' currencies
+/// <c>WalutaNaleznosci</c> and <c>WalutaZobowiazan</c> (the documents' <c>Rozrachunek.Waluta</c>, as the UI passes them),
+/// then <c>DataWystawienia</c>; then <c>Opis</c> and <c>Zrealizuj(DateTime)</c>: status <c>Zrealizowana</c>,
+/// <c>DataRealizacji</c>, a settlement session dated so, and for each position its own opposite settlement
+/// (<c>StworzPrzeciwnyRozrachunek</c>) settled against the document's with <c>RodzajRozliczenia.Kompensata</c>.
+/// <c>WalutaWartosci</c> is set too, to what <c>KompensataBO.AktualizujWaluteKompensaty</c> sets only on save
+/// (<c>ChangesSaving</c>): the receivables' currency when both sides share one, else the system currency; the bridge
+/// allows one currency only. Without it the dry run, which saves nothing, reported every compensation as incomplete.
+/// <c>NewInitializing</c> sets the issuer (<c>Wystawil</c>), the numbering and the place of issue. Nexo refuses a
+/// position of another contractor (<c>PodmiotKompensowanegoRozrachunkuNiezgodnyZPodmiotemKompensatyBlad</c>),
+/// unbalanced sides (<c>BilansowanieKompensatyBlad</c>) and an issue date before a settlement arose
 /// (<c>DataWystawieniaWczesniejszaNizRozrachunkiKompensatyBlad</c>).
+/// </para>
+/// <para>
+/// A dry run reports what Nexo's validation holds before a save. What <c>KompensataBO.ChangesSaving</c> checks runs only
+/// on a real save: the user's rights, the numbering, the issue date against the positions, split-payment settlements
+/// (<c>WalidujRozrachunkiPlatnosciPodzielonej</c>) and, when Nexo is set to warn, accounting settlements with
+/// non-accounting ones (<c>WalidujRozliczeniaKsiegoweZNieksiegowymi</c>). A refusal there saves nothing either.
 /// </para>
 /// <para>
 /// An FS with a KFS, or an FZ with a KFZ, has no document of its own in Nexo: the correction's settlement
@@ -59,6 +73,9 @@ public static class DocumentSettlementWriter
         public bool Success => !Conflict && Result != null && Errors.Count == 0;
     }
 
+    /// <summary>One document of a compensation: what Nexo holds for it, its settlement and the amount offset on it.</summary>
+    private sealed record Position(BankSettlementRules.DocumentFacts Facts, Rozrachunek Settlement, decimal Amount);
+
     /// <summary>
     /// Checks and settles; saves unless <see cref="SettleDocumentsRequest.DryRun"/>. The request has passed
     /// <see cref="BankSettlementRules.CheckDocumentsRequest"/>.
@@ -83,6 +100,17 @@ public static class DocumentSettlementWriter
             }
         }
 
+        return BankSettlementRules.IsCompensationOfLines(request)
+            ? SettleLines(sfera, request, grantedBranches, logger)
+            : SettlePair(sfera, request, grantedBranches, logger);
+    }
+
+    private static Outcome SettlePair(
+        Uchwyt sfera,
+        SettleDocumentsRequest request,
+        IReadOnlyCollection<string> grantedBranches,
+        ILogger logger)
+    {
         var firstId = request.DocumentId!.Value;
         var secondId = request.AgainstDocumentId!.Value;
         var amount = request.Amount!.Value;
@@ -97,55 +125,179 @@ public static class DocumentSettlementWriter
 
         // The settlements from the shared context are only read or handed to Nexo, which loads each again by id into the
         // business object's own unit of work (KoordynatorRozrachunku.WczytajRozrachunek) and changes that copy.
-        var documents = sfera.Dokumenty().Dane.Wszystkie()
-            .Where(d => d.Id == firstId || d.Id == secondId)
-            .ToList()
-            .ToDictionary(d => d.Id);
-        var firstSettlement = documents.TryGetValue(firstId, out var a) ? a.Rozrachunek : null;
-        var secondSettlement = documents.TryGetValue(secondId, out var b) ? b.Rozrachunek : null;
+        var settlements = Settlements(sfera, new[] { firstId, secondId });
+        var firstSettlement = settlements.TryGetValue(firstId, out var a) ? a : null;
+        var secondSettlement = settlements.TryGetValue(secondId, out var b) ? b : null;
         if (firstSettlement == null || secondSettlement == null)
         {
             return Refused(new List<string> { "Nexo returned no settlement (rozrachunek) for one of the documents; nothing saved." });
         }
 
-        return kind == BankSettlementRules.Compensation
-            ? Compensate(sfera, request, first!, second!, firstSettlement, secondSettlement, logger)
-            : SettleCorrection(sfera, request, first!, second!, firstSettlement, secondSettlement, logger);
-    }
-
-    private static Outcome Compensate(
-        Uchwyt sfera,
-        SettleDocumentsRequest request,
-        BankSettlementRules.DocumentFacts first,
-        BankSettlementRules.DocumentFacts second,
-        Rozrachunek firstSettlement,
-        Rozrachunek secondSettlement,
-        ILogger logger)
-    {
-        var amount = request.Amount!.Value;
-        var date = request.Date!.Value.Date;
-        var payer = sfera.Podmioty().Dane.Wszystkie().FirstOrDefault(p => p.Id == first.PayerId);
-        if (payer == null)
+        if (kind != BankSettlementRules.Compensation)
         {
-            return Refused(new List<string> { $"contractor {first.PayerId}: not found." });
+            return SettleCorrection(sfera, request, first!, second!, firstSettlement, secondSettlement, logger);
         }
 
+        if (BankSettlementRules.CheckSystemCurrency(first!.Currency, SystemCurrency(sfera, logger)) is { } wrongCurrency)
+        {
+            return Refused(new List<string> { $"{BankSettlementRules.Name(first)}, {BankSettlementRules.Name(second!)}: {wrongCurrency}" });
+        }
+
+        // The pair in the request's order; which one is the receivable comes from Nexo (CheckPair saw one of each).
+        var firstPosition = new Position(first, firstSettlement, amount);
+        var secondPosition = new Position(second!, secondSettlement, amount);
+        var firstReceivable = first.SettlementType == BankSettlementRules.Receivable;
+        return Compensate(
+            sfera,
+            new[] { firstReceivable ? firstPosition : secondPosition },
+            new[] { firstReceivable ? secondPosition : firstPosition },
+            new[] { firstPosition, secondPosition },
+            amount,
+            request,
+            logger);
+    }
+
+    private static Outcome SettleLines(
+        Uchwyt sfera,
+        SettleDocumentsRequest request,
+        IReadOnlyCollection<string> grantedBranches,
+        ILogger logger)
+    {
+        var receivableLines = request.Receivables!;
+        var payableLines = request.Payables!;
+        var ids = receivableLines.Concat(payableLines).Select(l => l.DocumentId!.Value).ToList();
+        var facts = BankSettlementWriter.ReadFacts(sfera, ids);
+
+        var errors = new List<string>();
+        List<BankSettlementRules.CompensationLine> Lines(List<CompensationLineRequest> lines, string field)
+        {
+            var found = new List<BankSettlementRules.CompensationLine>();
+            for (var i = 0; i < lines.Count; i++)
+            {
+                var id = lines[i].DocumentId!.Value;
+                if (facts.TryGetValue(id, out var document)) found.Add(new(document, lines[i].Amount!.Value, $"{field}[{i}]"));
+                else errors.Add($"{field}[{i}].documentId {id}: not found.");
+            }
+
+            return found;
+        }
+
+        var receivables = Lines(receivableLines, "receivables");
+        var payables = Lines(payableLines, "payables");
+        if (errors.Count > 0) return Refused(errors);
+
+        var checks = BankSettlementRules.CheckCompensation(
+            receivables, payables, request.Date!.Value, grantedBranches, SystemCurrency(sfera, logger));
+        if (checks.Count > 0) return Refused(checks);
+
+        var settlements = Settlements(sfera, ids);
+        var missing = ids.Where(id => !settlements.ContainsKey(id)).ToList();
+        if (missing.Count > 0)
+        {
+            return Refused(new List<string> { $"Nexo returned no settlement (rozrachunek) for documents {string.Join(", ", missing)}; nothing saved." });
+        }
+
+        Position ToPosition(BankSettlementRules.CompensationLine line) =>
+            new(line.Document, settlements[line.Document.Id], line.Amount);
+        var receivablePositions = receivables.Select(ToPosition).ToList();
+        var payablePositions = payables.Select(ToPosition).ToList();
+        return Compensate(
+            sfera,
+            receivablePositions,
+            payablePositions,
+            receivablePositions.Concat(payablePositions).ToList(),
+            receivables.Sum(l => l.Amount),
+            request,
+            logger);
+    }
+
+    /// <summary>
+    /// The documents' settlements (<c>Dokument.Rozrachunek</c>) from the shared context, by document id. They are only
+    /// read or handed to Nexo, which loads each again by id into the business object's own unit of work
+    /// (<c>KoordynatorRozrachunku.WczytajRozrachunek</c>) and changes that copy.
+    /// </summary>
+    private static Dictionary<int, Rozrachunek> Settlements(Uchwyt sfera, IReadOnlyCollection<int> documentIds)
+    {
+        var ids = documentIds.Distinct().ToList();
+        return sfera.Dokumenty().Dane.Wszystkie()
+            .Where(d => ids.Contains(d.Id))
+            .ToList()
+            .Where(d => d.Rozrachunek != null)
+            .ToDictionary(d => d.Id, d => d.Rozrachunek);
+    }
+
+    /// <summary>
+    /// The system currency's symbol (<c>IParametryWalut.WalutaSystemowa</c>, resolved as InsERT's own SDK example
+    /// <c>DodatkowyRachunekBankowyDlaVat</c> does), or null when Nexo does not give it; Nexo's own check then decides.
+    /// </summary>
+    private static string? SystemCurrency(Uchwyt sfera, ILogger logger)
+    {
+        try
+        {
+            return sfera.PodajObiektTypu<IParametryWalut>().WalutaSystemowa?.Symbol;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "[Compensation] Could not read the system currency; Nexo checks the compensation's currency itself");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// One compensation: the <paramref name="receivables"/> offset against the <paramref name="payables"/> of one
+    /// contractor and one currency, checked before. <paramref name="listed"/>: every position in the response's order;
+    /// <paramref name="amount"/>: each side's sum.
+    /// </summary>
+    private static Outcome Compensate(
+        Uchwyt sfera,
+        IReadOnlyList<Position> receivables,
+        IReadOnlyList<Position> payables,
+        IReadOnlyList<Position> listed,
+        decimal amount,
+        SettleDocumentsRequest request,
+        ILogger logger)
+    {
+        var date = request.Date!.Value.Date;
+        var payerId = receivables[0].Facts.PayerId;
+        var payer = sfera.Podmioty().Dane.Wszystkie().FirstOrDefault(p => p.Id == payerId);
+        if (payer == null)
+        {
+            return Refused(new List<string> { $"contractor {payerId}: not found." });
+        }
+
+        var receivableCurrency = receivables[0].Settlement.Waluta;
+        var payableCurrency = payables[0].Settlement.Waluta;
+        if (receivableCurrency == null || payableCurrency == null)
+        {
+            return Refused(new List<string> { "Nexo returned no currency (Rozrachunek.Waluta) for the documents' settlements; nothing saved." });
+        }
+
+        var documentIds = string.Join(", ", listed.Select(p => p.Facts.Id));
         var errors = new List<string>();
         using IKompensata kompensata = sfera.Kompensaty().Utworz();
         Kompensata dane = kompensata.Dane;
         dane.Podmiot = payer;
-        dane.DataWystawienia = date;
-        if (request.ExternalReference != null) dane.Opis = request.ExternalReference;
 
         try
         {
-            kompensata.DodajPozycjeKompensaty(firstSettlement.Pozycje.Single(), amount);
-            kompensata.DodajPozycjeKompensaty(secondSettlement.Pozycje.Single(), amount);
+            foreach (var position in payables.Concat(receivables))
+            {
+                kompensata.DodajPozycjeKompensaty(position.Settlement.Pozycje.Single(), position.Amount);
+            }
+
+            dane.WalutaNaleznosci = receivableCurrency;
+            dane.WalutaZobowiazan = payableCurrency;
+            // KompensataBO.AktualizujWaluteKompensaty sets this on save only: the receivables' currency when both sides
+            // share a currency other than the system's, else the system currency. One currency is allowed, so either way
+            // it is that currency (CheckCompensation, CheckPair).
+            dane.WalutaWartosci = receivableCurrency;
+            dane.DataWystawienia = date;
+            if (request.ExternalReference != null) dane.Opis = request.ExternalReference;
             kompensata.Zrealizuj(date);
         }
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
         {
-            logger.LogWarning(ex, "[Compensation] Nexo refused documents {First} and {Second}", first.Id, second.Id);
+            logger.LogWarning(ex, "[Compensation] Nexo refused documents {Ids}", documentIds);
             errors.Add($"Nexo refused the compensation: {ex.Message}");
             return Refused(errors);
         }
@@ -164,14 +316,14 @@ public static class DocumentSettlementWriter
             Amount = amount,
             Date = date,
             ExternalReference = request.ExternalReference,
-            // DodajPozycjeKompensaty keeps the position it was given on PozycjaKompensaty and changes Nexo's own copy
-            // (KoordynatorRozrachunku.DodajKompensate), so the balance after is computed, not read from that entity.
-            Documents =
-            {
-                Planned(first, amount, first.Remaining - amount),
-                Planned(second, amount, second.Remaining - amount),
-            },
         };
+
+        // DodajPozycjeKompensaty keeps the position it was given on PozycjaKompensaty and changes Nexo's own copy
+        // (KoordynatorRozrachunku.DodajKompensate), so the balance after is computed, not read from that entity.
+        foreach (var position in listed)
+        {
+            result.Documents.Add(Planned(position.Facts, position.Amount, position.Facts.Remaining - position.Amount));
+        }
 
         if (request.DryRun)
         {
@@ -191,8 +343,8 @@ public static class DocumentSettlementWriter
 
         result.CompensationId = dane.Id;
         result.CompensationNumber = SdkMember.Text(() => dane.Sygnatura?.PelnaSygnatura);
-        logger.LogInformation("[Compensation] Created compensation {Id} of documents {First} and {Second}, {Amount}",
-            dane.Id, first.Id, second.Id, amount.ToString("0.00", CultureInfo.InvariantCulture));
+        logger.LogInformation("[Compensation] Created compensation {Id} of documents {Ids}, {Amount} each side",
+            dane.Id, documentIds, amount.ToString("0.00", CultureInfo.InvariantCulture));
         return new Outcome { Message = $"Compensation {result.CompensationNumber ?? dane.Id.ToString(CultureInfo.InvariantCulture)} created", Result = result };
     }
 
