@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-08) - change a saved invoice's payment to deferred (`PUT /api/documents/{id}/payment-terms`)
+- Replaces the payment of a saved FS, KFS, FZ or KFZ with one deferred payment (`paymentMethodId` or `paymentMethod`,
+  `dueDate` or `dueDays`) for the full amount to pay, so a BP/BW can settle a document Nexo shows as paid at issue
+  (ILUO → Nexo payments). Typed SDK path: the document's business object by symbol (`DokumentySprzedazy()`,
+  `KorektyDokumentowSprzedazy()`, `DokumentyZakupu()`, `KorektyDokumentowZakupu()` → `Znajdz`), `Platnosci.Usun`,
+  `Platnosci.CzyMoznaDodacPlatnosc`, `Platnosci.DodajPlatnoscOdroczona(FormaPlatnosci)`, `Termin`/`TerminDni`, one
+  `Zapisz()`.
+- An immediate payment's KP/KW, bank operation or settlement record is deleted by Nexo in the same save
+  (`PlatnoscDokumentuPart.AktualizujFinanse` → `KoordynatorPlatnosci.DeleteOrCancel`), as in the Subiekt window. The
+  bridge allows it only when that finance document settles this document and nothing else and nothing else settles the
+  document; a BP/BW, a compensation, a KP of several documents, a KP drawn as a prepayment or a bank operation on a
+  statement is refused (400) with the reason. Also refused: receipts, cancelled, fiscal, non-PLN, several payments or
+  instalments, a payment other than the amount to pay, a sales invoice sent to KSeF, a branch the API key was not
+  granted, an unknown field. Nexo's own refusals return Nexo's errors (`SdkErrors.Of`).
+- `expected` (kind, form, amount of the current payment) that does not match → 409, nothing saved. A document that
+  already has the requested payment → 200 with `changed: false`. `dryRun: true` → 200 with the change made in memory.
+- The response carries `paymentsBefore`, `payments` and `settlement` read back in SQL after the save (shape of
+  `GET /api/documents/{id}`) and `removedFinanceDocument` (`kind`, `id`, KP/KW number, amount, date, cash register or
+  bank account, `stillExists`). `GET /api/documents/capabilities` → `documentPaymentTerms` lists the symbols.
+
 ### Added (2026-12-08) - settle existing bank operations and pairs of documents
 - `POST /api/payments/bank/{id}/settlements` settles an existing bank operation (for example one imported from a
   statement) with documents: `settlements: [{documentId, amount}]`, optional `contractorId`/`contractorNIP`,
