@@ -78,17 +78,53 @@ public class CreatePaymentRequest
     public string? Title { get; set; }
 
     /// <summary>
-    /// Not supported: a non-empty list is rejected with 400 and no payment is created. The bridge does not settle
-    /// documents (the SDK path is IOperacjaKasowa/IOperacjaBankowa.Rozrachunek.Rozlicz(rozrachunek, kwota)); create the
-    /// payment without it and settle it in Subiekt. Previously the list was accepted and silently ignored.
+    /// Not supported: a non-empty list is rejected with 400 and no payment is created (it names no amounts). BP and BW
+    /// settle documents with <see cref="Settlements"/>; KP and KW do not settle. Previously the list was accepted and
+    /// silently ignored.
     /// </summary>
     public List<int>? DocumentIdsToSettle { get; set; }
 
     /// <summary>
-    /// Notes
+    /// BP and BW only: the documents this payment settles, each with the amount it pays. A BP settles receivables of FS
+    /// and KFS, a BW payables of FZ and KFZ, all of the payment's contractor and in the bank account's currency. Each
+    /// amount is at most the document's open balance and the amounts add up to <see cref="Amount"/>. Any refusal saves
+    /// nothing. Empty or left out: the bank operation is created unsettled.
+    /// </summary>
+    public List<PaymentSettlementRequest>? Settlements { get; set; }
+
+    /// <summary>
+    /// BP and BW only: the client's own reference of the payment (for example the source system's payment id), stored in
+    /// the bank operation's <c>TNR</c>. A reference that a bank operation already carries is refused with 409 and that
+    /// operation, nothing saved; <c>GET /api/payments/bank?externalReference=</c> finds it.
+    /// </summary>
+    [MaxLength(100)]
+    public string? ExternalReference { get; set; }
+
+    /// <summary>
+    /// BP and BW only: resolve and check everything, settle in memory and report what would be settled, then save
+    /// nothing (200 instead of 201).
+    /// </summary>
+    public bool DryRun { get; set; }
+
+    /// <summary>
+    /// Notes. KP and KW only: a bank operation has no notes in Nexo, so BP and BW refuse a non-empty value.
     /// </summary>
     [MaxLength(2000)]
     public string? Notes { get; set; }
+}
+
+/// <summary>
+/// One document a bank payment settles (<see cref="CreatePaymentRequest.Settlements"/>).
+/// </summary>
+public class PaymentSettlementRequest
+{
+    /// <summary>The document (<c>Dokument.Id</c>): FS or KFS for a BP, FZ or KFZ for a BW.</summary>
+    [Required]
+    public int? DocumentId { get; set; }
+
+    /// <summary>The amount this payment pays on the document, in the account's currency; at most its open balance.</summary>
+    [Required]
+    public decimal? Amount { get; set; }
 }
 
 /// <summary>

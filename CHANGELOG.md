@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-08) - BP/BW that settle documents (`settlements`, `externalReference`, `dryRun`)
+- `POST /api/payments/bank/bp` settles FS and KFS receivables and `POST /api/payments/bank/bw` FZ and KFZ payables with
+  the operation it creates: `settlements: [{documentId, amount}]`. Typed SDK path: `sfera.OperacjeBankowe().Utworz()`,
+  `IOperacjaBankowa.Rozrachunek` (made by `Rozrachunkowa = true` when Nexo has none), `IRozliczenie.Rozlicz(Rozrachunek,
+  decimal)` per document with `Dokument.Rozrachunek`, then one `Zapisz()`.
+- Refused before anything is saved (400, one message per problem): no bank account or contractor while settling; an
+  account that matches none or several of the company's own accounts (owner `PodmiotMojaFirma`), is inactive or takes
+  operations only from a statement import; a document of another kind (named), cancelled, without a settlement, with
+  the wrong settlement type (a KFS that refunds the customer is not a receivable), with several instalments, in another
+  currency, of another payer (`Rozrachunek.Podmiot`), settled already or for less than the amount; a document listed
+  twice; amounts that do not add up to `amount` (no overpayment); more than 100 documents; cents beyond 2 decimals; a
+  document in a branch the API key was not granted (keys with `DefaultBranch`/`AllowedBranches` only). `Zapisz()`
+  refusals return Nexo's errors (`SdkErrors.Of`).
+- `externalReference` (max 100) is stored in `OperacjaBankowa.TNR`; a reference a bank operation already carries returns
+  409 with that operation and saves nothing. `GET /api/payments/bank?externalReference=` finds it.
+- `dryRun: true` runs every check and the settlements in memory and returns 200 with the operation as Nexo built it and
+  each document's open balance after settling, nothing saved (as `sales-invoice-correction`).
+- 201 returns the operation read back from Nexo after the save, with `settledDocuments` (`documentId`, `documentNumber`,
+  `documentSymbol`, `settledAmount`, `remainingAmount` = the document's open balance now, `settlementDate`).
+- `paymentDate` sets `Data` and `DataEfektywna`: Nexo dates the settlement with the later `DataPowstania` of the two
+  settlements, and the operation's follows `Data`. `title` is set after the settlements, which rewrite `Tytul`.
+- Bank operations carry no branch (`OperacjaBankowa`/`PrzeplywFinansowy` have no `MiejsceWprowadzenia`) and Nexo checks no
+  branch or contractor when settling, so a head-office BP may settle an IT invoice. BP/BW keep refusing `branchSymbol`.
+- `GET /api/documents/capabilities` → `bankSettlement` lists the two endpoints. An older bridge ignores `settlements`
+  and saves an unsettled operation, so clients check it first.
+
+### Fixed (2026-12-08) - bank operations read and written through members that exist
+- `POST /api/payments/bank/bp|bw` set `Podmiot` and `Opis` (no such members on `OperacjaBankowa`), a negative `Kwota` for
+  BW (the direction is `Wplyw`) and took the first bank account when `bankAccountSymbol` matched none. It now sets
+  `Wplyw`, a positive `Kwota`, `Kontrahent`, `Rachunek`, `Tytul`, `Data`/`DataEfektywna`, typed.
+- `GET /api/payments/bank` and `/bank/{id}` read `Podmiot`, `Numer`, `Opis`, `Rachunek.Symbol` and the sign of `Kwota`,
+  loaded every operation into memory and never filled `settledDocuments` (always `[]` on prod). They are typed SQL reads
+  now: `type` by `Wplyw`, `contractorId` by `Kontrahent`, `bankAccountSymbol` by account name or number, dates on
+  `DataEfektywna` (else `Data`), paging in SQL, and `settledDocuments` from the operation's settlement
+  (`Rozrachunek.Pozycje` → `Rozliczenia` → `Rozliczenie.Pozycje` → the other settlement's `Dokument`). `type=KP|KW`,
+  `page < 1` and `pageSize` outside 1..500 are 400.
+- BP/BW refuse fields a bank operation cannot hold instead of ignoring them: `notes`, `contractorName`,
+  `cashRegisterId`/`cashRegisterSymbol`, and both `contractorId` and `contractorNIP` (or both account fields) at once. KP/KW
+  refuse `settlements`, `externalReference` and `dryRun`.
+
 ### Added (2026-12-08) - one API key for several branches (`AllowedBranches`, `branchSymbol`)
 - A document's branch came only from the API key (`DefaultBranch`), so issuing in branch IT took a second key. Now one key
   may name the branch per request.

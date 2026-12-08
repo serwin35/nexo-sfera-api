@@ -335,21 +335,15 @@ public class PaymentsController : ControllerBase
     #endregion
 
     /// <summary>
-    /// documentIdsToSettle used to be accepted and ignored, so KP/KW/BP/BW never settled the invoices the caller named.
-    /// Settling is not implemented (SDK: operacja.Rozrachunek.Rozlicz(rozrachunek, kwota)); refuse it before anything is
-    /// created instead of creating an unsettled payment.
+    /// KP and KW do not settle documents and take no reference or dry run: refuse those fields before anything is created.
+    /// documentIdsToSettle used to be accepted and ignored, so a KP/KW never settled the invoices the caller named.
     /// </summary>
     private ActionResult<ApiResponse<PaymentDto>>? RejectSettlement(CreatePaymentRequest request)
     {
-        if (request.DocumentIdsToSettle is not { Count: > 0 }) return null;
+        var errors = BankSettlementRules.CheckCashRequest(request);
+        if (errors.Count == 0) return null;
 
-        return BadRequest(ApiResponse<PaymentDto>.Error(
-            "Invalid payment; nothing was created",
-            new List<string>
-            {
-                "documentIdsToSettle: settling documents is not supported by this endpoint. Create the payment without " +
-                "documentIdsToSettle and settle it in Subiekt.",
-            }));
+        return BadRequest(ApiResponse<PaymentDto>.Error("Invalid payment; nothing was created", errors));
     }
 
     #region Bank Operations (BP, BW)
@@ -357,6 +351,12 @@ public class PaymentsController : ControllerBase
     /// <summary>
     /// Get bank operations (operacje bankowe)
     /// </summary>
+    /// <remarks>
+    /// Typed SQL read (<see cref="BankOperationReader"/>). <c>type</c>: BP or BW (<c>OperacjaBankowa.Wplyw</c>).
+    /// <c>bankAccountSymbol</c>: the account's name or number (a Nexo bank account has no symbol). <c>dateFrom</c> /
+    /// <c>dateTo</c>: the payment date (<c>DataEfektywna</c>, else <c>Data</c>). <c>externalReference</c>: the operation
+    /// that carries it (<c>TNR</c>). Each operation lists what it settled (<c>settledDocuments</c>).
+    /// </remarks>
     [HttpGet("bank")]
     public async Task<ActionResult<PagedResponse<PaymentDto>>> GetBankOperations(
         [FromQuery] PaymentType? type,
@@ -364,292 +364,172 @@ public class PaymentsController : ControllerBase
         [FromQuery] string? bankAccountSymbol,
         [FromQuery] DateTime? dateFrom,
         [FromQuery] DateTime? dateTo,
+        [FromQuery] string? externalReference,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 50)
     {
+        var query = new BankOperationReader.Query
+        {
+            Type = type,
+            ContractorId = contractorId,
+            BankAccountSymbol = bankAccountSymbol,
+            DateFrom = dateFrom,
+            DateTo = dateTo,
+            ExternalReference = externalReference,
+            Page = page,
+            PageSize = pageSize,
+        };
+        var invalid = BankOperationReader.Validate(query);
+        if (invalid.Count > 0)
+        {
+            return BadRequest(ApiResponse<object>.Error("Invalid query", invalid));
+        }
+
         try
         {
             var response = await _sferaService.ExecuteWithLockAsync(() =>
-            {
-                var operacjeManager = _sferaService.GetManager("OperacjeBankowe");
-                if (operacjeManager == null) return (PagedResponse<PaymentDto>?)null;
-
-                var allOperations = DynamicPropertyHelper.SafeGetAll((object)operacjeManager);
-
-                // Apply filters
-                if (contractorId.HasValue)
-                {
-                    allOperations = allOperations.Where(o =>
-                    {
-                        var podmiot = DynamicPropertyHelper.GetProperty(o, "Podmiot");
-                        return podmiot != null && DynamicPropertyHelper.GetInt(podmiot, "Id") == contractorId.Value;
-                    }).ToList();
-                }
-
-                if (!string.IsNullOrEmpty(bankAccountSymbol))
-                {
-                    allOperations = allOperations.Where(o =>
-                    {
-                        var rachunek = DynamicPropertyHelper.GetProperty(o, "Rachunek");
-                        return rachunek != null && DynamicPropertyHelper.GetString(rachunek, "Symbol") == bankAccountSymbol;
-                    }).ToList();
-                }
-
-                if (dateFrom.HasValue)
-                {
-                    allOperations = allOperations.Where(o =>
-                    {
-                        var data = DynamicPropertyHelper.GetDateTime(o, "DataEfektywna");
-                        return data.HasValue && data.Value >= dateFrom.Value;
-                    }).ToList();
-                }
-
-                if (dateTo.HasValue)
-                {
-                    allOperations = allOperations.Where(o =>
-                    {
-                        var data = DynamicPropertyHelper.GetDateTime(o, "DataEfektywna");
-                        return data.HasValue && data.Value <= dateTo.Value;
-                    }).ToList();
-                }
-
-                // Filter by type (BP = income, BW = expense) based on Kwota sign
-                if (type.HasValue)
-                {
-                    if (type.Value == PaymentType.BP)
-                    {
-                        allOperations = allOperations.Where(o => DynamicPropertyHelper.GetDecimal(o, "Kwota") > 0).ToList();
-                    }
-                    else if (type.Value == PaymentType.BW)
-                    {
-                        allOperations = allOperations.Where(o => DynamicPropertyHelper.GetDecimal(o, "Kwota") < 0).ToList();
-                    }
-                }
-
-                var totalCount = allOperations.Count;
-
-                // Sort and paginate
-                var items = allOperations
-                    .OrderByDescending(o => DynamicPropertyHelper.GetDateTime(o, "DataEfektywna") ?? DateTime.MinValue)
-                    .Skip((page - 1) * pageSize)
-                    .Take(pageSize)
-                    .ToList();
-
-                var mappedItems = new List<PaymentDto>();
-                foreach (var o in items)
-                {
-                    mappedItems.Add(MapBankOperationToDto(o));
-                }
-
-                return new PagedResponse<PaymentDto>
-                {
-                    Data = mappedItems,
-                    Page = page,
-                    PageSize = pageSize,
-                    TotalCount = totalCount
-                };
-            });
-
-            if (response == null) return StatusCode(500, ApiResponse<object>.Error("OperacjeBankowe manager not available"));
+                BankOperationReader.List(_sferaService.GetSfera(), query));
             return Ok(response);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting bank operations");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving bank operations", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving bank operations"));
         }
     }
 
     /// <summary>
-    /// Get bank operation by ID
+    /// Get bank operation by ID, with what it settled
     /// </summary>
     [HttpGet("bank/{id}")]
     public async Task<ActionResult<ApiResponse<PaymentDto>>> GetBankOperation(int id)
     {
         try
         {
-            var result = await _sferaService.ExecuteWithLockAsync(() =>
-            {
-                var operacjeManager = _sferaService.GetManager("OperacjeBankowe");
-                if (operacjeManager == null) return (Found: false, ManagerMissing: true, Dto: (PaymentDto?)null);
-
-                var allOperations = DynamicPropertyHelper.SafeGetAll((object)operacjeManager);
-                var operacja = allOperations.FirstOrDefault(o => DynamicPropertyHelper.GetId(o) == id);
-
-                if (operacja == null) return (Found: false, ManagerMissing: false, Dto: (PaymentDto?)null);
-
-                return (Found: true, ManagerMissing: false, Dto: (PaymentDto?)MapBankOperationToDto(operacja));
-            });
-
-            if (result.ManagerMissing) return StatusCode(500, ApiResponse<PaymentDto>.Error("OperacjeBankowe manager not available"));
-            if (!result.Found) return NotFound(ApiResponse<PaymentDto>.Error($"Bank operation with ID {id} not found"));
-            return Ok(ApiResponse<PaymentDto>.Ok(result.Dto!));
+            var dto = await _sferaService.ExecuteWithLockAsync(() => BankOperationReader.Get(_sferaService.GetSfera(), id));
+            if (dto == null) return NotFound(ApiResponse<PaymentDto>.Error($"Bank operation with ID {id} not found"));
+            return Ok(ApiResponse<PaymentDto>.Ok(dto));
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting bank operation {Id}", id);
-            return StatusCode(500, ApiResponse<PaymentDto>.Error("Error retrieving bank operation", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<PaymentDto>.Error("Error retrieving bank operation"));
         }
     }
 
     /// <summary>
-    /// Create BP (bank receipt - wpływ bankowy)
+    /// Create BP (bank receipt - wpływ bankowy), optionally settling FS and KFS receivables
     /// </summary>
-    /// <remarks>documentIdsToSettle is not supported and is rejected with 400 (nothing is created).</remarks>
+    /// <remarks>
+    /// <c>settlements</c>: [{documentId, amount}], each an FS or KFS receivable of the contractor, at most its open
+    /// balance, adding up to <c>amount</c>; <c>bankAccountId</c> or <c>bankAccountSymbol</c> and <c>contractorId</c> or
+    /// <c>contractorNIP</c> are then required. <c>externalReference</c> is stored in <c>TNR</c>; <c>dryRun</c> checks and
+    /// saves nothing. 201: created, read back from Nexo (<c>settledDocuments</c> with each document's open balance). 200: dry
+    /// run. 400: refused, nothing saved. 409: <c>externalReference</c> is already on the bank operation in <c>data</c>.
+    /// </remarks>
     [HttpPost("bank/bp")]
     [ProducesResponseType(typeof(ApiResponse<PaymentDto>), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ApiResponse<PaymentDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<PaymentDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<PaymentDto>), StatusCodes.Status409Conflict)]
     public async Task<ActionResult<ApiResponse<PaymentDto>>> CreateBP([FromBody] CreatePaymentRequest request)
     {
         return await CreateBankOperationAsync(request, true);
     }
 
     /// <summary>
-    /// Create BW (bank disbursement - wypłata bankowa)
+    /// Create BW (bank disbursement - wypłata bankowa), optionally settling FZ and KFZ payables
     /// </summary>
-    /// <remarks>documentIdsToSettle is not supported and is rejected with 400 (nothing is created).</remarks>
+    /// <remarks>As <c>bank/bp</c>, with FZ and KFZ payables in <c>settlements</c>.</remarks>
     [HttpPost("bank/bw")]
     [ProducesResponseType(typeof(ApiResponse<PaymentDto>), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ApiResponse<PaymentDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<PaymentDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<PaymentDto>), StatusCodes.Status409Conflict)]
     public async Task<ActionResult<ApiResponse<PaymentDto>>> CreateBW([FromBody] CreatePaymentRequest request)
     {
         return await CreateBankOperationAsync(request, false);
     }
 
     /// <remarks>
-    /// IMPORTANT: This method uses ExecuteWithLockAsync for thread safety with EF6.
+    /// Typed (<see cref="BankSettlementWriter"/>), in one <c>ExecuteWithLockAsync</c>: checks, the operation, its
+    /// settlements and the one <c>Zapisz()</c>, then the read-back. A failed read-back after a save is not reported as a
+    /// failure, so a client does not pay twice.
     /// </remarks>
-    private async Task<ActionResult<ApiResponse<PaymentDto>>> CreateBankOperationAsync(CreatePaymentRequest request, bool isIncome)
+    private async Task<ActionResult<ApiResponse<PaymentDto>>> CreateBankOperationAsync(CreatePaymentRequest request, bool income)
     {
-        if (RejectSettlement(request) is { } rejected) return rejected;
+        var tag = BankSettlementRules.Tag(income);
+        var invalid = BankSettlementRules.CheckRequest(request, income);
+        if (invalid.Count > 0)
+        {
+            return BadRequest(ApiResponse<PaymentDto>.Error($"Invalid {tag}; nothing was saved", invalid));
+        }
 
+        var grantedBranches = RequestBranch.Granted(User);
         try
         {
-            // Use thread-safe execution - EF6 is NOT thread-safe
-            var result = await _sferaService.ExecuteWithLockAsync<(bool Success, PaymentDto? Data, string Message, List<string> Errors)>(() =>
+            var (outcome, dto) = await _sferaService.ExecuteWithLockAsync<(BankSettlementWriter.Outcome? Outcome, PaymentDto? Dto)>(() =>
             {
-                var operacjeManager = _sferaService.GetManager("OperacjeBankowe");
-                if (operacjeManager == null)
+                var sfera = _sferaService.GetSfera();
+                var created = BankSettlementWriter.Create(sfera, income, request, grantedBranches, _logger);
+                var id = created.OperationId ?? (created.Conflict ? created.ExistingOperationIds[0] : (int?)null);
+                if (id == null) return (created, null);
+
+                try
                 {
-                    return (false, null, "OperacjeBankowe manager not available", new List<string>());
+                    return (created, BankOperationReader.Get(sfera, id.Value));
                 }
-
-                using (var operacja = operacjeManager.Utworz())
+                catch (Exception ex)
                 {
-                    dynamic dane = operacja.Dane;
-
-                    // Set bank account
-                    dynamic? rachunek = null;
-                    var rachunkiManager = _sferaService.GetManager("RachunkiBankowe");
-                    if (rachunkiManager != null)
-                    {
-                        var rachunki = DynamicPropertyHelper.SafeGetAll((object)rachunkiManager);
-
-                        if (request.BankAccountId.HasValue)
-                        {
-                            rachunek = rachunki.FirstOrDefault(r => DynamicPropertyHelper.GetId(r) == request.BankAccountId.Value);
-                        }
-                        else if (!string.IsNullOrEmpty(request.BankAccountSymbol))
-                        {
-                            rachunek = rachunki.FirstOrDefault(r => DynamicPropertyHelper.GetString(r, "Symbol") == request.BankAccountSymbol);
-                        }
-                        else
-                        {
-                            rachunek = rachunki.FirstOrDefault();
-                        }
-                    }
-
-                    if (rachunek != null)
-                    {
-                        dane.Rachunek = rachunek;
-                    }
-
-                    // Set contractor
-                    if (request.ContractorId.HasValue || !string.IsNullOrEmpty(request.ContractorNIP))
-                    {
-                        var podmiotyManager = _sferaService.GetManager("Podmioty");
-                        if (podmiotyManager != null)
-                        {
-                            var podmioty = DynamicPropertyHelper.SafeGetAll((object)podmiotyManager);
-
-                            dynamic? podmiot = null;
-                            if (request.ContractorId.HasValue)
-                            {
-                                podmiot = podmioty.FirstOrDefault(p => DynamicPropertyHelper.GetId(p) == request.ContractorId.Value);
-                            }
-                            else if (!string.IsNullOrEmpty(request.ContractorNIP))
-                            {
-                                podmiot = podmioty.FirstOrDefault(p => DynamicPropertyHelper.GetString(p, "NIP") == request.ContractorNIP);
-                            }
-
-                            if (podmiot != null)
-                            {
-                                dane.Podmiot = podmiot;
-                            }
-                        }
-                    }
-
-                    // Set operation type (Rodzaj)
-                    var rodzajeManager = _sferaService.GetManager("RodzajeOperacjiBankowych");
-                    var rodzaje = rodzajeManager != null ? DynamicPropertyHelper.SafeGetAll((object)rodzajeManager) : new List<object>();
-                    var rodzaj = rodzaje.FirstOrDefault(r => DynamicPropertyHelper.GetInt(r, "Typ") == (int)TypOperacjiBankowejEnum.Przelew);
-
-                    if (rodzaj != null)
-                    {
-                        dane.RodzajOperacji = rodzaj;
-                    }
-
-                    // Set amount (positive for income, negative for expense)
-                    dane.Kwota = isIncome ? request.Amount : -request.Amount;
-
-                    // Set description
-                    if (!string.IsNullOrEmpty(request.Title))
-                    {
-                        dane.Opis = request.Title;
-                    }
-
-                    // Set payment date
-                    if (request.PaymentDate.HasValue)
-                    {
-                        dane.DataEfektywna = request.PaymentDate.Value;
-                    }
-
-                    if ((bool)operacja.Zapisz())
-                    {
-                        int newId = DynamicPropertyHelper.GetId(dane);
-                        _logger.LogInformation("Created bank operation {Type} with ID {Id}",
-                            isIncome ? "BP" : "BW",
-                            newId);
-
-                        return (true, MapBankOperationToDto(dane),
-                            $"Bank operation {(isIncome ? "BP" : "BW")} created successfully",
-                            new List<string>());
-                    }
-                    else
-                    {
-                        var errors = GetBusinessObjectErrors(operacja);
-                        return (false, null, "Failed to create bank operation", errors);
-                    }
+                    _logger.LogError(ex, "[{Tag}] Could not read back bank operation {Id}", tag, id);
+                    return (created, null);
                 }
             });
 
-            if (result.Success)
+            if (outcome == null)
             {
-                return CreatedAtAction(nameof(GetBankOperation), new { id = result.Data?.Id }, ApiResponse<PaymentDto>.Ok(result.Data!, result.Message));
+                return StatusCode(500, ApiResponse<PaymentDto>.Error($"Error creating bank operation {tag}"));
             }
-            else if (result.Errors.Any())
+
+            if (outcome.Conflict)
             {
-                return BadRequest(ApiResponse<PaymentDto>.Error(result.Message, result.Errors));
+                return Conflict(new ApiResponse<PaymentDto>
+                {
+                    Success = false,
+                    Data = dto,
+                    Message = outcome.Message,
+                    Errors = new List<string>
+                    {
+                        $"externalReference: already on bank operation {string.Join(", ", outcome.ExistingOperationIds)}.",
+                    },
+                });
             }
-            else
+
+            if (!outcome.Success)
             {
-                return StatusCode(500, ApiResponse<PaymentDto>.Error(result.Message));
+                return BadRequest(ApiResponse<PaymentDto>.Error(outcome.Message, outcome.Errors));
             }
+
+            if (outcome.DryRun)
+            {
+                return Ok(ApiResponse<PaymentDto>.Ok(outcome.Preview!, outcome.Message));
+            }
+
+            var operationId = outcome.OperationId!.Value;
+            if (dto == null)
+            {
+                return CreatedAtAction(nameof(GetBankOperation), new { id = operationId },
+                    ApiResponse<PaymentDto>.Ok(
+                        new PaymentDto { Id = operationId, Type = income ? PaymentType.BP : PaymentType.BW, Amount = request.Amount },
+                        $"{outcome.Message}; reading it back failed, see GET /api/payments/bank/{operationId}"));
+            }
+
+            return CreatedAtAction(nameof(GetBankOperation), new { id = operationId }, ApiResponse<PaymentDto>.Ok(dto, outcome.Message));
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error creating bank operation");
-            return StatusCode(500, ApiResponse<PaymentDto>.Error("Error creating bank operation", new List<string> { ex.Message }));
+            _logger.LogError(ex, "Error creating bank operation {Tag}", tag);
+            return StatusCode(500, ApiResponse<PaymentDto>.Error($"Error creating bank operation {tag}"));
         }
     }
 
@@ -1079,39 +959,6 @@ public class PaymentsController : ControllerBase
         }
     }
 
-    private static PaymentDto MapBankOperationToDto(dynamic operacja)
-    {
-        try
-        {
-            var kwota = DynamicPropertyHelper.GetDecimal(operacja, "Kwota");
-            var isIncome = kwota > 0;
-
-            return new PaymentDto
-            {
-                Id = DynamicPropertyHelper.GetId(operacja),
-                Number = DynamicPropertyHelper.GetString(operacja, "Numer"),
-                FullNumber = DynamicPropertyHelper.GetNestedString(operacja, "NumerWewnetrzny", "PelnaSygnatura"),
-                Type = isIncome ? PaymentType.BP : PaymentType.BW,
-                PaymentDate = DynamicPropertyHelper.GetDateTime(operacja, "DataEfektywna"),
-                ContractorId = DynamicPropertyHelper.GetNullableInt(operacja, "Podmiot", "Id"),
-                ContractorName = DynamicPropertyHelper.GetString(operacja, "Podmiot", "NazwaSkrocona")
-                    ?? DynamicPropertyHelper.GetString(operacja, "NazwaKontrahentaZaimportowanego"),
-                ContractorNIP = DynamicPropertyHelper.GetString(operacja, "Podmiot", "NIP"),
-                Amount = Math.Abs(kwota),
-                Currency = DynamicPropertyHelper.GetString(operacja, "Waluta", "Symbol") ?? "PLN",
-                BankAccountSymbol = DynamicPropertyHelper.GetString(operacja, "Rachunek", "Symbol"),
-                BankAccountName = DynamicPropertyHelper.GetString(operacja, "Rachunek", "Nazwa"),
-                BankAccountNumber = DynamicPropertyHelper.GetString(operacja, "Rachunek", "NumerRachunku"),
-                Title = DynamicPropertyHelper.GetString(operacja, "Opis"),
-                CreatedAt = DynamicPropertyHelper.GetDateTime(operacja, "DataUtworzenia")
-            };
-        }
-        catch
-        {
-            return new PaymentDto { Id = DynamicPropertyHelper.GetId(operacja) };
-        }
-    }
-
     private static ReceivableDto MapReceivableToDto(dynamic rozrachunek)
     {
         try
@@ -1244,20 +1091,6 @@ public enum TypOperacjiKasowejEnum
 {
     Wplyw = 1,
     Wyplyw = 2
-}
-
-/// <summary>
-/// Bank operation type enum
-/// </summary>
-public enum TypOperacjiBankowejEnum
-{
-    Przelew = 1,
-    Gotowka = 2,
-    Karta = 3,
-    PozostaleOperacje = 4,
-    Transfer = 5,
-    PrzelewPlatnoscPodzielona = 6,
-    PrzelewPlatnoscPodzielonaWewnetrzna = 7
 }
 
 /// <summary>

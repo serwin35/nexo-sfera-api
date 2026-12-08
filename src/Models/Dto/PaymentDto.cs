@@ -27,8 +27,10 @@ public class PaymentDto
     public string? CashRegisterName { get; set; }
 
     /// <summary>
-    /// Bank account info (for BP, BW)
+    /// Bank account info (for BP, BW). A Nexo bank account has no symbol: <see cref="BankAccountSymbol"/> is its name
+    /// (<c>RachunekBankowy.Nazwa</c>), the value <c>bankAccountSymbol</c> accepts.
     /// </summary>
+    public int? BankAccountId { get; set; }
     public string? BankAccountSymbol { get; set; }
     public string? BankAccountName { get; set; }
     public string? BankAccountNumber { get; set; }
@@ -38,19 +40,41 @@ public class PaymentDto
     public DateTime? CreatedAt { get; set; }
 
     /// <summary>
-    /// Settled documents
+    /// BP, BW: the client's reference (<c>externalReference</c>), Nexo's <c>OperacjaBankowa.TNR</c>.
+    /// </summary>
+    public string? ExternalReference { get; set; }
+
+    /// <summary>
+    /// What the payment settled, read from Nexo (BP, BW). After a dry run: what it would settle, nothing saved.
     /// </summary>
     public List<SettledDocumentDto> SettledDocuments { get; set; } = new();
 }
 
 /// <summary>
-/// Settled document reference
+/// One settlement of a payment: the document (or other settlement) it paid and how much.
 /// </summary>
 public class SettledDocumentDto
 {
-    public int DocumentId { get; set; }
+    /// <summary>The document; null when the payment settled something that is not a document (another payment).</summary>
+    public int? DocumentId { get; set; }
+
+    /// <summary>The document's number, or the settlement's source (<c>Rozrachunek.DokumentZrodlowy</c>) without one.</summary>
     public string? DocumentNumber { get; set; }
+
+    /// <summary>FS, KFS, FZ, KFZ, ... (<c>Dokument.Symbol</c>).</summary>
+    public string? DocumentSymbol { get; set; }
+
+    /// <summary>The amount paid on the document, in its settlement's currency.</summary>
     public decimal SettledAmount { get; set; }
+
+    /// <summary>
+    /// The document's open balance (<c>Rozrachunek.KwotaPozostala</c>) as read from Nexo with this response: after the
+    /// save, or after a dry run the balance Nexo computed in memory before discarding it.
+    /// </summary>
+    public decimal? RemainingAmount { get; set; }
+
+    /// <summary>The settlement date (<c>Rozliczenie.DataRozliczenia</c>); null in a dry run.</summary>
+    public DateTime? SettlementDate { get; set; }
 }
 
 /// <summary>

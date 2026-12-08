@@ -544,7 +544,8 @@ curl -X POST http://localhost:5000/api/assembly/from-order-line -H "Content-Type
   (`Naglowek.Zmieniono`) od podanego czasu. Ceny w cennikach, stany i przeniesienie do kosza nie zmieniają kartoteki, więc
   okresowy pełny przelot listy zostaje. Lista i szczegóły mają `type` (z rodzaju nexo; filtr `type` działa), `kindName`,
   `isVariant`, `modelId` (id karty modelu `Asortyment.Model`), `createdAt`, `modifiedAt`.
-- `POST /api/payments/*` z niepustym `documentIdsToSettle` → `400` (rozliczanie nie jest obsługiwane).
+- `POST /api/payments/*` z niepustym `documentIdsToSettle` → `400`. BP/BW rozliczają dokumenty przez `settlements`
+  (niżej), KP/KW nie rozliczają.
 - Cache danych SDK między żądaniami tylko przez `ISferaService.GetTenantState` (per baza + operator + magazyn + oddział).
 
 ### Oddział dokumentu i jednostki organizacyjne
@@ -712,6 +713,55 @@ curl -X POST http://localhost:5000/api/payments/cash/kp \
     "cashRegisterSymbol": "KASA1"
   }'
 ```
+
+### Wpłata bankowa BP rozliczająca faktury (BW: zakupowe)
+
+`POST /api/payments/bank/bp` tworzy operację bankową i rozlicza nią należności FS/KFS z `settlements`;
+`POST /api/payments/bank/bw` tak samo zobowiązania FZ/KFZ. Wszystko w jednym `Zapisz()`; każda odmowa = `400`, nic nie
+jest zapisane.
+
+```bash
+curl -X POST http://localhost:5000/api/payments/bank/bp \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer your-api-key" \
+  -d '{
+    "type": 2,
+    "amount": 1500.00,
+    "paymentDate": "2024-05-14",
+    "bankAccountSymbol": "Rachunek podstawowy",
+    "contractorNIP": "1234563218",
+    "title": "Zapłata FS 12/2024, FS 13/2024",
+    "externalReference": "ILUO-BP-2024-0412",
+    "settlements": [
+      { "documentId": 812, "amount": 1000.00 },
+      { "documentId": 813, "amount": 500.00 }
+    ],
+    "dryRun": true
+  }'
+```
+
+- `bankAccountId` albo `bankAccountSymbol` (rachunek nie ma symbolu w nexo: nazwa rachunku albo jego numer, z
+  separatorami lub bez) oraz `contractorId` albo `contractorNIP` są wymagane przy rozliczaniu. Brak rachunku, kilka
+  pasujących albo rachunek innego właściciela niż moja firma → `400` (bez „pierwszego z brzegu”).
+- Każdy dokument: FS/KFS z należnością (BP) albo FZ/KFZ ze zobowiązaniem (BW), płatnik rozrachunku = kontrahent wpłaty,
+  waluta rozrachunku = waluta rachunku, jedna rata, kwota ≤ pozostała do zapłaty. Suma `settlements` = `amount`
+  (nadpłata nie jest obsługiwana). Inny rodzaj dokumentu jest odrzucany z nazwy.
+- `paymentDate` trafia do `Data` i `DataEfektywna`; data rozliczenia w nexo = późniejsza z dat powstania obu rozrachunków.
+- `title` jest ustawiany po rozliczeniach (nexo nadpisuje tytuł numerami rozliczonych dokumentów); bez `title` zostaje
+  tytuł nexo.
+- `externalReference` → `OperacjaBankowa.TNR`. Ponowne żądanie z tym samym kluczem → `409` z istniejącą operacją w
+  `data`, nic nie jest zapisane. Wyszukiwanie: `GET /api/payments/bank?externalReference=ILUO-BP-2024-0412`.
+- `dryRun: true` → `200`: wszystkie sprawdzenia i rozliczenie w pamięci, w `data.settledDocuments` kwoty i saldo
+  dokumentu wyliczone przez nexo; nic nie jest zapisane.
+- `201`: operacja odczytana z nexo po zapisie: `id`, data, kwota, rachunek, `externalReference` i `settledDocuments`
+  (`documentId`, `documentNumber`, `settledAmount`, `remainingAmount` = saldo dokumentu po zapisie, `settlementDate`).
+  Operacja bankowa nie ma numeru w nexo (`number` = `null`).
+- Oddziały: operacja bankowa nie ma oddziału, a nexo nie sprawdza oddziału przy rozliczaniu, więc BP z rachunku centrali
+  może rozliczyć FS oddziału IT. `branchSymbol` → `400` (jak na innych endpointach bez oddziału). Klucz API z oddziałami
+  (`DefaultBranch` / `AllowedBranches`) rozlicza tylko dokumenty oddziałów, które mu nadano.
+- Klient sprawdza `GET /api/documents/capabilities` → `bankSettlement`: starszy most zignorowałby `settlements` i
+  zapisał nierozliczoną operację.
+- `GET /api/payments/bank` i `/bank/{id}` zwracają `settledDocuments` (wcześniej zawsze `[]`).
 
 ## 🔬 Architektura i uwagi techniczne
 
