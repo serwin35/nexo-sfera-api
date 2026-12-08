@@ -550,6 +550,11 @@ public class DocumentCapabilitiesDto
     /// several documents of one contractor. A bridge without them takes one pair only.
     /// </summary>
     public IReadOnlyList<string> DocumentSettlementOptions { get; set; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Document symbols whose payment <c>PUT /api/documents/{id}/payment-terms</c> replaces with one deferred payment.
+    /// </summary>
+    public IReadOnlyList<string> DocumentPaymentTerms { get; set; } = Array.Empty<string>();
 }
 
 /// <summary>Outcome of POST /api/documents/{id}/recalculate-from-gross.</summary>

@@ -803,7 +803,8 @@ public class DocumentsController : ControllerBase
     /// <c>documentSettlement</c> the one that settles documents against each other (<c>documentSettlementKinds</c>);
     /// a bridge without them has no such endpoint (404). <c>documentSettlementOptions</c> names its optional fields
     /// (<c>receivables</c>, <c>payables</c>: one compensation of several documents; a bridge without them takes one pair
-    /// only and refuses the request without <c>documentId</c>).
+    /// only and refuses the request without <c>documentId</c>). <c>documentPaymentTerms</c> lists the document symbols
+    /// <c>PUT {id}/payment-terms</c> changes to a deferred payment; a bridge without the entry has no such endpoint.
     /// </remarks>
     [HttpGet("capabilities")]
     public ActionResult<ApiResponse<DocumentCapabilitiesDto>> GetCapabilities()
@@ -822,7 +823,8 @@ public class DocumentsController : ControllerBase
             BankOperationSettlement = BankSettlementRules.OperationSettlementEndpoints,
             DocumentSettlement = BankSettlementRules.DocumentSettlementEndpoints,
             DocumentSettlementKinds = BankSettlementRules.DocumentSettlementKinds,
-            DocumentSettlementOptions = BankSettlementRules.DocumentSettlementOptions
+            DocumentSettlementOptions = BankSettlementRules.DocumentSettlementOptions,
+            DocumentPaymentTerms = DocumentPaymentTermsRules.SupportedSymbols
         }));
     }
 
@@ -7322,6 +7324,69 @@ public class DocumentsController : ControllerBase
         _logger.LogInformation("[recalculate-from-gross] {Id} {Number}: {Net}/{Gross} -> {NetAfter}/{GrossAfter}, saved {Saved}",
             id, result.FullNumber, result.Before?.TotalNet, result.Before?.TotalGross, result.After?.TotalNet, result.After?.TotalGross, result.Saved);
         return Ok(ApiResponse<GrossRecalculationDto>.Ok(result));
+    }
+
+    /// <summary>
+    /// Replaces the payment of a saved FS, KFS, FZ or KFZ with one deferred payment (form and due date), for the full
+    /// amount; removes the KP/KW or bank operation Nexo created for an immediate payment in the same save.
+    /// </summary>
+    /// <remarks>
+    /// Typed (<see cref="DocumentPaymentTermsWriter"/>), in one <c>ExecuteWithLockAsync</c>: checks, the change and the
+    /// one <c>Zapisz()</c>, then the read-back. Refused (400, nothing saved) for a document settled by anything but its
+    /// own immediate payment (a BP or BW, a compensation, a KP of several documents), a receipt, a cancelled, fiscal,
+    /// foreign-currency or several-instalment document, a sales invoice sent to KSeF, a branch the API key was not granted,
+    /// and whatever Nexo refuses (a locked period, a closed cash report). <c>expected</c> that does not match: 409. A
+    /// document that already has the requested payment: 200 with <c>changed: false</c>.
+    /// </remarks>
+    [HttpPut("{id}/payment-terms")]
+    [ProducesResponseType(typeof(ApiResponse<DocumentPaymentTermsDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<DocumentPaymentTermsDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<DocumentPaymentTermsDto>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<DocumentPaymentTermsDto>), StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<ApiResponse<DocumentPaymentTermsDto>>> ChangePaymentTerms(
+        int id, [FromBody] DocumentPaymentTermsRequest request)
+    {
+        var invalid = DocumentPaymentTermsRules.CheckRequest(request);
+        if (invalid.Count > 0)
+        {
+            return BadRequest(ApiResponse<DocumentPaymentTermsDto>.Error("Invalid payment terms; nothing was saved", invalid));
+        }
+
+        var grantedBranches = RequestBranch.Granted(User);
+        DocumentPaymentTermsWriter.Outcome outcome;
+        try
+        {
+            outcome = await _sferaService.ExecuteWithLockAsync(() =>
+                DocumentPaymentTermsWriter.Change(_sferaService.GetSfera(), id, request, grantedBranches, _logger));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[PaymentTerms] {Id}: failed", id);
+            return StatusCode(500, ApiResponse<DocumentPaymentTermsDto>.Error(request.DryRun
+                ? "Checking the payment terms failed; nothing was saved"
+                : $"Changing the payment terms failed; read GET /api/documents/{id} before trying again"));
+        }
+
+        if (outcome is null)
+        {
+            return StatusCode(500, ApiResponse<DocumentPaymentTermsDto>.Error("Error changing the payment terms"));
+        }
+
+        var response = new ApiResponse<DocumentPaymentTermsDto>
+        {
+            Success = outcome.Status == DocumentPaymentTermsWriter.Status.Ok,
+            Data = outcome.Result,
+            Message = outcome.Message,
+            Errors = outcome.Errors,
+        };
+        return outcome.Status switch
+        {
+            DocumentPaymentTermsWriter.Status.Ok => Ok(response),
+            DocumentPaymentTermsWriter.Status.NotFound => NotFound(response),
+            DocumentPaymentTermsWriter.Status.NotAsExpected => Conflict(response),
+            DocumentPaymentTermsWriter.Status.SaveFailed => StatusCode(500, response),
+            _ => BadRequest(response),
+        };
     }
 
     /// <summary>

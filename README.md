@@ -663,6 +663,52 @@ Stan rozliczenia wielu dokumentów jednym zapytaniem SQL (windykacja, wiekowanie
   `installmentCount`, `isSettled`, `isOverdue`, `settlementModifiedAt`.
 - Przeterminowanie liczy się per rata harmonogramu (`Rozrachunek.Pozycje`) względem daty hosta mostu.
 
+### Zmiana płatności dokumentu na odroczoną (`payment-terms`)
+
+`PUT /api/documents/{id}/payment-terms` zamienia płatność zapisanej FS, KFS, FZ albo KFZ na jedną płatność odroczoną
+(forma i termin) na pełną kwotę do zapłaty. Jeśli była to płatność natychmiastowa, nexo w tym samym zapisie usuwa
+utworzony dla niej KP/KW, operację bankową albo samą spłatę, tak jak okno Subiekta. Potem dokument rozlicza właściwy
+BP/BW: nowy (`settlements` w `POST /api/payments/bank/bp|bw`) albo zaimportowany z wyciągu
+(`POST /api/payments/bank/{id}/settlements`).
+
+```bash
+curl -X PUT http://localhost:5000/api/documents/4711/payment-terms \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer your-api-key" \
+  -d '{
+    "paymentMethod": "Przelew",
+    "dueDate": "2022-02-24",
+    "expected": { "kind": "Immediate", "paymentMethod": "Gotówka", "amount": 1742.20 },
+    "dryRun": true
+  }'
+```
+
+```json
+{
+  "documentId": 4711, "symbol": "FZ", "number": "FZ 2022/02/8", "dryRun": false, "changed": true,
+  "paymentsBefore": [ { "kind": "Immediate", "paymentMethod": "Gotówka", "amount": 1742.20 } ],
+  "payments": [ { "kind": "Deferred", "paymentMethod": "Przelew", "amount": 1742.20, "dueDate": "2022-02-24T00:00:00" } ],
+  "settlement": { "type": "Payable", "amount": 1742.20, "remainingAmount": 1742.20, "dueDate": "2022-02-24T00:00:00" },
+  "removedFinanceDocument": { "kind": "CashDisbursement", "id": 977, "number": "KW 12/2022", "amount": 1742.20, "stillExists": false }
+}
+```
+
+- Forma: `paymentMethodId` albo `paymentMethod` (nazwa); aktywna, odroczona (`TypPlatnosci.Odroczony`), dla sprzedaży
+  albo zakupu jak dokument. Termin: `dueDate` albo `dueDays` (0–3650). Nieznane pola → `400`.
+- `expected` (opcjonalnie): rodzaj, forma i kwota obecnej płatności; inna płatność → `409`, nic nie jest zapisane.
+- Odmowa `400`, nic nie jest zapisane: dokument rozliczony czymś innym niż jego płatność natychmiastowa (BP/BW,
+  kompensata, KP/KW kilku dokumentów, KP użyty jako przedpłata), operacja bankowa z wyciągu, paragon, dokument
+  anulowany, fiskalny, w walucie innej niż PLN, z kilkoma płatnościami lub ratami, płatność na inną kwotę niż do
+  zapłaty, faktura sprzedaży wysłana do KSeF (numer KSeF albo status wysłania), oddział nienadany kluczowi API. Odmowa
+  nexo (okres zablokowany, zamknięty raport kasowy) wraca z komunikatem nexo.
+- Płatność odroczoną bez żadnego rozliczenia też można zmienić (forma, termin). Dokument, który ma już dokładnie żądaną
+  płatność → `200` z `changed: false` (bezpieczne ponowienie po timeoucie).
+- `dryRun: true` → `200`: sprawdzenia i zmiana w pamięci, nic nie jest zapisane; `removedFinanceDocument` mówi, co nexo
+  usunie przy zapisie. Rozrachunek nexo przebudowuje dopiero przy zapisie, więc w próbie `settlement` jest dzisiejszy.
+- Po zapisie `payments` i `settlement` są odczytane z bazy (kształt jak w `GET /api/documents/{id}`),
+  `removedFinanceDocument.stillExists` sprawdza, czy KP/KW lub operacja bankowa zniknęły.
+- Klient sprawdza `GET /api/documents/capabilities` → `documentPaymentTerms` (obsługiwane symbole).
+
 ### Odbiór faktur z KSeF (bufor) i import do Subiekta
 
 ```bash
