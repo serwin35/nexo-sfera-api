@@ -442,6 +442,43 @@ curl -X POST http://localhost:5000/api/documents/receipt \
   }'
 ```
 
+### Płatność faktury sprzedaży i paragonu
+
+`POST /api/documents/sales-invoice` i `POST /api/documents/receipt` dodają płatność, o którą prosi klient
+(`GET /api/documents/capabilities` → `requestedPayment`). Bez formy płatności nic się nie zmienia: nexo dodaje swoją płatność
+domyślną (domyślne warunki nabywcy albo domyślną formę natychmiastową).
+
+```bash
+curl -X POST http://localhost:5000/api/documents/sales-invoice \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer your-api-key" \
+  -d '{
+    "type": 1,
+    "customerId": 77,
+    "warehouseSymbol": "MAG",
+    "issueDate": "2022-02-08",
+    "paymentMethodId": 2,
+    "dueDate": "2022-02-24",
+    "items": [ { "productSymbol": "TOWAR001", "quantity": 5, "priceNet": 100.00 } ]
+  }'
+```
+
+- Forma: `paymentMethodId` albo `paymentMethod` (dokładna nazwa formy z nexo, bez względu na wielkość liter); aktywna, z typem
+  płatności dla sprzedaży (`GET /api/dictionary/payment-methods`). Rodzaj wynika z formy: forma odroczona (np. Przelew) daje
+  płatność odroczoną, natychmiastowa (np. Gotówka) płatność natychmiastową. `isDeferredPayment` jest opcjonalne i musi się
+  zgadzać z formą.
+- Termin, tylko dla formy odroczonej: `dueDate` albo `dueDays` (0–3650). Nexo liczy dni od daty odniesienia (wystawienia albo
+  sprzedaży). Bez terminu obowiązuje termin formy (może to być harmonogram kilku rat).
+- Odmowa `400`, nic nie jest zapisane i most nie dodaje w zamian płatności domyślnej: nieznana, nieaktywna albo niesprzedażowa
+  forma; nazwa pasująca do kilku aktywnych form; `isDeferredPayment` sprzeczne z formą; forma natychmiastowa z terminem po dacie
+  wystawienia; forma, której nexo nie pozwala dodać (`CzyMoznaDodacPlatnosc`: np. odroczona bez nabywcy albo nabywca bez
+  zgody na kredyt kupiecki); harmonogram rat przy podanym terminie; płatność, którą nexo ma tuż przed zapisem, inna niż
+  żądana (forma, rodzaj, kwota do zapłaty, termin).
+- `isDeferredPayment: true`, `dueDate` albo `dueDays` bez formy → `400` (wcześniej były po cichu pomijane). `dueDays` w
+  `customer-order`, `purchase-invoice` i `vat-margin-invoice` → `400`.
+- Odpowiedź `201` podaje `payments` i `settlement` odczytane z bazy po zapisie (kształt jak w `GET /api/documents/{id}`)
+  oraz `dueDate`, `paymentDays`, `isPaid` i `isOverdue` wyliczone z nich.
+
 ### Sprzedaż sklepu: FS albo PA bez ZK, z kluczem idempotencji
 
 ```bash

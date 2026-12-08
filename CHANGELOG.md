@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-08) - sales invoices and receipts get the requested payment (supersedes #34)
+- `POST /api/documents/sales-invoice` (FS) and `POST /api/documents/receipt` (PA) ignored `paymentMethodId`,
+  `paymentMethod`, `isDeferredPayment` and `dueDate` and always saved Nexo's default payment (the buyer's default terms or
+  the default immediate form). Root cause: `DokumentSprzedazyBO.Platnosci` returns the business object itself, which
+  implements `IPlatnosciNaDokumencie.DodajPlatnoscOdroczona` and `DodajPlatnoscNatychmiastowa` explicitly, so the
+  `dynamic` calls threw `RuntimeBinderException` (logged at Debug) and the default payment followed. `Dokument` has no
+  `TerminPlatnosci`, so the FS `dueDate` write did nothing either.
+- With a form (`paymentMethodId`, or `paymentMethod` = exact `Nazwa`, case and outer spaces ignored) the bridge adds that
+  payment through the typed interface after the lines, in place of the default: `Platnosci.Usun` (anything already on the
+  new document), `Przelicz()`, `Platnosci.CzyMoznaDodacPlatnosc(form)`, then `DodajPlatnoscOdroczona(form)` with
+  `Termin` = `dueDate` or `TerminDni` = `dueDays` (new, 0-3650), or `DodajPlatnoscNatychmiastowa(form)`. The form's
+  `TypPlatnosci.Odroczony` decides the kind; `isDeferredPayment` (now optional) only has to agree with it.
+- Refused with 400 and nothing saved, never replaced by the default: an unknown, inactive, untyped or non-sales form; a
+  name that matches no form, or two active ones (part matches and the old name aliases are gone); `isDeferredPayment`
+  against the form's kind; an immediate form with `dueDays` > 0 or a `dueDate` after the issue date; a form
+  `CzyMoznaDodacPlatnosc` refuses (no buyer for a deferred form, a buyer without `ZezwalajNaKredytKupiecki`, ...); a
+  deferred form whose schedule splits the payment when a due date is asked; and, last before `Zapisz()`, a payment Nexo
+  holds that is not the one requested (form, kind, amount to pay, due date or days).
+- Without a form nothing changes: Nexo's default payment, as before. `isDeferredPayment: true`, `dueDate` or `dueDays`
+  without a form is now 400 (they were silently ignored); `isDeferredPayment: false` alone still passes.
+- `dueDays` on `customer-order`, `purchase-invoice` and `vat-margin-invoice`, which share the request model but add no
+  payment, is refused (400).
+- The 201 response carries `payments` and `settlement` read back in SQL after the save (shape of
+  `GET /api/documents/{id}`), and `dueDate`, `paymentDays`, `isPaid`, `isOverdue` derived from them.
+  `GET /api/documents/capabilities` → `requestedPayment` lists `sales-invoice` and `receipt`.
+
 ### Fixed (2026-12-08) - compensations refused with "Nie można edytować tego pola."
 - Every compensation (`POST /api/payments/settlements`, FS/KFS with FZ/KFZ, one pair or several documents) was refused
   with `Nexo refused the compensation: Nie można edytować tego pola.` The bridge assigned `Kompensata.WalutaWartosci`,
