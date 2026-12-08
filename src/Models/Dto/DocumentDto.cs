@@ -520,6 +520,12 @@ public class DocumentCapabilitiesDto
     /// paths: unlike the lists above they span <c>/api/documents</c> and <c>/api/warehouse-documents</c>.
     /// </summary>
     public IReadOnlyList<string> RequestBranch { get; set; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Endpoints, as paths, that settle documents with the payment they create (<c>settlements</c>,
+    /// <c>externalReference</c>, <c>dryRun</c>): a BP pays FS and KFS, a BW pays FZ and KFZ.
+    /// </summary>
+    public IReadOnlyList<string> BankSettlement { get; set; } = Array.Empty<string>();
 }
 
 /// <summary>Outcome of POST /api/documents/{id}/recalculate-from-gross.</summary>

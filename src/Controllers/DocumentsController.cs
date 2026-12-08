@@ -795,7 +795,9 @@ public class DocumentsController : ControllerBase
     /// may put a branch key's document in the default branch. <c>documentNumberExtension</c> lists the endpoints that apply
     /// the manual extension of a stated number ("IT" in FS 2025/03/2/IT); every other endpoint refuses the field.
     /// <c>requestBranch</c> lists the endpoints (as paths) that create the document in the branch the request names in
-    /// <c>branchSymbol</c>, when the API key may name it; every other endpoint refuses the field.
+    /// <c>branchSymbol</c>, when the API key may name it; every other endpoint refuses the field. <c>bankSettlement</c>
+    /// lists the payment endpoints (as paths) that settle documents (<c>settlements</c>, <c>externalReference</c>,
+    /// <c>dryRun</c>); a bridge without the entry refuses settling or ignores those fields.
     /// </remarks>
     [HttpGet("capabilities")]
     public ActionResult<ApiResponse<DocumentCapabilitiesDto>> GetCapabilities()
@@ -808,7 +810,8 @@ public class DocumentsController : ControllerBase
             StockIssue = InvoiceStockIssue.SupportedEndpoints,
             TenantBranch = TenantBranch.SupportedEndpoints,
             DocumentNumberExtension = DocumentNumberExtension.SupportedEndpoints,
-            RequestBranch = RequestBranch.SupportedEndpoints
+            RequestBranch = RequestBranch.SupportedEndpoints,
+            BankSettlement = BankSettlementRules.SupportedEndpoints
         }));
     }
 

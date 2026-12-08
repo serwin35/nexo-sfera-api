@@ -126,7 +126,7 @@ public static class RequestBranch
     {
         ClaimsPrincipal user = context.User;
         string? defaultBranch = user.FindFirst(DefaultBranchClaim)?.Value;
-        var allowed = Allowed(defaultBranch, user.FindAll(AllowedClaim).Select(c => c.Value));
+        var allowed = Granted(user);
         var resolution = Resolve(requested, defaultBranch, allowed) with { Warehouse = user.FindFirst(DefaultWarehouseClaim)?.Value };
         if (resolution.Requested && resolution.Refusal == null)
         {
@@ -135,6 +135,13 @@ public static class RequestBranch
 
         return resolution;
     }
+
+    /// <summary>
+    /// The branches the request's API key was granted (<see cref="Allowed"/> of its claims); empty for a key with neither
+    /// <c>DefaultBranch</c> nor <c>AllowedBranches</c>.
+    /// </summary>
+    public static IReadOnlyList<string> Granted(ClaimsPrincipal user) =>
+        Allowed(user.FindFirst(DefaultBranchClaim)?.Value, user.FindAll(AllowedClaim).Select(c => c.Value));
 
     /// <summary>The branch this request named and may use (<see cref="Apply"/>), else null.</summary>
     public static string? Override(HttpContext? context) =>
