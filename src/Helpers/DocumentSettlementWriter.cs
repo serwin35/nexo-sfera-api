@@ -18,26 +18,33 @@ namespace NexoSferaApi.Helpers;
 /// <para>
 /// An FS or KFS with an FZ or KFZ of the same contractor, or any number of them, is a compensation, Nexo's own numbered
 /// document, built as Subiekt's "Rozlicz kompensatą" builds it (<c>KompensatyCommandsHandler.RozliczKompensata</c>):
-/// <c>sfera.Kompensaty().Utworz()</c> (<c>IKompensata</c>, entity <c>Kompensata</c>), <c>Podmiot</c>, then
-/// <c>DodajPozycjeKompensaty(PozycjaHarmonogramuRozrachunku, decimal)</c> per document (payables first; a proposal,
-/// <c>StatusKompensaty.Propozycja</c>, reserving <c>KwotaPropozycjiKompensaty</c>), then the two sides' currencies
-/// <c>WalutaNaleznosci</c> and <c>WalutaZobowiazan</c> (the documents' <c>Rozrachunek.Waluta</c>, as the UI passes them),
-/// then <c>DataWystawienia</c>; then <c>Opis</c> and <c>Zrealizuj(DateTime)</c>: status <c>Zrealizowana</c>,
+/// <c>sfera.Kompensaty().Utworz()</c> (<c>IKompensata</c>, entity <c>Kompensata</c>), <c>Podmiot</c>, the two sides'
+/// currencies <c>WalutaNaleznosci</c> and <c>WalutaZobowiazan</c> (the documents' <c>Rozrachunek.Waluta</c>, as the UI
+/// passes them; set only when empty), then <c>DodajPozycjeKompensaty(PozycjaHarmonogramuRozrachunku, decimal)</c> per
+/// document (payables first; a proposal, <c>StatusKompensaty.Propozycja</c>, reserving <c>KwotaPropozycjiKompensaty</c>),
+/// then <c>DataWystawienia</c>, <c>Opis</c> and <c>Zrealizuj(DateTime)</c>: status <c>Zrealizowana</c>,
 /// <c>DataRealizacji</c>, a settlement session dated so, and for each position its own opposite settlement
 /// (<c>StworzPrzeciwnyRozrachunek</c>) settled against the document's with <c>RodzajRozliczenia.Kompensata</c>.
-/// <c>WalutaWartosci</c> is set too, to what <c>KompensataBO.AktualizujWaluteKompensaty</c> sets only on save
-/// (<c>ChangesSaving</c>): the receivables' currency when both sides share one, else the system currency; the bridge
-/// allows one currency only. Without it the dry run, which saves nothing, reported every compensation as incomplete.
+/// The currencies come before the positions, unlike in the Subiekt window, because adding a position sets its
+/// <c>Kwota</c> and <c>KompensataBO.KwotaOfPozycjaKompensatyChanged</c> → <c>AktualizujWartoscOrazWaluteKompensaty</c>
+/// then derives <c>Walutowosc</c> and <c>WalutaWartosci</c> from them; the window leaves that to the save
+/// (<c>ChangesSaving</c>), which a dry run never reaches. The bridge never assigns <c>WalutaWartosci</c>,
+/// <c>Walutowosc</c>, <c>Wartosc*</c> or <c>Status</c>: their <c>Setting</c>/<c>Changing</c> handlers refuse any caller
+/// but <c>KompensataBO</c> itself (<c>RecznaZmianaPolaZabroniona</c>, "Nie można edytować tego pola.").
 /// <c>NewInitializing</c> sets the issuer (<c>Wystawil</c>), the numbering and the place of issue. Nexo refuses a
 /// position of another contractor (<c>PodmiotKompensowanegoRozrachunkuNiezgodnyZPodmiotemKompensatyBlad</c>),
 /// unbalanced sides (<c>BilansowanieKompensatyBlad</c>) and an issue date before a settlement arose
 /// (<c>DataWystawieniaWczesniejszaNizRozrachunkiKompensatyBlad</c>).
 /// </para>
 /// <para>
-/// A dry run reports what Nexo's validation holds before a save. What <c>KompensataBO.ChangesSaving</c> checks runs only
-/// on a real save: the user's rights, the numbering, the issue date against the positions, split-payment settlements
-/// (<c>WalidujRozrachunkiPlatnosciPodzielonej</c>) and, when Nexo is set to warn, accounting settlements with
-/// non-accounting ones (<c>WalidujRozliczeniaKsiegoweZNieksiegowymi</c>). A refusal there saves nothing either.
+/// A dry run runs every step but <c>Zapisz()</c>, then Nexo's whole validation (<c>IObiektBiznesowy.MoznaZapisac</c>:
+/// <c>ValidateEntireDomain</c>, the compensation and what it changed). What <c>KompensataBO.ChangesSaving</c> checks runs
+/// only on a real save: the user's rights to save (<c>SprawdzUprawnieniaPrzyZapisie</c>; <c>Zrealizuj</c> checks its own),
+/// the numbering (<c>ObsluzNumeracje</c>), split-payment settlements (<c>WalidujRozrachunkiPlatnosciPodzielonej</c>), the
+/// booking document and, when Nexo is set to warn, accounting settlements with non-accounting ones
+/// (<c>WalidujRozliczeniaKsiegoweZNieksiegowymi</c>). Its other checks the bridge makes itself before Nexo: the issue date
+/// against the positions, one contractor, one currency, balanced sides. A refusal on save saves nothing either. Every
+/// refusal names the step Nexo refused (<see cref="BankSettlementRules.RefusedAt"/>).
 /// </para>
 /// <para>
 /// An FS with a KFS, or an FZ with a KFZ, has no document of its own in Nexo: the correction's settlement
@@ -270,6 +277,32 @@ public static class DocumentSettlementWriter
     }
 
     /// <summary>
+    /// Sets a side currency of a new compensation only when Nexo holds none (<see cref="BankSettlementRules.PlanCurrency"/>):
+    /// the refusal when it holds another, else null.
+    /// </summary>
+    private static string? SetCurrency(string field, Waluta? held, Waluta wanted, Action<Waluta> set)
+    {
+        switch (BankSettlementRules.PlanCurrency(held == null ? null : held.Symbol ?? string.Empty, wanted.Symbol))
+        {
+            case BankSettlementRules.CurrencyAction.Set:
+                set(wanted);
+                return null;
+            case BankSettlementRules.CurrencyAction.Keep:
+                return null;
+            default:
+                return BankSettlementRules.CurrencyClash(field, held?.Symbol, wanted.Symbol);
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="ex"/> is Nexo refusing a step: a business rule (<see cref="InvalidOperationException"/>, as
+    /// <c>RecznaZmianaPolaZabroniona</c>), a bad argument, or a missing right (<c>CheckpointException</c>, from
+    /// <c>BusinessObject.Checkpoint</c>, as in <c>Zrealizuj</c>). Anything else is the bridge's error (500).
+    /// </summary>
+    private static bool IsRefusal(Exception ex) =>
+        ex is InvalidOperationException or ArgumentException or InsERT.Mox.Security.CheckpointException;
+
+    /// <summary>
     /// One compensation: the <paramref name="receivables"/> offset against the <paramref name="payables"/> of one
     /// contractor and one currency, checked before. <paramref name="listed"/>: every position in the response's order;
     /// <paramref name="amount"/>: each side's sum.
@@ -299,41 +332,82 @@ public static class DocumentSettlementWriter
         }
 
         var documentIds = string.Join(", ", listed.Select(p => p.Facts.Id));
-        var errors = new List<string>();
         using IKompensata kompensata = sfera.Kompensaty().Utworz();
         Kompensata dane = kompensata.Dane;
-        dane.Podmiot = payer;
 
+        // Each step is named in a refusal: "Nexo refused the compensation at WalutaNaleznosci: …".
+        var step = "Podmiot";
         try
         {
+            dane.Podmiot = payer;
+
+            // Before the positions: adding one derives Walutowosc and WalutaWartosci from these (see the remarks).
+            step = "WalutaNaleznosci";
+            if (SetCurrency(step, dane.WalutaNaleznosci, receivableCurrency, c => dane.WalutaNaleznosci = c) is { } heldReceivable)
+            {
+                return Refused(new List<string> { heldReceivable });
+            }
+
+            step = "WalutaZobowiazan";
+            if (SetCurrency(step, dane.WalutaZobowiazan, payableCurrency, c => dane.WalutaZobowiazan = c) is { } heldPayable)
+            {
+                return Refused(new List<string> { heldPayable });
+            }
+
             foreach (var position in payables.Concat(receivables))
             {
+                step = BankSettlementRules.PositionStep(position.Facts.Id);
                 kompensata.DodajPozycjeKompensaty(position.Settlement.Pozycje.Single(), position.Amount);
             }
 
-            dane.WalutaNaleznosci = receivableCurrency;
-            dane.WalutaZobowiazan = payableCurrency;
-            // KompensataBO.AktualizujWaluteKompensaty sets this on save only: the receivables' currency when both sides
-            // share a currency other than the system's, else the system currency. One currency is allowed, so either way
-            // it is that currency (CheckCompensation, CheckPair).
-            dane.WalutaWartosci = receivableCurrency;
+            step = "DataWystawienia";
             dane.DataWystawienia = date;
-            if (request.ExternalReference != null) dane.Opis = request.ExternalReference;
+            if (request.ExternalReference != null)
+            {
+                step = "Opis";
+                dane.Opis = request.ExternalReference;
+            }
+
+            step = "Zrealizuj";
             kompensata.Zrealizuj(date);
+
+            if (request.DryRun)
+            {
+                // Nexo's whole validation short of a save (ValidateEntireDomain); Bledy alone holds what the steps raised.
+                step = "MoznaZapisac";
+                _ = kompensata.MoznaZapisac;
+            }
         }
-        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+        catch (Exception ex) when (IsRefusal(ex))
         {
-            logger.LogWarning(ex, "[Compensation] Nexo refused documents {Ids}", documentIds);
-            errors.Add($"Nexo refused the compensation: {ex.Message}");
-            return Refused(errors);
+            logger.LogWarning(ex, "[Compensation] Nexo refused documents {Ids} at {Step}", documentIds, step);
+            return Refused(new List<string> { BankSettlementRules.RefusedAt("compensation", step, ex.Message) });
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "[Compensation] Error at {Step} for documents {Ids}", step, documentIds);
+            throw;
         }
 
-        var pending = SdkErrors.Of(kompensata);
-        if (pending.Count > 0)
+        if (request.DryRun)
         {
-            var refused = new Outcome { Message = "Nexo reports errors on the compensation; nothing was saved" };
-            refused.Errors.AddRange(pending);
-            return refused;
+            // Nexo derives WalutaWartosci on adding a position and again on save, before Mox validates; still empty here,
+            // its "not set" is no refusal (BankSettlementRules.CompensationSaveOnlyMembers). A real save skips this check:
+            // Zapisz runs ChangesSaving, then the same validation, and refuses with Nexo's errors.
+            IReadOnlyCollection<string> saveOnly = Array.Empty<string>();
+            if (dane.WalutaWartosci == null)
+            {
+                saveOnly = BankSettlementRules.CompensationSaveOnlyMembers;
+                logger.LogWarning("[Compensation] WalutaWartosci is still empty for documents {Ids}; Nexo sets it on save", documentIds);
+            }
+
+            var pending = SdkErrors.Of(kompensata, saveOnly);
+            if (pending.Count > 0)
+            {
+                var refused = new Outcome { Message = "Nexo reports errors on the compensation at MoznaZapisac; nothing was saved" };
+                refused.Errors.AddRange(pending);
+                return refused;
+            }
         }
 
         var result = new DocumentPairSettlementDto
@@ -362,9 +436,20 @@ public static class DocumentSettlementWriter
             };
         }
 
-        if (!kompensata.Zapisz())
+        bool saved;
+        try
         {
-            return NotSaved(kompensata, "compensation");
+            saved = kompensata.Zapisz();
+        }
+        catch (Exception ex) when (IsRefusal(ex))
+        {
+            logger.LogWarning(ex, "[Compensation] Nexo refused documents {Ids} at Zapisz", documentIds);
+            return Refused(new List<string> { BankSettlementRules.RefusedAt("compensation", "Zapisz", ex.Message) });
+        }
+
+        if (!saved)
+        {
+            return NotSaved(kompensata, "compensation at Zapisz");
         }
 
         result.CompensationId = dane.Id;
@@ -401,10 +486,10 @@ public static class DocumentSettlementWriter
         {
             rozliczenie = rozrachunek.Rozlicz(other, amount);
         }
-        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+        catch (Exception ex) when (IsRefusal(ex))
         {
-            logger.LogWarning(ex, "[Correction] Nexo refused to settle documents {First} and {Second}", first.Id, second.Id);
-            errors.Add($"Nexo refused the settlement: {ex.Message}");
+            logger.LogWarning(ex, "[Correction] Nexo refused to settle documents {First} and {Second} at Rozlicz", first.Id, second.Id);
+            errors.Add(BankSettlementRules.RefusedAt("settlement", "Rozlicz", ex.Message));
             return Refused(errors);
         }
 

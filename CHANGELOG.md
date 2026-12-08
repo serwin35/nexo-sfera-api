@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-08) - compensations refused with "Nie można edytować tego pola."
+- Every compensation (`POST /api/payments/settlements`, FS/KFS with FZ/KFZ, one pair or several documents) was refused
+  with `Nexo refused the compensation: Nie można edytować tego pola.` The bridge assigned `Kompensata.WalutaWartosci`,
+  which only Nexo may set: `KompensataBO.WalutaWartosciOfKompensataSetting` throws `RecznaZmianaPolaZabroniona` for any
+  other caller. The bridge no longer assigns it. It sets `WalutaNaleznosci` and `WalutaZobowiazan` before the
+  positions, and only when they are empty; adding a position then makes Nexo derive `Walutowosc` and `WalutaWartosci`
+  (`KwotaOfPozycjaKompensatyChanged` → `AktualizujWartoscOrazWaluteKompensaty`), as it does again on save.
+- Every refusal names the step Nexo refused: `Nexo refused the compensation at <step>: <Nexo's message>`. The steps are
+  `Podmiot`, `WalutaNaleznosci`, `WalutaZobowiazan`, `DodajPozycjeKompensaty (documentId N)`, `DataWystawienia`, `Opis`,
+  `Zrealizuj`, `MoznaZapisac` (dry run) and `Zapisz`; for an FS with a KFS (or an FZ with a KFZ), `Rozlicz`. A missing
+  right in Nexo (`CheckpointException`) is such a refusal (400), no longer a 500.
+- A dry run now runs Nexo's whole validation short of a save (`IObiektBiznesowy.MoznaZapisac`). A "not set" on
+  `WalutaWartosci` is ignored there, because Nexo sets that field on save before it validates. A real save no longer
+  refuses on errors read before `Zapisz()`: `Zapisz()` runs `KompensataBO.ChangesSaving` and then validates, and its
+  errors come back. Still checked on a real save only: the rights to save, the numbering, split-payment settlements,
+  the booking document and, when Nexo is set to warn, accounting settlements with non-accounting ones.
+
 ### Added (2026-12-08) - change a saved invoice's payment to deferred (`PUT /api/documents/{id}/payment-terms`)
 - Replaces the payment of a saved FS, KFS, FZ or KFZ with one deferred payment (`paymentMethodId` or `paymentMethod`,
   `dueDate` or `dueDays`) for the full amount to pay, so a BP/BW can settle a document Nexo shows as paid at issue
@@ -45,10 +62,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every compensation (`POST /api/payments/settlements`, FS/KFS with FZ/KFZ) was refused, dry run or not, with
   `WalutaNaleznosci`, `WalutaZobowiazan` and `WalutaWartosci` not set. The bridge now builds the `Kompensata` as
   Subiekt's "Rozlicz kompensatą" does (`KompensatyCommandsHandler.RozliczKompensata`): `Podmiot`, the positions, then
-  `WalutaNaleznosci` and `WalutaZobowiazan` from the documents' `Rozrachunek.Waluta`, then `DataWystawienia`; and
-  `WalutaWartosci`, which `KompensataBO.AktualizujWaluteKompensaty` sets only on save (`ChangesSaving`), so a dry run,
-  which saves nothing, saw it empty. A compensation outside the system currency (`IParametryWalut.WalutaSystemowa`) is
-  refused before Nexo, as the bridge sets no exchange rates.
+  `WalutaNaleznosci` and `WalutaZobowiazan` from the documents' `Rozrachunek.Waluta`, then `DataWystawienia`. A
+  compensation outside the system currency (`IParametryWalut.WalutaSystemowa`) is refused before Nexo, as the bridge sets
+  no exchange rates. (It also assigned `WalutaWartosci`, which Nexo refuses; fixed above.)
 
 ### Added (2026-12-08) - one compensation of several documents
 - `POST /api/payments/settlements` also takes `receivables: [{documentId, amount}]` and `payables: [{documentId,
