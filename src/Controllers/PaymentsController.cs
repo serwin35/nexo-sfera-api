@@ -645,16 +645,30 @@ public class PaymentsController : ControllerBase
     }
 
     /// <summary>
-    /// Settle two documents against each other: a compensation (FS/KFS with FZ/KFZ) or a correction (FS with KFS, FZ with KFZ)
+    /// Settle documents against each other: a compensation (FS/KFS with FZ/KFZ, a pair or several documents) or a correction
+    /// (FS with KFS, FZ with KFZ)
     /// </summary>
     /// <remarks>
-    /// Both documents of one contractor, one a receivable and the other a payable, in one currency, each with
-    /// <c>amount</c> open. A compensation is Nexo's own numbered document (<c>Kompensata</c>), issued and completed on
-    /// <c>date</c> (required, not before either document's settlement arose). A correction's settlement takes its date from
-    /// Nexo (the later of the two documents'), so it refuses <c>date</c>. <c>externalReference</c> goes to the
-    /// compensation's or the settlement session's description; <c>dryRun</c> checks and saves nothing. 200: settled, both
-    /// documents with their open balance read back from Nexo after the save; or a dry run. 400: refused, nothing saved.
-    /// 409: <c>externalReference</c> is already used.
+    /// <para>
+    /// One pair (<c>documentId</c>, <c>againstDocumentId</c>, <c>amount</c>): both documents of one contractor, one a
+    /// receivable and the other a payable, in one currency, each with <c>amount</c> open. A compensation is Nexo's own
+    /// numbered document (<c>Kompensata</c>), issued and completed on <c>date</c> (required, not before either document's
+    /// settlement arose). A correction's settlement takes its date from Nexo (the later of the two documents'), so it
+    /// refuses <c>date</c>.
+    /// </para>
+    /// <para>
+    /// One compensation of several documents (<c>receivables</c>, <c>payables</c>: each <c>{documentId, amount}</c>,
+    /// instead of the pair's fields): one <c>Kompensata</c> on <c>date</c> with a position per document. All documents of
+    /// one contractor and one currency, the system currency; each listed on the side of its settlement's type, with its
+    /// amount open; sales documents (FS, KFS) against purchase documents (FZ, KFZ); both sides' sums equal; at most 100
+    /// documents.
+    /// </para>
+    /// <para>
+    /// <c>externalReference</c> goes to the compensation's or the settlement session's description; <c>dryRun</c> checks
+    /// and saves nothing. 200: settled, every document with its open balance read back from Nexo after the save, and the
+    /// compensation's id and number; or a dry run. 400: refused, nothing saved. 409: <c>externalReference</c> is already
+    /// used.
+    /// </para>
     /// </remarks>
     [HttpPost("settlements")]
     [ProducesResponseType(typeof(ApiResponse<DocumentPairSettlementDto>), StatusCodes.Status200OK)]
@@ -707,17 +721,26 @@ public class PaymentsController : ControllerBase
             if (!outcome.Success) return BadRequest(ApiResponse<DocumentPairSettlementDto>.Error(outcome.Message, outcome.Errors));
             var message = readBack
                 ? outcome.Message
-                : $"{outcome.Message}; reading the balances back failed, see GET /api/documents/settlements?ids={request.DocumentId},{request.AgainstDocumentId}";
+                : $"{outcome.Message}; reading the balances back failed, see GET /api/documents/settlements?ids=" +
+                  string.Join(",", outcome.Result!.Documents.Select(d => d.DocumentId));
             return Ok(ApiResponse<DocumentPairSettlementDto>.Ok(outcome.Result!, message));
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error settling documents {DocumentId} and {AgainstDocumentId}", request.DocumentId, request.AgainstDocumentId);
+            _logger.LogError(ex, "Error settling documents {Ids}", string.Join(", ", RequestedDocumentIds(request)));
             return StatusCode(500, ApiResponse<DocumentPairSettlementDto>.Error("Error settling documents"));
         }
     }
 
     #endregion
+
+    /// <summary>The documents a <see cref="SettleDocumentsRequest"/> names, in either shape, for the log.</summary>
+    private static IEnumerable<int?> RequestedDocumentIds(SettleDocumentsRequest request) =>
+        BankSettlementRules.IsCompensationOfLines(request)
+            ? (request.Receivables ?? new List<CompensationLineRequest>())
+                .Concat(request.Payables ?? new List<CompensationLineRequest>())
+                .Select(l => l?.DocumentId)
+            : new[] { request.DocumentId, request.AgainstDocumentId };
 
     #region Receivables (Rozrachunki)
 

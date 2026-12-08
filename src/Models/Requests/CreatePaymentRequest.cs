@@ -202,27 +202,44 @@ public class SettleBankOperationRequest
 }
 
 /// <summary>
-/// <c>POST /api/payments/settlements</c>: settles two existing documents against each other. An FS or KFS with an FZ
-/// or KFZ of the same contractor is a compensation (Nexo's <c>Kompensata</c> document, numbered); an FS with a KFS, or
-/// an FZ with a KFZ, a settlement of a correction with no document of its own.
+/// <c>POST /api/payments/settlements</c>: settles existing documents of one contractor against each other, sent in one of
+/// two shapes.
+/// <list type="bullet">
+/// <item>One pair: <see cref="DocumentId"/>, <see cref="AgainstDocumentId"/>, <see cref="Amount"/>. An FS or KFS with an
+/// FZ or KFZ is a compensation (Nexo's <c>Kompensata</c> document, numbered); an FS with a KFS, or an FZ with a KFZ, a
+/// settlement of a correction with no document of its own.</item>
+/// <item>One compensation of several documents: <see cref="Receivables"/> and <see cref="Payables"/>, each side's sum
+/// equal, sales documents (FS, KFS) against purchase documents (FZ, KFZ); one <c>Kompensata</c> with a position per
+/// document.</item>
+/// </list>
 /// </summary>
 public class SettleDocumentsRequest
 {
-    /// <summary>One document (<c>Dokument.Id</c>).</summary>
-    [Required]
+    /// <summary>One pair: one document (<c>Dokument.Id</c>). Not with <see cref="Receivables"/> and <see cref="Payables"/>.</summary>
     public int? DocumentId { get; set; }
 
-    /// <summary>The document it is settled against.</summary>
-    [Required]
+    /// <summary>One pair: the document it is settled against.</summary>
     public int? AgainstDocumentId { get; set; }
 
-    /// <summary>The amount settled on each of the two; at most either one's open balance.</summary>
-    [Required]
+    /// <summary>One pair: the amount settled on each of the two; at most either one's open balance.</summary>
     public decimal? Amount { get; set; }
 
     /// <summary>
+    /// One compensation of several documents: the documents whose settlement is a receivable (<c>Rozrachunek.Typ</c> 1:
+    /// an FS, a KFS that raises its invoice, a KFZ that lowers its invoice), each with the amount offset on it. With
+    /// <see cref="Payables"/>; both sums must be equal.
+    /// </summary>
+    public List<CompensationLineRequest>? Receivables { get; set; }
+
+    /// <summary>
+    /// One compensation of several documents: the documents whose settlement is a payable (<c>Rozrachunek.Typ</c> 2: an
+    /// FZ, a KFZ that raises its invoice, a KFS that lowers its invoice), each with the amount offset on it.
+    /// </summary>
+    public List<CompensationLineRequest>? Payables { get; set; }
+
+    /// <summary>
     /// Compensations only, and required for them: the compensation's issue and completion date
-    /// (<c>Kompensata.DataWystawienia</c>, <c>Zrealizuj</c>), not before either document's settlement arose. A
+    /// (<c>Kompensata.DataWystawienia</c>, <c>Zrealizuj</c>), not before any document's settlement arose. A
     /// correction's settlement takes the later of the two documents' dates from Nexo, so it refuses a date.
     /// </summary>
     public DateTime? Date { get; set; }
@@ -236,6 +253,16 @@ public class SettleDocumentsRequest
 
     /// <summary>Check and settle in memory, report, save nothing.</summary>
     public bool DryRun { get; set; }
+}
+
+/// <summary>One document of a compensation of several documents (<see cref="SettleDocumentsRequest.Receivables"/>, <see cref="SettleDocumentsRequest.Payables"/>).</summary>
+public class CompensationLineRequest
+{
+    /// <summary>The document (<c>Dokument.Id</c>): an FS, KFS, FZ or KFZ of the compensation's contractor.</summary>
+    public int? DocumentId { get; set; }
+
+    /// <summary>The amount offset on it, in cents; at most its open balance.</summary>
+    public decimal? Amount { get; set; }
 }
 
 /// <summary>

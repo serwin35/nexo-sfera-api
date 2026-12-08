@@ -27,6 +27,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `GET /api/documents/{id}`) and `removedFinanceDocument` (`kind`, `id`, KP/KW number, amount, date, cash register or
   bank account, `stillExists`). `GET /api/documents/capabilities` → `documentPaymentTerms` lists the symbols.
 
+### Security (2026-12-08) - settlements reveal nothing of other branches' documents
+- A document outside the API key's branches (`DefaultBranch`, `AllowedBranches`) was refused with its number and branch,
+  next to the other refusals for it (payer, balance, currency, date). It now gets the refusal a missing document gets,
+  `documentId N: not found, or not in a branch this API key was granted.`, checked first and alone: in a pair or a
+  compensation nothing else is said of any document (`BankSettlementRules.NotAccessible`, `Accessible`), on BP/BW
+  create, settling an existing operation and `POST /api/payments/settlements`. A key limited to some branches gets a
+  409 that only says `externalReference` is used, not where (`another settlement`).
+
+### Fixed (2026-12-08) - compensations refused by Nexo
+- Every compensation (`POST /api/payments/settlements`, FS/KFS with FZ/KFZ) was refused, dry run or not, with
+  `WalutaNaleznosci`, `WalutaZobowiazan` and `WalutaWartosci` not set. The bridge now builds the `Kompensata` as
+  Subiekt's "Rozlicz kompensatą" does (`KompensatyCommandsHandler.RozliczKompensata`): `Podmiot`, the positions, then
+  `WalutaNaleznosci` and `WalutaZobowiazan` from the documents' `Rozrachunek.Waluta`, then `DataWystawienia`; and
+  `WalutaWartosci`, which `KompensataBO.AktualizujWaluteKompensaty` sets only on save (`ChangesSaving`), so a dry run,
+  which saves nothing, saw it empty. A compensation outside the system currency (`IParametryWalut.WalutaSystemowa`) is
+  refused before Nexo, as the bridge sets no exchange rates.
+
+### Added (2026-12-08) - one compensation of several documents
+- `POST /api/payments/settlements` also takes `receivables: [{documentId, amount}]` and `payables: [{documentId,
+  amount}]` instead of `documentId`, `againstDocumentId`, `amount`: one `Kompensata` of one contractor on `date` with a
+  position per document (`DodajPozycjeKompensaty` each), one `externalReference`. Both sums equal, at most 100 documents,
+  each once and on the side of its settlement's type, sales documents against purchase documents, one currency, each
+  amount at most the document's open balance, all checked before Nexo. 200 lists every document with its open balance
+  read back after the save, with `compensationId` and `compensationNumber`. The pair body works as before.
+  Capabilities → `documentSettlementOptions: ["receivables", "payables"]`.
+
 ### Added (2026-12-08) - settle existing bank operations and pairs of documents
 - `POST /api/payments/bank/{id}/settlements` settles an existing bank operation (for example one imported from a
   statement) with documents: `settlements: [{documentId, amount}]`, optional `contractorId`/`contractorNIP`,

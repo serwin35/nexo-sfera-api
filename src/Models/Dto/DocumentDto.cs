@@ -546,6 +546,12 @@ public class DocumentCapabilitiesDto
     public IReadOnlyList<string> DocumentSettlementKinds { get; set; } = Array.Empty<string>();
 
     /// <summary>
+    /// Optional fields of <see cref="DocumentSettlement"/>: <c>receivables</c> and <c>payables</c>, one compensation of
+    /// several documents of one contractor. A bridge without them takes one pair only.
+    /// </summary>
+    public IReadOnlyList<string> DocumentSettlementOptions { get; set; } = Array.Empty<string>();
+
+    /// <summary>
     /// Document symbols whose payment <c>PUT /api/documents/{id}/payment-terms</c> replaces with one deferred payment.
     /// </summary>
     public IReadOnlyList<string> DocumentPaymentTerms { get; set; } = Array.Empty<string>();

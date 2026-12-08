@@ -289,11 +289,11 @@ public sealed class ExistingSettlementRulesTests
     }
 
     [Fact]
-    public void APairNeverSettlesMoreThanEitherBalanceOrOutsideTheGrantedBranches()
+    public void APairNeverSettlesMoreThanEitherBalance()
     {
         var (errors, _) = BankSettlementRules.CheckPair(
             Document(12, "FS", BankSettlementRules.Receivable, remaining: 100m),
-            Document(13, "FZ", BankSettlementRules.Payable, remaining: 40m, branch: "IT", currency: "EUR"),
+            Document(13, "FZ", BankSettlementRules.Payable, remaining: 40m, currency: "EUR"),
             50m,
             new DateTime(2022, 3, 31),
             new[] { "DMs" });
@@ -303,7 +303,252 @@ public sealed class ExistingSettlementRulesTests
             {
                 "documentId 12 (FS 12/2022), documentId 13 (FZ 13/2022): their settlements are in PLN and EUR.",
                 "documentId 13 (FZ 13/2022): amount 50.00 exceeds its open balance 40.00.",
-                "documentId 13 (FZ 13/2022): it is in branch IT, which this API key was not granted (granted: DMs).",
+            },
+            errors);
+    }
+
+    [Fact]
+    public void APairWithADocumentOutsideTheKeysBranchesRevealsNothingOfEither()
+    {
+        // Other branch, other payer, other currency, more than its balance: only the refusal a missing document gets.
+        var (errors, kind) = BankSettlementRules.CheckPair(
+            Document(12, "FS", BankSettlementRules.Receivable),
+            Document(13, "FZ", BankSettlementRules.Payable, remaining: 40m, payer: 8, branch: "IT", currency: "EUR"),
+            50m,
+            new DateTime(2022, 3, 31),
+            new[] { "DMs" });
+
+        Assert.Equal(new[] { "againstDocumentId 13: not found, or not in a branch this API key was granted." }, errors);
+        Assert.Null(kind);
+        Assert.Equal(
+            new[] { "documentId 12: not found, or not in a branch this API key was granted." },
+            BankSettlementRules.CheckPair(
+                Document(12, "FS", BankSettlementRules.Receivable, branch: null),
+                Document(13, "PA", BankSettlementRules.Receivable),
+                10m,
+                null,
+                new[] { "DMs" }).Errors);
+    }
+
+    private static readonly DateTime CompensationDate = new(2022, 5, 31);
+
+    private static SettleDocumentsRequest CompensationOf(
+        (int DocumentId, decimal Amount)[] receivables,
+        (int DocumentId, decimal Amount)[] payables) => new()
+    {
+        Receivables = receivables.Select(l => new CompensationLineRequest { DocumentId = l.DocumentId, Amount = l.Amount }).ToList(),
+        Payables = payables.Select(l => new CompensationLineRequest { DocumentId = l.DocumentId, Amount = l.Amount }).ToList(),
+        Date = CompensationDate,
+    };
+
+    private static BankSettlementRules.CompensationLine Line(BankSettlementRules.DocumentFacts document, decimal amount, string field) =>
+        new(document, amount, field);
+
+    [Fact]
+    public void OneInvoiceAgainstFivePurchaseInvoicesIsOneCompensation()
+    {
+        var request = CompensationOf(
+            new[] { (17, 1000m) },
+            new[] { (21, 200m), (22, 200m), (23, 200m), (24, 300m), (25, 100m) });
+        Assert.True(BankSettlementRules.IsCompensationOfLines(request));
+        Assert.Empty(BankSettlementRules.CheckDocumentsRequest(request));
+
+        var errors = BankSettlementRules.CheckCompensation(
+            new[] { Line(Document(17, "FS", BankSettlementRules.Receivable, remaining: 1000m), 1000m, "receivables[0]") },
+            new[] { 21, 22, 23, 24, 25 }
+                .Select((id, i) => Line(Document(id, "FZ", BankSettlementRules.Payable, remaining: 300m), i == 3 ? 300m : i == 4 ? 100m : 200m, $"payables[{i}]"))
+                .ToList(),
+            CompensationDate,
+            NoBranches,
+            "PLN");
+
+        Assert.Empty(errors);
+    }
+
+    [Fact]
+    public void ACompensationOfSeveralDocumentsIsOneShapeWithBothSidesAndADate()
+    {
+        var request = new SettleDocumentsRequest
+        {
+            DocumentId = 12,
+            Receivables = new List<CompensationLineRequest> { new() { DocumentId = 17, Amount = 10m } },
+            Payables = new List<CompensationLineRequest>(),
+        };
+
+        Assert.Equal(
+            new[]
+            {
+                "documentId, againstDocumentId, amount: send one pair, or receivables and payables for one compensation of " +
+                "several documents; not both.",
+                "payables: at least one document whose settlement is a payable.",
+                "date: required for a compensation (its issue and completion date).",
+            },
+            BankSettlementRules.CheckDocumentsRequest(request));
+        Assert.False(BankSettlementRules.IsCompensationOfLines(new SettleDocumentsRequest { DocumentId = 12 }));
+    }
+
+    [Fact]
+    public void ACompensationOffsetsEqualSumsOfDocumentsListedOnce()
+    {
+        Assert.Equal(
+            new[] { "receivables, payables: they total 100.00 and 99.99; a compensation offsets equal sums." },
+            BankSettlementRules.CheckDocumentsRequest(CompensationOf(new[] { (17, 100m) }, new[] { (21, 60m), (22, 39.99m) })));
+        Assert.Equal(
+            new[]
+            {
+                "receivables: document 17 is listed 2 times; send one line per document.",
+                "receivables, payables: document 17 is on both sides; a document is offset on one side only.",
+            },
+            BankSettlementRules.CheckDocumentsRequest(CompensationOf(new[] { (17, 50m), (17, 50m) }, new[] { (17, 100m) })));
+        Assert.Equal(
+            new[] { "receivables[0].amount: at most 2 decimal places.", "payables[0].amount: must be greater than 0." },
+            BankSettlementRules.CheckDocumentsRequest(CompensationOf(new[] { (17, 0.001m) }, new[] { (21, 0m) })));
+    }
+
+    [Fact]
+    public void ACompensationTakesAtMostAHundredDocuments()
+    {
+        var receivables = Enumerable.Range(1, 60).Select(id => (id, 1m)).ToArray();
+        var payables = Enumerable.Range(101, 41).Select(id => (id, id == 141 ? 20m : 1m)).ToArray();
+
+        Assert.Equal(
+            new[] { "receivables, payables: at most 100 documents per compensation, 101 sent." },
+            BankSettlementRules.CheckDocumentsRequest(CompensationOf(receivables, payables)));
+    }
+
+    [Fact]
+    public void ACompensationListsEachDocumentOnTheSideOfItsSettlement()
+    {
+        var wrongSide = BankSettlementRules.CheckCompensation(
+            new[]
+            {
+                Line(Document(17, "FS", BankSettlementRules.Receivable, remaining: 1000m), 900m, "receivables[0]"),
+                Line(Document(21, "FZ", BankSettlementRules.Payable), 100m, "receivables[1]"),
+            },
+            new[] { Line(Document(22, "FZ", BankSettlementRules.Payable, remaining: 1000m), 1000m, "payables[0]") },
+            CompensationDate,
+            NoBranches,
+            "PLN");
+        Assert.Equal(
+            new[] { "receivables[1]: documentId 21 (FZ 21/2022): its settlement is a payable; list it under payables." },
+            wrongSide);
+
+        // A supplier's correction that lowers its invoice (KFZ) is a receivable, offset with the sales invoice.
+        var refund = BankSettlementRules.CheckCompensation(
+            new[]
+            {
+                Line(Document(17, "FS", BankSettlementRules.Receivable, remaining: 1000m), 500m, "receivables[0]"),
+                Line(Document(18, "KFZ", BankSettlementRules.Receivable), 100m, "receivables[1]"),
+            },
+            new[] { Line(Document(22, "FZ", BankSettlementRules.Payable, remaining: 600m), 600m, "payables[0]") },
+            CompensationDate,
+            NoBranches,
+            "PLN");
+        Assert.Empty(refund);
+    }
+
+    [Fact]
+    public void ACompensationOffsetsSalesAgainstPurchasesOfOneContractorInOneCurrency()
+    {
+        Assert.Equal(
+            new[]
+            {
+                "receivables, payables: a compensation offsets sales documents (FS, KFS) against purchase documents (FZ, KFZ); " +
+                "for an FS with a KFS, or an FZ with a KFZ, send documentId, againstDocumentId and amount.",
+            },
+            BankSettlementRules.CheckCompensation(
+                new[] { Line(Document(17, "FS", BankSettlementRules.Receivable), 100m, "receivables[0]") },
+                new[] { Line(Document(18, "KFS", BankSettlementRules.Payable), 100m, "payables[0]") },
+                CompensationDate,
+                NoBranches,
+                "PLN"));
+
+        Assert.Equal(
+            new[] { "receivables, payables: one contractor's documents only; these are of contractor 7 (ACME), contractor 8 (ACME)." },
+            BankSettlementRules.CheckCompensation(
+                new[] { Line(Document(17, "FS", BankSettlementRules.Receivable), 100m, "receivables[0]") },
+                new[] { Line(Document(22, "FZ", BankSettlementRules.Payable, payer: 8), 100m, "payables[0]") },
+                CompensationDate,
+                NoBranches,
+                "PLN"));
+
+        Assert.Equal(
+            new[] { "receivables, payables: their settlements are in PLN, EUR; a compensation is in one currency." },
+            BankSettlementRules.CheckCompensation(
+                new[] { Line(Document(17, "FS", BankSettlementRules.Receivable), 100m, "receivables[0]") },
+                new[] { Line(Document(22, "FZ", BankSettlementRules.Payable, currency: "EUR"), 100m, "payables[0]") },
+                CompensationDate,
+                NoBranches,
+                "PLN"));
+    }
+
+    [Fact]
+    public void ACompensationIsInTheSystemCurrencyWhenNexoNamesIt()
+    {
+        var receivables = new[] { Line(Document(17, "FS", BankSettlementRules.Receivable, currency: "EUR"), 100m, "receivables[0]") };
+        var payables = new[] { Line(Document(22, "FZ", BankSettlementRules.Payable, currency: "EUR"), 100m, "payables[0]") };
+
+        Assert.Equal(
+            new[]
+            {
+                "receivables, payables: their settlements are in EUR; the bridge compensates only in the system currency " +
+                "(PLN), as it sets no exchange rates.",
+            },
+            BankSettlementRules.CheckCompensation(receivables, payables, CompensationDate, NoBranches, "PLN"));
+        Assert.Empty(BankSettlementRules.CheckCompensation(receivables, payables, CompensationDate, NoBranches, null));
+
+        Assert.Null(BankSettlementRules.CheckSystemCurrency("pln", "PLN"));
+        Assert.Null(BankSettlementRules.CheckSystemCurrency("EUR", null));
+        Assert.Equal(
+            "their settlements are in an unknown currency; the bridge compensates only in the system currency (PLN), as it " +
+            "sets no exchange rates.",
+            BankSettlementRules.CheckSystemCurrency(null, "PLN"));
+    }
+
+    [Fact]
+    public void EachDocumentOfACompensationIsOpenAndArisenByItsDate()
+    {
+        var errors = BankSettlementRules.CheckCompensation(
+            new[] { Line(Document(17, "FS", BankSettlementRules.Receivable, remaining: 50m, branch: "IT"), 60m, "receivables[0]") },
+            new[]
+            {
+                Line(Document(22, "FZ", BankSettlementRules.Payable, arose: new DateTime(2022, 6, 1)), 60m, "payables[0]"),
+                Line(Document(30, "PA", BankSettlementRules.Payable), 1m, "payables[1]"),
+            },
+            CompensationDate,
+            new[] { "DMs", "IT" },
+            "PLN");
+
+        Assert.Equal(
+            new[]
+            {
+                "receivables[0]: documentId 17 (FS 17/2022): amount 60.00 exceeds its open balance 50.00.",
+                "date: 2022-05-31 is before documentId 22 (FZ 22/2022)'s settlement arose (2022-06-01).",
+                "payables[1]: documentId 30 (PA 30/2022): only an FS, KFS, FZ or KFZ is compensated, not PA.",
+            },
+            errors);
+    }
+
+    [Fact]
+    public void ACompensationWithADocumentOutsideTheKeysBranchesRevealsNothingOfAny()
+    {
+        // The other documents' problems (another payer, unequal balance, a date before they arose) stay unsaid.
+        var errors = BankSettlementRules.CheckCompensation(
+            new[] { Line(Document(17, "FS", BankSettlementRules.Receivable, remaining: 50m, branch: "IT"), 60m, "receivables[0]") },
+            new[]
+            {
+                Line(Document(22, "FZ", BankSettlementRules.Payable, payer: 8, arose: new DateTime(2022, 6, 1)), 60m, "payables[0]"),
+                Line(Document(23, "FZ", BankSettlementRules.Payable, branch: null), 1m, "payables[1]"),
+            },
+            CompensationDate,
+            new[] { "DMs" },
+            "PLN");
+
+        Assert.Equal(
+            new[]
+            {
+                "receivables[0].documentId 17: not found, or not in a branch this API key was granted.",
+                "payables[1].documentId 23: not found, or not in a branch this API key was granted.",
             },
             errors);
     }
