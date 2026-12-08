@@ -142,7 +142,7 @@ public static class BankSettlementWriter
             errors.Add($"currency: the bank account is in {currency ?? "an unknown currency"}, the request says {request.Currency}.");
         }
 
-        var settled = new List<(int DocumentId, decimal Amount, Rozrachunek Settlement)>();
+        var settled = new List<(int DocumentId, decimal Amount, decimal? RemainingAfter)>();
         if (lines.Count > 0 && errors.Count == 0)
         {
             Settle(sfera, operacja, lines, settled, errors, tag, logger);
@@ -173,7 +173,7 @@ public static class BankSettlementWriter
                     facts[s.DocumentId].Symbol,
                     facts[s.DocumentId].Number,
                     s.Amount,
-                    SdkMember.Read<decimal?>(() => s.Settlement.KwotaPozostala, null)))
+                    s.RemainingAfter))
                 .ToList();
             var checkedOnly = new Outcome
             {
@@ -218,7 +218,7 @@ public static class BankSettlementWriter
         Uchwyt sfera,
         IOperacjaBankowa operacja,
         List<(int DocumentId, decimal Amount)> lines,
-        List<(int DocumentId, decimal Amount, Rozrachunek Settlement)> settled,
+        List<(int DocumentId, decimal Amount, decimal? RemainingAfter)> settled,
         List<string> errors,
         string tag,
         ILogger logger)
@@ -235,6 +235,10 @@ public static class BankSettlementWriter
             return;
         }
 
+        // These entities are only read. Rozlicz loads the document's settlement again by id into the operation's own
+        // unit of work (KoordynatorSesjiRozliczeniowej.WczytajRozrachunek → UnitOfWorkUtils.FindObject →
+        // IBusinessObject.Load) and settles that copy, so an unsaved operation (dry run, refusal) changes nothing outside
+        // itself: disposing it disposes that unit of work and unlocks the copy (BusinessObject.DoDispose → Unlock).
         var ids = lines.Select(l => l.DocumentId).ToList();
         var documents = sfera.Dokumenty().Dane.Wszystkie().Where(d => ids.Contains(d.Id)).ToList().ToDictionary(d => d.Id);
         foreach (var (documentId, amount) in lines)
@@ -248,8 +252,8 @@ public static class BankSettlementWriter
 
             try
             {
-                own.Rozlicz(settlement, amount);
-                settled.Add((documentId, amount, settlement));
+                Rozliczenie rozliczenie = own.Rozlicz(settlement, amount);
+                settled.Add((documentId, amount, RemainingAfter(rozliczenie, settlement.Id)));
             }
             catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
             {
@@ -261,8 +265,21 @@ public static class BankSettlementWriter
     }
 
     /// <summary>
+    /// The document's open balance after <paramref name="rozliczenie"/>, read from the copy of its settlement that Nexo
+    /// settled in the operation's unit of work (the instalment's <c>KwotaPozostala</c> updates the header's through
+    /// <c>RozrachunekBO.KwotaPozostalaOfPozycjaHarmonogramuRozrachunkuChanged</c>). The caller's entity keeps the balance
+    /// from before.
+    /// </summary>
+    private static decimal? RemainingAfter(Rozliczenie rozliczenie, int settlementId) =>
+        SdkMember.Read<decimal?>(
+            () => rozliczenie.Pozycje
+                .Select(p => p.PozycjaHarmonogramuRozrachunku?.Rozrachunek)
+                .FirstOrDefault(r => r != null && r.Id == settlementId)?.KwotaPozostala,
+            null);
+
+    /// <summary>
     /// One SQL query for the documents to settle: what <see cref="BankSettlementRules.CheckDocument"/> needs, read from the
-    /// database (not from entities a refused request may have changed in memory).
+    /// database: entities the shared context loaded earlier keep the values they had then, e.g. before a later save.
     /// </summary>
     private static Dictionary<int, BankSettlementRules.DocumentFacts> ReadFacts(Uchwyt sfera, List<int> ids) =>
         sfera.Dokumenty().Dane.Wszystkie()
