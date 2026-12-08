@@ -555,6 +555,12 @@ public class DocumentCapabilitiesDto
     /// Document symbols whose payment <c>PUT /api/documents/{id}/payment-terms</c> replaces with one deferred payment.
     /// </summary>
     public IReadOnlyList<string> DocumentPaymentTerms { get; set; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Endpoints (relative to <c>/api/documents</c>) that add the payment the request asks for (form, kind, due date or
+    /// term) instead of Nexo's default, and refuse one Nexo does not allow: <c>sales-invoice</c>, <c>receipt</c>.
+    /// </summary>
+    public IReadOnlyList<string> RequestedPayment { get; set; } = Array.Empty<string>();
 }
 
 /// <summary>Outcome of POST /api/documents/{id}/recalculate-from-gross.</summary>
