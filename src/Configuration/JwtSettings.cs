@@ -88,6 +88,13 @@ public class ApiKeyEntry
     public string? DefaultBranch { get; set; }
 
     /// <summary>
+    /// Oddziały (symbole jednostek organizacyjnych Nexo), które żądanie z tym kluczem może wskazać w polu
+    /// <c>branchSymbol</c>, oprócz <see cref="DefaultBranch"/>. Brak listy: tylko <see cref="DefaultBranch"/>
+    /// (klucz bez oddziału nie może wskazać żadnego). Symbole porównywane dokładnie, jak w Nexo.
+    /// </summary>
+    public List<string>? AllowedBranches { get; set; }
+
+    /// <summary>
     /// Opis firmy/kontekstu (np. "Firma ABC Sp. z o.o.")
     /// </summary>
     public string? CompanyDescription { get; set; }

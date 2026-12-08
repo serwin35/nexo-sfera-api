@@ -499,6 +499,12 @@ public static class SalesCorrectionWriter
             }
         }
 
+        // Nexo puts the correction in the corrected document's branch (DokumentPart.PrzepiszDoKorekty); anywhere else refuses it.
+        if (RequestBranch.CheckInherited(dane, original, tag) is { } branchError)
+        {
+            errors.Add(branchError);
+        }
+
         if (errors.Count > 0)
         {
             var refused = new Outcome { Message = $"The {tag} was not saved" };
