@@ -557,6 +557,12 @@ public class DocumentCapabilitiesDto
     public IReadOnlyList<string> DocumentPaymentTerms { get; set; } = Array.Empty<string>();
 
     /// <summary>
+    /// Endpoints (relative to <c>/api/documents</c>) that add the payment the request asks for (form, kind, due date or
+    /// term) instead of Nexo's default, and refuse one Nexo does not allow: <c>sales-invoice</c>, <c>receipt</c>.
+    /// </summary>
+    public IReadOnlyList<string> RequestedPayment { get; set; } = Array.Empty<string>();
+
+    /// <summary>
     /// Customer operations that write <c>allowTradeCredit</c> (merchant credit, <c>Podmiot.ZezwalajNaKredytKupiecki</c>):
     /// <c>create</c> (<c>POST /api/customers</c>) and <c>update</c> (<c>PUT /api/customers/{id}</c>).
     /// </summary>

@@ -14,7 +14,13 @@ namespace NexoSferaApi.Helpers;
 /// </remarks>
 internal static class SdkErrors
 {
-    public static List<string> Of(IObiektBiznesowy businessObject)
+    public static List<string> Of(IObiektBiznesowy businessObject) => Of(businessObject, Array.Empty<string>());
+
+    /// <summary>
+    /// The errors, without those only on <paramref name="ignoredMembers"/>
+    /// (<see cref="BankSettlementRules.OnlyMembers"/>): members Nexo itself fills on save.
+    /// </summary>
+    public static List<string> Of(IObiektBiznesowy businessObject, IReadOnlyCollection<string> ignoredMembers)
     {
         var messages = new List<string>();
         try
@@ -30,6 +36,8 @@ internal static class SdkErrors
 
                 foreach (var memberError in entity.MemberErrors ?? Enumerable.Empty<IGrouping<IDataError, string>>())
                 {
+                    if (ignoredMembers.Count > 0 && BankSettlementRules.OnlyMembers(memberError, ignoredMembers)) continue;
+
                     var members = string.Join(", ", memberError.Where(m => !string.IsNullOrWhiteSpace(m)));
                     var text = memberError.Key?.ToString();
                     Add(messages, string.IsNullOrEmpty(members) ? text : $"{members}: {text}");

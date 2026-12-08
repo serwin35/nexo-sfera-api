@@ -173,21 +173,33 @@ public class CreateReceiptRequest
     public string? Notes { get; set; }
 
     /// <summary>
-    /// Payment method symbol (e.g., GOTOWKA, PRZELEW, KARTA, PAYNOW)
+    /// Name of the payment form (<c>FormaPlatnosci.Nazwa</c>, exact, case ignored), e.g. "Gotówka"; or send
+    /// <c>paymentMethodId</c>. The receipt gets one payment in this form instead of Nexo's default; a form Nexo does not
+    /// allow on the receipt (a deferred form without a buyer, for one) is refused (400), never replaced by the default.
     /// </summary>
     [MaxLength(50)]
     public string? PaymentMethod { get; set; }
 
     /// <summary>
-    /// Payment method ID (alternative to PaymentMethod symbol)
+    /// Id of the payment form (<c>GET /api/dictionary/payment-methods</c>); alternative to <c>paymentMethod</c>.
     /// </summary>
     public int? PaymentMethodId { get; set; }
 
     /// <summary>
-    /// Whether this is a deferred payment (platnosc odroczona).
-    /// When true, the payment term is set on the document.
+    /// Optional: the kind of payment the client expects; the form decides it, a contradicting value is refused (400).
+    /// <c>true</c> without a form is refused; <c>false</c> without a form keeps Nexo's default payment.
     /// </summary>
-    public bool IsDeferredPayment { get; set; } = false;
+    public bool? IsDeferredPayment { get; set; }
+
+    /// <summary>
+    /// Due date of the requested deferred payment (a named receipt with a buyer), with <c>paymentMethodId</c> or
+    /// <c>paymentMethod</c>. With an immediate form only a date on or before the issue date is accepted. Not with
+    /// <c>dueDays</c>.
+    /// </summary>
+    public DateTime? DueDate { get; set; }
+
+    /// <summary>Term of the requested deferred payment in days (0-3650), with a form. Not with <c>dueDate</c>.</summary>
+    public int? DueDays { get; set; }
 
     /// <summary>
     /// Receipt items

@@ -7,6 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-08) - sales invoices and receipts get the requested payment (supersedes #34)
+- `POST /api/documents/sales-invoice` (FS) and `POST /api/documents/receipt` (PA) ignored `paymentMethodId`,
+  `paymentMethod`, `isDeferredPayment` and `dueDate` and always saved Nexo's default payment (the buyer's default terms or
+  the default immediate form). Root cause: `DokumentSprzedazyBO.Platnosci` returns the business object itself, which
+  implements `IPlatnosciNaDokumencie.DodajPlatnoscOdroczona` and `DodajPlatnoscNatychmiastowa` explicitly, so the
+  `dynamic` calls threw `RuntimeBinderException` (logged at Debug) and the default payment followed. `Dokument` has no
+  `TerminPlatnosci`, so the FS `dueDate` write did nothing either.
+- With a form (`paymentMethodId`, or `paymentMethod` = exact `Nazwa`, case and outer spaces ignored) the bridge adds that
+  payment through the typed interface after the lines, in place of the default: `Platnosci.Usun` (anything already on the
+  new document), `Przelicz()`, `Platnosci.CzyMoznaDodacPlatnosc(form)`, then `DodajPlatnoscOdroczona(form)` with
+  `Termin` = `dueDate` or `TerminDni` = `dueDays` (new, 0-3650), or `DodajPlatnoscNatychmiastowa(form)`. The form's
+  `TypPlatnosci.Odroczony` decides the kind; `isDeferredPayment` (now optional) only has to agree with it.
+- Refused with 400 and nothing saved, never replaced by the default: an unknown, inactive, untyped or non-sales form; a
+  name that matches no form, or two active ones (part matches and the old name aliases are gone); `isDeferredPayment`
+  against the form's kind; an immediate form with `dueDays` > 0 or a `dueDate` after the issue date; a form
+  `CzyMoznaDodacPlatnosc` refuses (no buyer for a deferred form, a buyer without `ZezwalajNaKredytKupiecki`, ...); a
+  deferred form whose schedule splits the payment when a due date is asked; and, last before `Zapisz()`, a payment Nexo
+  holds that is not the one requested (form, kind, amount to pay, due date or days).
+- Without a form nothing changes: Nexo's default payment, as before. `isDeferredPayment: true`, `dueDate` or `dueDays`
+  without a form is now 400 (they were silently ignored); `isDeferredPayment: false` alone still passes.
+- `dueDays` on `customer-order`, `purchase-invoice` and `vat-margin-invoice`, which share the request model but add no
+  payment, is refused (400).
+- The 201 response carries `payments` and `settlement` read back in SQL after the save (shape of
+  `GET /api/documents/{id}`), and `dueDate`, `paymentDays`, `isPaid`, `isOverdue` derived from them.
+  `GET /api/documents/capabilities` → `requestedPayment` lists `sales-invoice` and `receipt`.
+
+### Fixed (2026-12-08) - compensations refused with "Nie można edytować tego pola."
+- Every compensation (`POST /api/payments/settlements`, FS/KFS with FZ/KFZ, one pair or several documents) was refused
+  with `Nexo refused the compensation: Nie można edytować tego pola.` The bridge assigned `Kompensata.WalutaWartosci`,
+  which only Nexo may set: `KompensataBO.WalutaWartosciOfKompensataSetting` throws `RecznaZmianaPolaZabroniona` for any
+  other caller. The bridge no longer assigns it. It sets `WalutaNaleznosci` and `WalutaZobowiazan` before the
+  positions, and only when they are empty; adding a position then makes Nexo derive `Walutowosc` and `WalutaWartosci`
+  (`KwotaOfPozycjaKompensatyChanged` → `AktualizujWartoscOrazWaluteKompensaty`), as it does again on save.
+- Every refusal names the step Nexo refused: `Nexo refused the compensation at <step>: <Nexo's message>`. The steps are
+  `Podmiot`, `WalutaNaleznosci`, `WalutaZobowiazan`, `DodajPozycjeKompensaty (documentId N)`, `DataWystawienia`, `Opis`,
+  `Zrealizuj`, `MoznaZapisac` (dry run) and `Zapisz`; for an FS with a KFS (or an FZ with a KFZ), `Rozlicz`. A missing
+  right in Nexo (`CheckpointException`) is such a refusal (400), no longer a 500.
+- A dry run now runs Nexo's whole validation short of a save (`IObiektBiznesowy.MoznaZapisac`). A "not set" on
+  `WalutaWartosci` is ignored there, because Nexo sets that field on save before it validates. A real save no longer
+  refuses on errors read before `Zapisz()`: `Zapisz()` runs `KompensataBO.ChangesSaving` and then validates, and its
+  errors come back. Still checked on a real save only: the rights to save, the numbering, split-payment settlements,
+  the booking document and, when Nexo is set to warn, accounting settlements with non-accounting ones.
+
 ### Added (2026-12-08) - merchant credit on contractors (`allowTradeCredit`)
 - `POST /api/customers` with `allowTradeCredit: true` and `PUT /api/customers/{id}` with `allowTradeCredit: true|false`
   set `Podmiot.ZezwalajNaKredytKupiecki` ("Zezwalaj na kredyt kupiecki"), typed, before the one `Zapisz()`. Both endpoints
@@ -60,10 +103,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every compensation (`POST /api/payments/settlements`, FS/KFS with FZ/KFZ) was refused, dry run or not, with
   `WalutaNaleznosci`, `WalutaZobowiazan` and `WalutaWartosci` not set. The bridge now builds the `Kompensata` as
   Subiekt's "Rozlicz kompensatą" does (`KompensatyCommandsHandler.RozliczKompensata`): `Podmiot`, the positions, then
-  `WalutaNaleznosci` and `WalutaZobowiazan` from the documents' `Rozrachunek.Waluta`, then `DataWystawienia`; and
-  `WalutaWartosci`, which `KompensataBO.AktualizujWaluteKompensaty` sets only on save (`ChangesSaving`), so a dry run,
-  which saves nothing, saw it empty. A compensation outside the system currency (`IParametryWalut.WalutaSystemowa`) is
-  refused before Nexo, as the bridge sets no exchange rates.
+  `WalutaNaleznosci` and `WalutaZobowiazan` from the documents' `Rozrachunek.Waluta`, then `DataWystawienia`. A
+  compensation outside the system currency (`IParametryWalut.WalutaSystemowa`) is refused before Nexo, as the bridge sets
+  no exchange rates. (It also assigned `WalutaWartosci`, which Nexo refuses; fixed above.)
 
 ### Added (2026-12-08) - one compensation of several documents
 - `POST /api/payments/settlements` also takes `receivables: [{documentId, amount}]` and `payables: [{documentId,
