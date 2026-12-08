@@ -544,6 +544,11 @@ public class DocumentCapabilitiesDto
 
     /// <summary><c>compensation</c> (FS/KFS with FZ/KFZ, a Nexo <c>Kompensata</c>) and <c>correction</c> (FS with KFS, FZ with KFZ).</summary>
     public IReadOnlyList<string> DocumentSettlementKinds { get; set; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Document symbols whose payment <c>PUT /api/documents/{id}/payment-terms</c> replaces with one deferred payment.
+    /// </summary>
+    public IReadOnlyList<string> DocumentPaymentTerms { get; set; } = Array.Empty<string>();
 }
 
 /// <summary>Outcome of POST /api/documents/{id}/recalculate-from-gross.</summary>
