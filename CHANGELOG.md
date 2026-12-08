@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security (2026-12-08) - settlements reveal nothing of other branches' documents
+- A document outside the API key's branches (`DefaultBranch`, `AllowedBranches`) was refused with its number and branch,
+  next to the other refusals for it (payer, balance, currency, date). It now gets the refusal a missing document gets,
+  `documentId N: not found, or not in a branch this API key was granted.`, checked first and alone: in a pair or a
+  compensation nothing else is said of any document (`BankSettlementRules.NotAccessible`, `Accessible`), on BP/BW
+  create, settling an existing operation and `POST /api/payments/settlements`. A key limited to some branches gets a
+  409 that only says `externalReference` is used, not where (`another settlement`).
+
 ### Fixed (2026-12-08) - compensations refused by Nexo
 - Every compensation (`POST /api/payments/settlements`, FS/KFS with FZ/KFZ) was refused, dry run or not, with
   `WalutaNaleznosci`, `WalutaZobowiazan` and `WalutaWartosci` not set. The bridge now builds the `Kompensata` as

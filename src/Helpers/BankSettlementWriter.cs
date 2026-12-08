@@ -123,7 +123,7 @@ public static class BankSettlementWriter
             {
                 if (!facts.TryGetValue(line.DocumentId, out var document))
                 {
-                    errors.Add($"documentId {line.DocumentId}: not found.");
+                    errors.Add(BankSettlementRules.NotAccessible("documentId", line.DocumentId));
                     continue;
                 }
 
@@ -275,7 +275,7 @@ public static class BankSettlementWriter
         {
             if (!facts.TryGetValue(line.DocumentId, out var document))
             {
-                errors.Add($"documentId {line.DocumentId}: not found.");
+                errors.Add(BankSettlementRules.NotAccessible("documentId", line.DocumentId));
                 continue;
             }
 

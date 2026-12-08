@@ -288,9 +288,10 @@ public static class BankSettlementRules
     /// <summary>
     /// Whether a BP or BW may settle <paramref name="amount"/> of <paramref name="document"/>: an FS, KFS, FZ or KFZ whose
     /// settlement the payment's direction pays, whose payer is <paramref name="contractorId"/>, in
-    /// <paramref name="currency"/> (the bank account's), with that much open, in one of <paramref name="grantedBranches"/>
-    /// (<see cref="RequestBranch.Granted"/>; empty: no limit). Returns the reasons it may not, each naming the document
-    /// (empty when it may).
+    /// <paramref name="currency"/> (the bank account's), with that much open. A document outside
+    /// <paramref name="grantedBranches"/> (<see cref="RequestBranch.Granted"/>; empty: no limit) is refused first and
+    /// alone, as if Nexo did not hold it (<see cref="NotAccessible"/>). Returns the reasons it may not, each naming the
+    /// document (empty when it may).
     /// </summary>
     public static List<string> CheckDocument(
         DocumentFacts document,
@@ -300,6 +301,11 @@ public static class BankSettlementRules
         string? currency,
         IReadOnlyCollection<string> grantedBranches)
     {
+        if (!Accessible(document, grantedBranches))
+        {
+            return new List<string> { NotAccessible("documentId", document.Id) };
+        }
+
         var errors = new List<string>();
         var name = Name(document);
 
@@ -334,7 +340,6 @@ public static class BankSettlementRules
         }
 
         CheckBalance(document, amount, name, errors);
-        CheckBranch(document, name, grantedBranches, errors);
         return errors;
     }
 
@@ -398,9 +403,11 @@ public static class BankSettlementRules
     /// <summary>
     /// Whether <paramref name="first"/> and <paramref name="second"/> may be settled against each other for
     /// <paramref name="amount"/> on <paramref name="date"/>: a pair of <see cref="Kind"/>, one receivable and one payable,
-    /// of the same payer and currency, each with that much open and in a granted branch. A compensation needs a date not
-    /// before either settlement arose (<c>DataWystawieniaWczesniejszaNizRozrachunkiKompensatyBlad</c>); a correction takes
-    /// none. Returns the reasons they may not, and the kind (null for a pair of no kind).
+    /// of the same payer and currency, each with that much open. A document outside <paramref name="grantedBranches"/> is
+    /// refused first and alone, as if Nexo did not hold it (<see cref="NotAccessible"/>), and nothing else is said of either.
+    /// A compensation needs a date not before either settlement arose
+    /// (<c>DataWystawieniaWczesniejszaNizRozrachunkiKompensatyBlad</c>); a correction takes none. Returns the reasons they
+    /// may not, and the kind (null for a pair of no kind or one refused for its branch).
     /// </summary>
     public static (List<string> Errors, string? Kind) CheckPair(
         DocumentFacts first,
@@ -409,6 +416,11 @@ public static class BankSettlementRules
         DateTime? date,
         IReadOnlyCollection<string> grantedBranches)
     {
+        var inaccessible = new List<string>();
+        if (!Accessible(first, grantedBranches)) inaccessible.Add(NotAccessible("documentId", first.Id));
+        if (!Accessible(second, grantedBranches)) inaccessible.Add(NotAccessible("againstDocumentId", second.Id));
+        if (inaccessible.Count > 0) return (inaccessible, null);
+
         var errors = new List<string>();
         var kind = Kind(first, second);
         if (kind == null)
@@ -446,8 +458,6 @@ public static class BankSettlementRules
 
         CheckBalance(first, amount, Name(first), errors);
         CheckBalance(second, amount, Name(second), errors);
-        CheckBranch(first, Name(first), grantedBranches, errors);
-        CheckBranch(second, Name(second), grantedBranches, errors);
 
         if (kind == Compensation)
         {
@@ -477,10 +487,11 @@ public static class BankSettlementRules
     /// <summary>
     /// Whether the documents of one compensation of several documents may be offset on <paramref name="date"/>: each an
     /// FS, KFS, FZ or KFZ, not cancelled, of one instalment, listed on the side of its settlement's type, with its amount
-    /// open, in a granted branch, its settlement arisen by then; all of one payer and one currency, the system currency
-    /// when Nexo named it (<paramref name="systemCurrency"/>; see <see cref="CheckSystemCurrency"/>); sales documents
-    /// against purchase documents. The equal sums were checked with the request (<see cref="CheckDocumentsRequest"/>).
-    /// Returns the reasons they may not.
+    /// open, its settlement arisen by then; all of one payer and one currency, the system currency when Nexo named it
+    /// (<paramref name="systemCurrency"/>; see <see cref="CheckSystemCurrency"/>); sales documents against purchase
+    /// documents. A document outside <paramref name="grantedBranches"/> is refused first, as if Nexo did not hold it
+    /// (<see cref="NotAccessible"/>), and then nothing else is said of any. The equal sums were checked with the request
+    /// (<see cref="CheckDocumentsRequest"/>). Returns the reasons they may not.
     /// </summary>
     public static List<string> CheckCompensation(
         IReadOnlyList<CompensationLine> receivables,
@@ -489,6 +500,12 @@ public static class BankSettlementRules
         IReadOnlyCollection<string> grantedBranches,
         string? systemCurrency)
     {
+        var inaccessible = receivables.Concat(payables)
+            .Where(l => !Accessible(l.Document, grantedBranches))
+            .Select(l => NotAccessible($"{l.Field}.documentId", l.Document.Id))
+            .ToList();
+        if (inaccessible.Count > 0) return inaccessible;
+
         var errors = new List<string>();
         foreach (var (lines, type, otherSide) in new[] { (receivables, Receivable, "payables"), (payables, Payable, "receivables") })
         {
@@ -510,7 +527,6 @@ public static class BankSettlementRules
                 }
 
                 CheckBalance(document, line.Amount, name, errors);
-                CheckBranch(document, name, grantedBranches, errors);
                 if (document.SettlementArose is DateTime arose && date.Date < arose.Date)
                 {
                     errors.Add($"date: {date:yyyy-MM-dd} is before {Name(document)}'s settlement arose ({arose:yyyy-MM-dd}).");
@@ -559,6 +575,22 @@ public static class BankSettlementRules
             ? null
             : $"their settlements are in {currency ?? "an unknown currency"}; the bridge compensates only in the system " +
               $"currency ({systemCurrency}), as it sets no exchange rates.";
+
+    /// <summary>
+    /// The refusal of a document the request names that Nexo does not hold or that is outside the API key's branches: one
+    /// message for both, so a key limited to branches learns nothing of another branch's documents (not whether they
+    /// exist, nor their number, payer, balance or currency).
+    /// </summary>
+    public static string NotAccessible(string field, int documentId) =>
+        $"{field} {documentId}: not found, or not in a branch this API key was granted.";
+
+    /// <summary>
+    /// Whether a key granted <paramref name="grantedBranches"/> (<see cref="RequestBranch.Granted"/>; empty: no limit) may
+    /// settle <paramref name="document"/>: it was entered in one of them (<c>Dokument.MiejsceWprowadzenia</c>).
+    /// </summary>
+    public static bool Accessible(DocumentFacts document, IReadOnlyCollection<string> grantedBranches) =>
+        grantedBranches.Count == 0
+        || (document.Branch != null && grantedBranches.Contains(document.Branch, StringComparer.Ordinal));
 
     /// <summary>"documentId 12 (FS 5/2024)": the document as refusals name it, by its full number when it has one.</summary>
     public static string Name(DocumentFacts document) =>
@@ -711,20 +743,6 @@ public static class BankSettlementRules
         else if (amount > document.Remaining)
         {
             errors.Add($"{name}: amount {Money(amount)} exceeds its open balance {Money(document.Remaining)}.");
-        }
-    }
-
-    private static void CheckBranch(
-        DocumentFacts document,
-        string name,
-        IReadOnlyCollection<string> grantedBranches,
-        List<string> errors)
-    {
-        if (grantedBranches.Count > 0
-            && (document.Branch == null || !grantedBranches.Contains(document.Branch, StringComparer.Ordinal)))
-        {
-            errors.Add($"{name}: it is in branch {document.Branch ?? "(none)"}, which this API key was not granted " +
-                       $"(granted: {string.Join(", ", grantedBranches)}).");
         }
     }
 

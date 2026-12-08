@@ -289,11 +289,11 @@ public sealed class ExistingSettlementRulesTests
     }
 
     [Fact]
-    public void APairNeverSettlesMoreThanEitherBalanceOrOutsideTheGrantedBranches()
+    public void APairNeverSettlesMoreThanEitherBalance()
     {
         var (errors, _) = BankSettlementRules.CheckPair(
             Document(12, "FS", BankSettlementRules.Receivable, remaining: 100m),
-            Document(13, "FZ", BankSettlementRules.Payable, remaining: 40m, branch: "IT", currency: "EUR"),
+            Document(13, "FZ", BankSettlementRules.Payable, remaining: 40m, currency: "EUR"),
             50m,
             new DateTime(2022, 3, 31),
             new[] { "DMs" });
@@ -303,9 +303,31 @@ public sealed class ExistingSettlementRulesTests
             {
                 "documentId 12 (FS 12/2022), documentId 13 (FZ 13/2022): their settlements are in PLN and EUR.",
                 "documentId 13 (FZ 13/2022): amount 50.00 exceeds its open balance 40.00.",
-                "documentId 13 (FZ 13/2022): it is in branch IT, which this API key was not granted (granted: DMs).",
             },
             errors);
+    }
+
+    [Fact]
+    public void APairWithADocumentOutsideTheKeysBranchesRevealsNothingOfEither()
+    {
+        // Other branch, other payer, other currency, more than its balance: only the refusal a missing document gets.
+        var (errors, kind) = BankSettlementRules.CheckPair(
+            Document(12, "FS", BankSettlementRules.Receivable),
+            Document(13, "FZ", BankSettlementRules.Payable, remaining: 40m, payer: 8, branch: "IT", currency: "EUR"),
+            50m,
+            new DateTime(2022, 3, 31),
+            new[] { "DMs" });
+
+        Assert.Equal(new[] { "againstDocumentId 13: not found, or not in a branch this API key was granted." }, errors);
+        Assert.Null(kind);
+        Assert.Equal(
+            new[] { "documentId 12: not found, or not in a branch this API key was granted." },
+            BankSettlementRules.CheckPair(
+                Document(12, "FS", BankSettlementRules.Receivable, branch: null),
+                Document(13, "PA", BankSettlementRules.Receivable),
+                10m,
+                null,
+                new[] { "DMs" }).Errors);
     }
 
     private static readonly DateTime CompensationDate = new(2022, 5, 31);
@@ -484,7 +506,7 @@ public sealed class ExistingSettlementRulesTests
     }
 
     [Fact]
-    public void EachDocumentOfACompensationIsOpenGrantedAndArisenByItsDate()
+    public void EachDocumentOfACompensationIsOpenAndArisenByItsDate()
     {
         var errors = BankSettlementRules.CheckCompensation(
             new[] { Line(Document(17, "FS", BankSettlementRules.Receivable, remaining: 50m, branch: "IT"), 60m, "receivables[0]") },
@@ -494,16 +516,39 @@ public sealed class ExistingSettlementRulesTests
                 Line(Document(30, "PA", BankSettlementRules.Payable), 1m, "payables[1]"),
             },
             CompensationDate,
-            new[] { "DMs" },
+            new[] { "DMs", "IT" },
             "PLN");
 
         Assert.Equal(
             new[]
             {
                 "receivables[0]: documentId 17 (FS 17/2022): amount 60.00 exceeds its open balance 50.00.",
-                "receivables[0]: documentId 17 (FS 17/2022): it is in branch IT, which this API key was not granted (granted: DMs).",
                 "date: 2022-05-31 is before documentId 22 (FZ 22/2022)'s settlement arose (2022-06-01).",
                 "payables[1]: documentId 30 (PA 30/2022): only an FS, KFS, FZ or KFZ is compensated, not PA.",
+            },
+            errors);
+    }
+
+    [Fact]
+    public void ACompensationWithADocumentOutsideTheKeysBranchesRevealsNothingOfAny()
+    {
+        // The other documents' problems (another payer, unequal balance, a date before they arose) stay unsaid.
+        var errors = BankSettlementRules.CheckCompensation(
+            new[] { Line(Document(17, "FS", BankSettlementRules.Receivable, remaining: 50m, branch: "IT"), 60m, "receivables[0]") },
+            new[]
+            {
+                Line(Document(22, "FZ", BankSettlementRules.Payable, payer: 8, arose: new DateTime(2022, 6, 1)), 60m, "payables[0]"),
+                Line(Document(23, "FZ", BankSettlementRules.Payable, branch: null), 1m, "payables[1]"),
+            },
+            CompensationDate,
+            new[] { "DMs" },
+            "PLN");
+
+        Assert.Equal(
+            new[]
+            {
+                "receivables[0].documentId 17: not found, or not in a branch this API key was granted.",
+                "payables[1].documentId 23: not found, or not in a branch this API key was granted.",
             },
             errors);
     }

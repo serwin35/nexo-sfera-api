@@ -760,7 +760,10 @@ curl -X POST http://localhost:5000/api/payments/bank/bp \
   Operacja bankowa nie ma numeru w nexo (`number` = `null`).
 - Oddziały: operacja bankowa nie ma oddziału, a nexo nie sprawdza oddziału przy rozliczaniu, więc BP z rachunku centrali
   może rozliczyć FS oddziału IT. `branchSymbol` → `400` (jak na innych endpointach bez oddziału). Klucz API z oddziałami
-  (`DefaultBranch` / `AllowedBranches`) rozlicza tylko dokumenty oddziałów, które mu nadano.
+  (`DefaultBranch` / `AllowedBranches`) rozlicza tylko dokumenty oddziałów, które mu nadano. Dokument spoza nich dostaje
+  ten sam komunikat co nieistniejący (`documentId N: not found, or not in a branch this API key was granted.`) i nic
+  więcej: ani numeru, ani płatnika, salda czy waluty, także w parze i w kompensacie (wtedy nic o żadnym z dokumentów).
+  Przy `409` klucz z częścią oddziałów dowiaduje się tylko, że `externalReference` jest użyte, bez wskazania gdzie.
 - Klient sprawdza `GET /api/documents/capabilities` → `bankSettlement`: starszy most zignorowałby `settlements` i
   zapisał nierozliczoną operację.
 - `GET /api/payments/bank` i `/bank/{id}` zwracają `settledDocuments` (wcześniej zawsze `[]`) oraz `unsettledAmount`

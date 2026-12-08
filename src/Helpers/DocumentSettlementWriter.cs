@@ -92,6 +92,13 @@ public static class DocumentSettlementWriter
             var used = BankSettlementWriter.FindSettlementReference(sfera, reference);
             if (used.Count > 0)
             {
+                // Where it is used names compensations, payments and documents of any branch: a key limited to some
+                // branches learns only that it is used.
+                if (!CompanyWide(sfera, grantedBranches, logger))
+                {
+                    used = new List<string> { "another settlement" };
+                }
+
                 return new Outcome
                 {
                     UsedReference = used,
@@ -116,8 +123,8 @@ public static class DocumentSettlementWriter
         var amount = request.Amount!.Value;
         var facts = BankSettlementWriter.ReadFacts(sfera, new List<int> { firstId, secondId });
         var errors = new List<string>();
-        if (!facts.TryGetValue(firstId, out var first)) errors.Add($"documentId {firstId}: not found.");
-        if (!facts.TryGetValue(secondId, out var second)) errors.Add($"againstDocumentId {secondId}: not found.");
+        if (!facts.TryGetValue(firstId, out var first)) errors.Add(BankSettlementRules.NotAccessible("documentId", firstId));
+        if (!facts.TryGetValue(secondId, out var second)) errors.Add(BankSettlementRules.NotAccessible("againstDocumentId", secondId));
         if (errors.Count > 0) return Refused(errors);
 
         var (pairErrors, kind) = BankSettlementRules.CheckPair(first!, second!, amount, request.Date, grantedBranches);
@@ -176,7 +183,7 @@ public static class DocumentSettlementWriter
             {
                 var id = lines[i].DocumentId!.Value;
                 if (facts.TryGetValue(id, out var document)) found.Add(new(document, lines[i].Amount!.Value, $"{field}[{i}]"));
-                else errors.Add($"{field}[{i}].documentId {id}: not found.");
+                else errors.Add(BankSettlementRules.NotAccessible($"{field}[{i}].documentId", id));
             }
 
             return found;
@@ -224,6 +231,25 @@ public static class DocumentSettlementWriter
             .ToList()
             .Where(d => d.Rozrachunek != null)
             .ToDictionary(d => d.Id, d => d.Rozrachunek);
+    }
+
+    /// <summary>
+    /// Whether the API key acts for the whole company: no branch limit, or every unit Nexo lists granted
+    /// (<see cref="RequestBranch.CoversCompany"/>). False when the units cannot be read.
+    /// </summary>
+    private static bool CompanyWide(Uchwyt sfera, IReadOnlyCollection<string> grantedBranches, ILogger logger)
+    {
+        if (grantedBranches.Count == 0) return true;
+        try
+        {
+            var units = OrganizationUnits.ReadAll(sfera).Select(u => u.Symbol).ToList();
+            return RequestBranch.CoversCompany(grantedBranches, units, out _);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "[Settlement] Could not read the company's branches; the reference's use is not detailed");
+            return false;
+        }
     }
 
     /// <summary>

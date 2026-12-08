@@ -350,11 +350,23 @@ public sealed class BankSettlementRulesTests
     }
 
     [Fact]
-    public void AKeyNotGrantedTheBranchIsRefused()
+    public void AKeyNotGrantedTheBranchIsRefusedAsIfTheDocumentWereNotThere()
     {
         var errors = BankSettlementRules.CheckDocument(Invoice(branch: "IT"), 10m, income: true, 7, "PLN", new[] { "DMs" });
 
-        Assert.Equal(new[] { "documentId 12 (FS 5/2024): it is in branch IT, which this API key was not granted (granted: DMs)." }, errors);
+        Assert.Equal(new[] { "documentId 12: not found, or not in a branch this API key was granted." }, errors);
+        Assert.Equal(BankSettlementRules.NotAccessible("documentId", 12), errors.Single());
+    }
+
+    [Fact]
+    public void ADocumentOutsideTheKeysBranchesRevealsNothingElse()
+    {
+        // Another payer, another currency, more than its balance and no branch at all: still only the one refusal.
+        var errors = BankSettlementRules.CheckDocument(
+            Invoice(branch: null), 10_000m, income: true, 99, "EUR", new[] { "DMs" });
+
+        Assert.Equal(new[] { "documentId 12: not found, or not in a branch this API key was granted." }, errors);
+        Assert.True(BankSettlementRules.Accessible(Invoice(branch: null), Array.Empty<string>()));
     }
 
     [Fact]
