@@ -73,6 +73,22 @@ public static class RequestBranch
     public sealed record Resolution(string? Branch, bool Requested, string? Refusal, string? Warehouse = null);
 
     /// <summary>
+    /// Whether a key granted <paramref name="granted"/> (<see cref="Granted"/>; empty: no limit) may use a document entered
+    /// in <paramref name="branch"/> (<c>Dokument.MiejsceWprowadzenia</c>'s symbol): it was granted that branch. A document
+    /// it may not use is answered as one Nexo does not hold (<see cref="NotAccessible"/>).
+    /// </summary>
+    public static bool Grants(IReadOnlyCollection<string> granted, string? branch) =>
+        granted.Count == 0 || (branch != null && granted.Contains(branch, StringComparer.Ordinal));
+
+    /// <summary>
+    /// The one answer for a document the request names that Nexo does not hold or that is outside the API key's branches
+    /// (<see cref="Grants"/>), so a key limited to some branches learns nothing of another branch's documents: not whether
+    /// they exist, nor their number, branch, payer, payments or balance. Checked first and said alone.
+    /// </summary>
+    public static string NotAccessible(string field, int documentId) =>
+        $"{field} {documentId}: not found, or not in a branch this API key was granted.";
+
+    /// <summary>
     /// Whether a key granted <paramref name="granted"/> (<see cref="Granted"/>) acts for the whole company: it has no
     /// branch limit, or it was granted every unit Nexo lists (<paramref name="companyUnits"/>: the head office and every
     /// branch, as <c>OrganizationUnits.ReadAll</c> and <c>GET /api/organization/branches</c> list them, deleted ones

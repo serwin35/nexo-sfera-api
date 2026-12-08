@@ -72,17 +72,15 @@ public static class DocumentPaymentTermsWriter
         ILogger logger)
     {
         var read = ReadFacts(sfera, id);
-        if (read == null)
+        // A document outside the key's branches is answered exactly as a missing one, before anything else is said of it:
+        // not its number, payments, KSeF data, settlement or finance documents, nor a replay or the expected payment.
+        if (read == null || !Rules.Accessible(read.Value.Facts, grantedBranches))
         {
-            return new Outcome { Status = Status.NotFound, Message = $"Document with ID {id} not found" };
+            return NotAccessible(id);
         }
 
         var (facts, paymentsBefore) = read.Value;
         var name = Rules.Name(facts);
-        if (Rules.CheckBranch(facts, grantedBranches) is string branch)
-        {
-            return Refused($"{name} was not changed", new List<string> { branch });
-        }
 
         var errors = new List<string>();
         var form = ResolveForm(sfera, request, errors);
@@ -140,7 +138,7 @@ public static class DocumentPaymentTermsWriter
 
         if (opened == null)
         {
-            return new Outcome { Status = Status.NotFound, Message = $"Document with ID {id} not found" };
+            return NotAccessible(id);
         }
 
         using (opened)
@@ -380,6 +378,13 @@ public static class DocumentPaymentTermsWriter
     /// The document's facts and its payments as <c>GET /api/documents/{id}</c> shows them, read in SQL: entities the shared
     /// context loaded earlier keep the values they had then. Null when there is no such document.
     /// </summary>
+    /// <summary>
+    /// 404 for a document Nexo does not hold or one outside the API key's branches: one status and one message for both
+    /// (<see cref="RequestBranch.NotAccessible"/>).
+    /// </summary>
+    private static Outcome NotAccessible(int id) =>
+        new() { Status = Status.NotFound, Message = RequestBranch.NotAccessible("documentId", id) };
+
     private static (Rules.DocumentFacts Facts, List<DocumentPaymentDto> Payments)? ReadFacts(Uchwyt sfera, int id)
     {
         var documents = sfera.Dokumenty().Dane.Wszystkie().Where(d => d.Id == id);

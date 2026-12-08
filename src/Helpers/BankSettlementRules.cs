@@ -581,16 +581,14 @@ public static class BankSettlementRules
     /// message for both, so a key limited to branches learns nothing of another branch's documents (not whether they
     /// exist, nor their number, payer, balance or currency).
     /// </summary>
-    public static string NotAccessible(string field, int documentId) =>
-        $"{field} {documentId}: not found, or not in a branch this API key was granted.";
+    public static string NotAccessible(string field, int documentId) => RequestBranch.NotAccessible(field, documentId);
 
     /// <summary>
     /// Whether a key granted <paramref name="grantedBranches"/> (<see cref="RequestBranch.Granted"/>; empty: no limit) may
     /// settle <paramref name="document"/>: it was entered in one of them (<c>Dokument.MiejsceWprowadzenia</c>).
     /// </summary>
     public static bool Accessible(DocumentFacts document, IReadOnlyCollection<string> grantedBranches) =>
-        grantedBranches.Count == 0
-        || (document.Branch != null && grantedBranches.Contains(document.Branch, StringComparer.Ordinal));
+        RequestBranch.Grants(grantedBranches, document.Branch);
 
     /// <summary>"documentId 12 (FS 5/2024)": the document as refusals name it, by its full number when it has one.</summary>
     public static string Name(DocumentFacts document) =>

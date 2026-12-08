@@ -699,8 +699,11 @@ curl -X PUT http://localhost:5000/api/documents/4711/payment-terms \
 - Odmowa `400`, nic nie jest zapisane: dokument rozliczony czymś innym niż jego płatność natychmiastowa (BP/BW,
   kompensata, KP/KW kilku dokumentów, KP użyty jako przedpłata), operacja bankowa z wyciągu, paragon, dokument
   anulowany, fiskalny, w walucie innej niż PLN, z kilkoma płatnościami lub ratami, płatność na inną kwotę niż do
-  zapłaty, faktura sprzedaży wysłana do KSeF (numer KSeF albo status wysłania), oddział nienadany kluczowi API. Odmowa
-  nexo (okres zablokowany, zamknięty raport kasowy) wraca z komunikatem nexo.
+  zapłaty, faktura sprzedaży wysłana do KSeF (numer KSeF albo status wysłania). Odmowa nexo (okres zablokowany,
+  zamknięty raport kasowy) wraca z komunikatem nexo.
+- `404` z jednym komunikatem (`documentId N: not found, or not in a branch this API key was granted.`): nie ma takiego
+  dokumentu albo jest w oddziale nienadanym kluczowi API. Sprawdzane najpierw, więc o takim dokumencie nie pada nic
+  więcej (numer, płatności, KSeF, rozliczenie, `changed: false`, `409`).
 - Płatność odroczoną bez żadnego rozliczenia też można zmienić (forma, termin). Dokument, który ma już dokładnie żądaną
   płatność → `200` z `changed: false` (bezpieczne ponowienie po timeoucie).
 - `dryRun: true` → `200`: sprawdzenia i zmiana w pamięci, nic nie jest zapisane; `removedFinanceDocument` mówi, co nexo

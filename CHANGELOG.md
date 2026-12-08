@@ -19,8 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bridge allows it only when that finance document settles this document and nothing else and nothing else settles the
   document; a BP/BW, a compensation, a KP of several documents, a KP drawn as a prepayment or a bank operation on a
   statement is refused (400) with the reason. Also refused: receipts, cancelled, fiscal, non-PLN, several payments or
-  instalments, a payment other than the amount to pay, a sales invoice sent to KSeF, a branch the API key was not
-  granted, an unknown field. Nexo's own refusals return Nexo's errors (`SdkErrors.Of`).
+  instalments, a payment other than the amount to pay, a sales invoice sent to KSeF, an unknown field. Nexo's own
+  refusals return Nexo's errors (`SdkErrors.Of`). A document outside the API key's branches gets the 404 a missing one
+  gets, with the same message, checked first (see Security below).
 - `expected` (kind, form, amount of the current payment) that does not match → 409, nothing saved. A document that
   already has the requested payment → 200 with `changed: false`. `dryRun: true` → 200 with the change made in memory.
 - The response carries `paymentsBefore`, `payments` and `settlement` read back in SQL after the save (shape of
@@ -34,6 +35,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compensation nothing else is said of any document (`BankSettlementRules.NotAccessible`, `Accessible`), on BP/BW
   create, settling an existing operation and `POST /api/payments/settlements`. A key limited to some branches gets a
   409 that only says `externalReference` is used, not where (`another settlement`).
+- `PUT /api/documents/{id}/payment-terms` answers a document outside the key's branches exactly as a missing one: 404,
+  `documentId N: not found, or not in a branch this API key was granted.`, before anything else (a replay with
+  `changed: false`, the expected payment's 409, the document's number, payments, KSeF data or finance documents). Its
+  former branch refusal named the document's number and branch. One rule for both endpoints:
+  `RequestBranch.Grants`, `RequestBranch.NotAccessible`.
 
 ### Fixed (2026-12-08) - compensations refused by Nexo
 - Every compensation (`POST /api/payments/settlements`, FS/KFS with FZ/KFZ) was refused, dry run or not, with

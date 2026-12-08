@@ -284,11 +284,18 @@ public static class DocumentPaymentTermsRules
 
     /// <summary>
     /// Whether the bridge may replace the document's payment: the refusals, each naming the document or the finance
-    /// document, empty when it may. <paramref name="grantedBranches"/>: the API key's branches
-    /// (<see cref="RequestBranch.Granted"/>); empty: no limit.
+    /// document, empty when it may. A document outside <paramref name="grantedBranches"/> (the API key's branches,
+    /// <see cref="RequestBranch.Granted"/>; empty: no limit) gets only the refusal a missing one gets
+    /// (<see cref="RequestBranch.NotAccessible"/>) and nothing else is said of it; the writer answers it before this, as
+    /// not found (<see cref="Accessible"/>).
     /// </summary>
     public static List<string> CheckDocument(DocumentFacts document, IReadOnlyCollection<string> grantedBranches)
     {
+        if (!Accessible(document, grantedBranches))
+        {
+            return new List<string> { RequestBranch.NotAccessible("documentId", document.Id) };
+        }
+
         var errors = new List<string>();
         var name = Name(document);
         if (document.Symbol != null && document.Symbol.StartsWith("PA", StringComparison.Ordinal))
@@ -310,8 +317,6 @@ public static class DocumentPaymentTermsRules
         {
             errors.Add($"{name}: it is in {document.Currency ?? "an unknown currency"}; only {SystemCurrency} documents are changed.");
         }
-
-        if (CheckBranch(document, grantedBranches) is string branch) errors.Add(branch);
 
         // A sales invoice's payment terms are part of the invoice sent to KSeF (FA(3) Platnosc); a purchase invoice is only
         // received from KSeF, so its status, not its number, says whether it was sent.
@@ -366,15 +371,13 @@ public static class DocumentPaymentTermsRules
     }
 
     /// <summary>
-    /// The refusal when the document is in a branch the API key was not granted (<paramref name="grantedBranches"/>,
-    /// <see cref="RequestBranch.Granted"/>; empty: no limit), else null. Checked first, also for a replay.
+    /// Whether a key granted <paramref name="grantedBranches"/> (<see cref="RequestBranch.Granted"/>; empty: no limit) may
+    /// change the document: it was entered in one of them (<see cref="RequestBranch.Grants"/>). One it may not is answered
+    /// exactly as a missing one (<see cref="RequestBranch.NotAccessible"/>), first and alone: before a replay
+    /// (<c>changed: false</c>), the expected payment (409) and every other check.
     /// </summary>
-    public static string? CheckBranch(DocumentFacts document, IReadOnlyCollection<string> grantedBranches) =>
-        grantedBranches.Count > 0
-        && (document.Branch == null || !grantedBranches.Contains(document.Branch, StringComparer.Ordinal))
-            ? $"{Name(document)}: it is in branch {document.Branch ?? "(none)"}, which this API key was not granted " +
-              $"(granted: {string.Join(", ", grantedBranches)})."
-            : null;
+    public static bool Accessible(DocumentFacts document, IReadOnlyCollection<string> grantedBranches) =>
+        RequestBranch.Grants(grantedBranches, document.Branch);
 
     /// <summary>
     /// Whether <paramref name="form"/> may be the document's deferred payment: active, of a deferred type
