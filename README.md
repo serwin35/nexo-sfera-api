@@ -950,9 +950,13 @@ curl -X POST http://localhost:5000/api/payments/settlements \
     `amount` ≤ saldo dokumentu; `date` wymagana, nie wcześniej niż powstanie każdego rozrachunku.
   - Odpowiedź: `compensationId`, `compensationNumber`, `amount` (suma jednej strony) i `documents` (najpierw należności,
     potem zobowiązania) z kwotą i saldem odczytanym z nexo po zapisie.
-- `dryRun` sprawdza walidację nexo przed zapisem. Kontrole, które nexo robi dopiero przy zapisie kompensaty (uprawnienia,
-  numeracja, rozrachunki z płatnością podzieloną, rozrachunki księgowe z nieksięgowymi), mogą odrzucić prawdziwy zapis;
-  wtedy też nic nie jest zapisane.
+- `dryRun` wykonuje wszystkie kroki oprócz `Zapisz()` i całą walidację nexo sprzed zapisu (`MoznaZapisac`). Kontrole,
+  które nexo robi dopiero przy zapisie kompensaty (uprawnienia do zapisu, numeracja, rozrachunki z płatnością podzieloną,
+  dokument do księgowania, rozrachunki księgowe z nieksięgowymi), mogą odrzucić prawdziwy zapis; wtedy też nic nie jest
+  zapisane. `WalutaWartosci` ustawia wyłącznie nexo, więc jej brak przed zapisem nie jest błędem.
+- Odmowa nexo podaje krok, na którym nastąpiła: `Nexo refused the compensation at <krok>: <komunikat nexo>`. Kroki to
+  `Podmiot`, `WalutaNaleznosci`, `WalutaZobowiazan`, `DodajPozycjeKompensaty (documentId N)`, `DataWystawienia`, `Opis`,
+  `Zrealizuj`, `MoznaZapisac` (dryRun) i `Zapisz`; dla faktury z korektą `Rozlicz`.
 - Klient sprawdza `GET /api/documents/capabilities` → `bankOperationSettlement`, `documentSettlement`
   (`documentSettlementKinds`, `documentSettlementOptions`: `receivables`, `payables`) i `bankSettlementOptions`
   (`allowUnsettledRemainder`).

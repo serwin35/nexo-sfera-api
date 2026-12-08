@@ -506,6 +506,47 @@ public sealed class ExistingSettlementRulesTests
     }
 
     [Fact]
+    public void ACompensationsSideCurrencyIsSetOnlyWhenNexoHoldsNone()
+    {
+        Assert.Equal(BankSettlementRules.CurrencyAction.Set, BankSettlementRules.PlanCurrency(null, "PLN"));
+        Assert.Equal(BankSettlementRules.CurrencyAction.Keep, BankSettlementRules.PlanCurrency("PLN", "PLN"));
+        Assert.Equal(BankSettlementRules.CurrencyAction.Keep, BankSettlementRules.PlanCurrency("pln", "PLN"));
+        Assert.Equal(BankSettlementRules.CurrencyAction.Clash, BankSettlementRules.PlanCurrency("EUR", "PLN"));
+        Assert.Equal(BankSettlementRules.CurrencyAction.Clash, BankSettlementRules.PlanCurrency("PLN", null));
+        Assert.Equal(
+            "Nexo refused the compensation at WalutaNaleznosci: it holds EUR, the documents' settlements are in PLN.",
+            BankSettlementRules.CurrencyClash("WalutaNaleznosci", "EUR", "PLN"));
+    }
+
+    [Fact]
+    public void ARefusalNamesTheStepNexoRefused()
+    {
+        Assert.Equal(
+            "Nexo refused the compensation at WalutaWartosci: Nie można edytować tego pola.",
+            BankSettlementRules.RefusedAt("compensation", "WalutaWartosci", "Nie można edytować tego pola."));
+        Assert.Equal(
+            "Nexo refused the compensation at DodajPozycjeKompensaty (documentId 12): Kwota przekracza saldo.",
+            BankSettlementRules.RefusedAt("compensation", BankSettlementRules.PositionStep(12), "Kwota przekracza saldo."));
+        Assert.Equal(
+            "Nexo refused the settlement at Rozlicz: Rozrachunek jest rozliczony.",
+            BankSettlementRules.RefusedAt("settlement", "Rozlicz", "Rozrachunek jest rozliczony."));
+    }
+
+    [Fact]
+    public void OnlyNexosOwnValueCurrencyIsIgnoredBeforeTheSave()
+    {
+        var saveOnly = BankSettlementRules.CompensationSaveOnlyMembers;
+
+        Assert.Equal(new[] { "WalutaWartosci" }, saveOnly);
+        Assert.True(BankSettlementRules.OnlyMembers(new[] { "WalutaWartosci" }, saveOnly));
+        Assert.False(BankSettlementRules.OnlyMembers(new[] { "WalutaWartosci", "WalutaNaleznosci" }, saveOnly));
+        Assert.False(BankSettlementRules.OnlyMembers(new[] { "WalutaNaleznosci" }, saveOnly));
+        Assert.False(BankSettlementRules.OnlyMembers(new[] { "walutawartosci" }, saveOnly));
+        Assert.False(BankSettlementRules.OnlyMembers(Array.Empty<string>(), saveOnly));
+        Assert.False(BankSettlementRules.OnlyMembers(new[] { "", " " }, saveOnly));
+    }
+
+    [Fact]
     public void EachDocumentOfACompensationIsOpenAndArisenByItsDate()
     {
         var errors = BankSettlementRules.CheckCompensation(

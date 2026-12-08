@@ -576,6 +576,63 @@ public static class BankSettlementRules
             : $"their settlements are in {currency ?? "an unknown currency"}; the bridge compensates only in the system " +
               $"currency ({systemCurrency}), as it sets no exchange rates.";
 
+    /// <summary>What the bridge does with a compensation's side currency before adding the positions.</summary>
+    public enum CurrencyAction
+    {
+        /// <summary>Nexo holds none yet: the bridge sets it.</summary>
+        Set,
+
+        /// <summary>Nexo already holds this currency: left as it is.</summary>
+        Keep,
+
+        /// <summary>Nexo already holds another currency: refused, nothing is assigned.</summary>
+        Clash,
+    }
+
+    /// <summary>
+    /// What to do with a side currency of a new compensation (<c>Kompensata.WalutaNaleznosci</c>,
+    /// <c>WalutaZobowiazan</c>) that holds <paramref name="held"/> (null: none) when the documents' settlements are in
+    /// <paramref name="wanted"/>: set it only when it is empty, never overwrite what Nexo set.
+    /// </summary>
+    public static CurrencyAction PlanCurrency(string? held, string? wanted) =>
+        held == null ? CurrencyAction.Set
+        : wanted != null && string.Equals(held, wanted, StringComparison.OrdinalIgnoreCase) ? CurrencyAction.Keep
+        : CurrencyAction.Clash;
+
+    /// <summary>
+    /// Members of a new <c>Kompensata</c> that only Nexo sets, and on a real save at the latest, so a "not set" on them
+    /// before the save is no refusal: <c>WalutaWartosci</c>, set by <c>KompensataBO.AktualizujWaluteKompensaty</c> when a
+    /// position's amount changes and again in <c>ChangesSaving</c>, which Mox runs before it validates
+    /// (<c>BusinessObject.HandleBeforeSavingChanges</c>). Its setter refuses any other caller
+    /// (<c>WalutaWartosciOfKompensataSetting</c>: "Nie można edytować tego pola.").
+    /// </summary>
+    public static readonly IReadOnlyList<string> CompensationSaveOnlyMembers = new[] { "WalutaWartosci" };
+
+    /// <summary>
+    /// Whether a validation error on <paramref name="members"/> concerns only <paramref name="ignored"/> members; an
+    /// error on no member, or on any other member, still counts.
+    /// </summary>
+    public static bool OnlyMembers(IEnumerable<string> members, IReadOnlyCollection<string> ignored)
+    {
+        var named = members.Where(m => !string.IsNullOrWhiteSpace(m)).ToList();
+        return named.Count > 0 && named.All(m => ignored.Contains(m, StringComparer.Ordinal));
+    }
+
+    /// <summary>"DodajPozycjeKompensaty (documentId 12)": the step that adds a document to a compensation.</summary>
+    public static string PositionStep(int documentId) => $"DodajPozycjeKompensaty (documentId {documentId})";
+
+    /// <summary>
+    /// Nexo's refusal of <paramref name="what"/> (the compensation, the settlement) at <paramref name="step"/>, the SDK
+    /// member or call that refused, with Nexo's own <paramref name="reason"/>: "Nexo refused the compensation at
+    /// WalutaWartosci: Nie można edytować tego pola."
+    /// </summary>
+    public static string RefusedAt(string what, string step, string reason) => $"Nexo refused the {what} at {step}: {reason}";
+
+    /// <summary>The refusal when Nexo already holds another side currency than the documents' settlements.</summary>
+    public static string CurrencyClash(string field, string? held, string? wanted) =>
+        $"Nexo refused the compensation at {field}: it holds {held ?? "an unknown currency"}, the documents' settlements " +
+        $"are in {wanted ?? "an unknown currency"}.";
+
     /// <summary>
     /// The refusal of a document the request names that Nexo does not hold or that is outside the API key's branches: one
     /// message for both, so a key limited to branches learns nothing of another branch's documents (not whether they
