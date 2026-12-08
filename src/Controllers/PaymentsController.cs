@@ -355,7 +355,10 @@ public class PaymentsController : ControllerBase
     /// Typed SQL read (<see cref="BankOperationReader"/>). <c>type</c>: BP or BW (<c>OperacjaBankowa.Wplyw</c>).
     /// <c>bankAccountSymbol</c>: the account's name or number (a Nexo bank account has no symbol). <c>dateFrom</c> /
     /// <c>dateTo</c>: the payment date (<c>DataEfektywna</c>, else <c>Data</c>). <c>externalReference</c>: the operation
-    /// that carries it (<c>TNR</c>). Each operation lists what it settled (<c>settledDocuments</c>).
+    /// that carries it (<c>TNR</c>). <c>amount</c>: the operation's amount, exactly. <c>unsettledOnly</c>: only operations
+    /// with something left to settle (<c>unsettledAmount</c> &gt; 0). Each operation lists what it settled
+    /// (<c>settledDocuments</c>) and what is left (<c>unsettledAmount</c>); one from a statement also the contractor's name
+    /// and account number as the bank sent them.
     /// </remarks>
     [HttpGet("bank")]
     public async Task<ActionResult<PagedResponse<PaymentDto>>> GetBankOperations(
@@ -365,11 +368,15 @@ public class PaymentsController : ControllerBase
         [FromQuery] DateTime? dateFrom,
         [FromQuery] DateTime? dateTo,
         [FromQuery] string? externalReference,
+        [FromQuery] decimal? amount,
+        [FromQuery] bool unsettledOnly = false,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 50)
     {
         var query = new BankOperationReader.Query
         {
+            Amount = amount,
+            UnsettledOnly = unsettledOnly,
             Type = type,
             ContractorId = contractorId,
             BankAccountSymbol = bankAccountSymbol,
@@ -530,6 +537,151 @@ public class PaymentsController : ControllerBase
         {
             _logger.LogError(ex, "Error creating bank operation {Tag}", tag);
             return StatusCode(500, ApiResponse<PaymentDto>.Error($"Error creating bank operation {tag}"));
+        }
+    }
+
+    /// <summary>
+    /// Settle an existing bank operation (for example one imported from a statement) with documents
+    /// </summary>
+    /// <remarks>
+    /// <c>settlements</c>: [{documentId, amount}]. FS, KFS, FZ or KFZ whose settlement the operation's direction pays (a BP
+    /// receivables, a BW payables), of its contractor, in its currency, each at most its open balance, together at most
+    /// the operation's <c>unsettledAmount</c>; the rest stays unsettled, and another call may settle it. An operation
+    /// without a contractor takes <c>contractorId</c> or <c>contractorNIP</c>, which must be every document's payer and is
+    /// assigned to it. <c>externalReference</c> is stored in the settlement session's description, never in <c>TNR</c>
+    /// (the bank's transaction id); the operation's title stays the statement's. <c>dryRun</c> checks and saves nothing.
+    /// 200: settled, the operation read back from Nexo (every settlement, <c>unsettledAmount</c>); or a dry run. 400:
+    /// refused, nothing saved. 404: no such operation. 409: <c>externalReference</c> is already used.
+    /// </remarks>
+    [HttpPost("bank/{id:int}/settlements")]
+    [ProducesResponseType(typeof(ApiResponse<PaymentDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<PaymentDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<PaymentDto>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<PaymentDto>), StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<ApiResponse<PaymentDto>>> SettleBankOperation(int id, [FromBody] SettleBankOperationRequest request)
+    {
+        var invalid = BankSettlementRules.CheckOperationRequest(request);
+        if (invalid.Count > 0)
+        {
+            return BadRequest(ApiResponse<PaymentDto>.Error($"Invalid settlement of bank operation {id}; nothing was saved", invalid));
+        }
+
+        var grantedBranches = RequestBranch.Granted(User);
+        try
+        {
+            var (outcome, dto) = await _sferaService.ExecuteWithLockAsync<(BankSettlementWriter.Outcome Outcome, PaymentDto? Dto)>(() =>
+            {
+                var sfera = _sferaService.GetSfera();
+                var settled = BankSettlementWriter.SettleExisting(sfera, id, request, grantedBranches, _logger);
+                if (!settled.Success || settled.DryRun) return (settled, null);
+
+                try
+                {
+                    return (settled, BankOperationReader.Get(sfera, id));
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Could not read back bank operation {Id} after settling it", id);
+                    return (settled, null);
+                }
+            });
+
+            if (outcome.NotFound) return NotFound(ApiResponse<PaymentDto>.Error(outcome.Message));
+            if (outcome.Conflict)
+            {
+                return Conflict(ApiResponse<PaymentDto>.Error(
+                    outcome.Message,
+                    outcome.UsedReference.Select(u => $"externalReference: already used by {u}.").ToList()));
+            }
+
+            if (!outcome.Success) return BadRequest(ApiResponse<PaymentDto>.Error(outcome.Message, outcome.Errors));
+            if (outcome.DryRun) return Ok(ApiResponse<PaymentDto>.Ok(outcome.Preview!, outcome.Message));
+            if (dto == null)
+            {
+                return Ok(ApiResponse<PaymentDto>.Ok(
+                    new PaymentDto { Id = id },
+                    $"{outcome.Message}; reading it back failed, see GET /api/payments/bank/{id}"));
+            }
+
+            return Ok(ApiResponse<PaymentDto>.Ok(dto, outcome.Message));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error settling bank operation {Id}", id);
+            return StatusCode(500, ApiResponse<PaymentDto>.Error($"Error settling bank operation {id}"));
+        }
+    }
+
+    /// <summary>
+    /// Settle two documents against each other: a compensation (FS/KFS with FZ/KFZ) or a correction (FS with KFS, FZ with KFZ)
+    /// </summary>
+    /// <remarks>
+    /// Both documents of one contractor, one a receivable and the other a payable, in one currency, each with
+    /// <c>amount</c> open. A compensation is Nexo's own numbered document (<c>Kompensata</c>), issued and completed on
+    /// <c>date</c> (required, not before either document's settlement arose). A correction's settlement takes its date from
+    /// Nexo (the later of the two documents'), so it refuses <c>date</c>. <c>externalReference</c> goes to the
+    /// compensation's or the settlement session's description; <c>dryRun</c> checks and saves nothing. 200: settled, both
+    /// documents with their open balance read back from Nexo after the save; or a dry run. 400: refused, nothing saved.
+    /// 409: <c>externalReference</c> is already used.
+    /// </remarks>
+    [HttpPost("settlements")]
+    [ProducesResponseType(typeof(ApiResponse<DocumentPairSettlementDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<DocumentPairSettlementDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<DocumentPairSettlementDto>), StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<ApiResponse<DocumentPairSettlementDto>>> SettleDocuments([FromBody] SettleDocumentsRequest request)
+    {
+        var invalid = BankSettlementRules.CheckDocumentsRequest(request);
+        if (invalid.Count > 0)
+        {
+            return BadRequest(ApiResponse<DocumentPairSettlementDto>.Error("Invalid settlement of documents; nothing was saved", invalid));
+        }
+
+        var grantedBranches = RequestBranch.Granted(User);
+        try
+        {
+            var (outcome, readBack) = await _sferaService.ExecuteWithLockAsync<(DocumentSettlementWriter.Outcome Outcome, bool ReadBack)>(() =>
+            {
+                var sfera = _sferaService.GetSfera();
+                var settled = DocumentSettlementWriter.Settle(sfera, request, grantedBranches, _logger);
+                if (!settled.Success || settled.DryRun) return (settled, true);
+
+                try
+                {
+                    var ids = settled.Result!.Documents.Select(d => d.DocumentId!.Value).ToList();
+                    var facts = BankSettlementWriter.ReadFacts(sfera, ids);
+                    foreach (var document in settled.Result.Documents)
+                    {
+                        document.RemainingAmount = facts.TryGetValue(document.DocumentId!.Value, out var f) ? f.Remaining : null;
+                    }
+
+                    return (settled, true);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Could not read back documents {Ids} after settling them",
+                        string.Join(", ", settled.Result!.Documents.Select(d => d.DocumentId)));
+                    foreach (var document in settled.Result.Documents) document.RemainingAmount = null;
+                    return (settled, false);
+                }
+            });
+
+            if (outcome.Conflict)
+            {
+                return Conflict(ApiResponse<DocumentPairSettlementDto>.Error(
+                    outcome.Message,
+                    outcome.UsedReference.Select(u => $"externalReference: already used by {u}.").ToList()));
+            }
+
+            if (!outcome.Success) return BadRequest(ApiResponse<DocumentPairSettlementDto>.Error(outcome.Message, outcome.Errors));
+            var message = readBack
+                ? outcome.Message
+                : $"{outcome.Message}; reading the balances back failed, see GET /api/documents/settlements?ids={request.DocumentId},{request.AgainstDocumentId}";
+            return Ok(ApiResponse<DocumentPairSettlementDto>.Ok(outcome.Result!, message));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error settling documents {DocumentId} and {AgainstDocumentId}", request.DocumentId, request.AgainstDocumentId);
+            return StatusCode(500, ApiResponse<DocumentPairSettlementDto>.Error("Error settling documents"));
         }
     }
 

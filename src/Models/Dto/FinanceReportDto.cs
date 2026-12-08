@@ -93,18 +93,55 @@ public class CashRegisterDto
 }
 
 /// <summary>
-/// Bank account DTO
+/// Bank account DTO (<c>RachunekBankowy</c>)
 /// </summary>
 public class BankAccountDto
 {
     public int Id { get; set; }
+
+    /// <summary>
+    /// The account's name (<c>Nazwa</c>): a Nexo bank account has no symbol, and this is the value
+    /// <c>bankAccountSymbol</c> takes in the payment endpoints.
+    /// </summary>
     public string? Symbol { get; set; }
+
+    /// <summary>The account's name (<c>Nazwa</c>).</summary>
     public string? Name { get; set; }
+
+    /// <summary>The account number as Nexo shows it (<c>Numer</c>).</summary>
     public string? AccountNumber { get; set; }
+
+    /// <summary>The bank: <c>PodmiotBankowy.NazwaSkrocona</c>, else the SWIFT code's bank (<c>KodSWIFT.NazwaBanku</c>).</summary>
     public string? BankName { get; set; }
+
+    /// <summary><c>KodSWIFT.Kod</c>.</summary>
     public string? BankSwift { get; set; }
+
     public string? CurrencySymbol { get; set; }
-    public decimal CurrentBalance { get; set; }
+
+    /// <summary>
+    /// Always null: Nexo keeps no balance on a bank account (the old mapping read a member that does not exist and
+    /// returned 0). A statement's balances are in <c>GET /api/finance/bank-statements</c>.
+    /// </summary>
+    public decimal? CurrentBalance { get; set; }
+
     public bool IsActive { get; set; }
+
+    /// <summary>The company's default account (<c>PodmiotMojaFirma.RachunekPodstawowy</c>), the one a new bank operation gets.</summary>
     public bool IsDefault { get; set; }
+
+    /// <summary>The default account for its currency (<c>PodstawowyDlaWaluty</c>).</summary>
+    public bool IsDefaultForCurrency { get; set; }
+
+    /// <summary>One of the company's own accounts (its owner, <c>Wlasciciel</c>, is <c>PodmiotMojaFirma</c>).</summary>
+    public bool IsOwn { get; set; }
+
+    /// <summary>
+    /// Whether operations may be added by hand (<c>DozwoloneReczneDodawanieOperacji</c>); without it the account takes
+    /// operations only from a statement import, and <c>POST /api/payments/bank/bp|bw</c> refuses it.
+    /// </summary>
+    public bool ManualOperationsAllowed { get; set; }
+
+    /// <summary>A VAT (split payment) account (<c>JestRachunkiemVAT</c>).</summary>
+    public bool IsVatAccount { get; set; }
 }

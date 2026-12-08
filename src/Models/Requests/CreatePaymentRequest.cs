@@ -85,12 +85,19 @@ public class CreatePaymentRequest
     public List<int>? DocumentIdsToSettle { get; set; }
 
     /// <summary>
-    /// BP and BW only: the documents this payment settles, each with the amount it pays. A BP settles receivables of FS
-    /// and KFS, a BW payables of FZ and KFZ, all of the payment's contractor and in the bank account's currency. Each
-    /// amount is at most the document's open balance and the amounts add up to <see cref="Amount"/>. Any refusal saves
-    /// nothing. Empty or left out: the bank operation is created unsettled.
+    /// BP and BW only: the documents this payment settles, each with the amount it pays. FS, KFS, FZ or KFZ: a BP pays
+    /// receivables (what the contractor owes), a BW payables, all of the payment's contractor and in the bank account's
+    /// currency. Each amount is at most the document's open balance and the amounts add up to <see cref="Amount"/>
+    /// (or to less, with <see cref="AllowUnsettledRemainder"/>). Any refusal saves nothing. Empty or left out: the bank
+    /// operation is created unsettled.
     /// </summary>
     public List<PaymentSettlementRequest>? Settlements { get; set; }
+
+    /// <summary>
+    /// BP and BW with <see cref="Settlements"/> only: the amounts may add up to less than <see cref="Amount"/>; the rest
+    /// stays unsettled on the operation (its <c>unsettledAmount</c>). Without it they must be equal.
+    /// </summary>
+    public bool AllowUnsettledRemainder { get; set; }
 
     /// <summary>
     /// BP and BW only: the client's own reference of the payment (for example the source system's payment id), stored in
@@ -118,7 +125,7 @@ public class CreatePaymentRequest
 /// </summary>
 public class PaymentSettlementRequest
 {
-    /// <summary>The document (<c>Dokument.Id</c>): FS or KFS for a BP, FZ or KFZ for a BW.</summary>
+    /// <summary>The document (<c>Dokument.Id</c>): FS, KFS, FZ or KFZ whose settlement the payment's direction pays.</summary>
     [Required]
     public int? DocumentId { get; set; }
 
@@ -160,33 +167,75 @@ public class PaymentQueryRequest
 }
 
 /// <summary>
-/// Request for receivable/payable (rozrachunek) operations
+/// <c>POST /api/payments/bank/{id}/settlements</c>: settles an existing bank operation (for example one imported from a
+/// statement) with documents. Its <c>TNR</c> and title stay as they are.
 /// </summary>
-public class SettlementRequest
+public class SettleBankOperationRequest
 {
     /// <summary>
-    /// Contractor ID
+    /// The documents, each with the amount the operation pays on it: FS, KFS, FZ or KFZ whose settlement the operation's
+    /// direction pays (a BP receivables, a BW payables), of its contractor, in its currency, each at most its open
+    /// balance. Together at most the operation's unsettled amount; the rest stays unsettled.
     /// </summary>
+    public List<PaymentSettlementRequest>? Settlements { get; set; }
+
+    /// <summary>
+    /// The contractor (one of id or NIP). Optional when the operation has one, and then it must be the same. Required
+    /// when it has none (an imported operation Nexo did not recognise): it must be every document's payer and is
+    /// assigned to the operation.
+    /// </summary>
+    public int? ContractorId { get; set; }
+
+    /// <summary>The contractor by NIP, instead of <see cref="ContractorId"/>.</summary>
+    [MaxLength(20)]
+    public string? ContractorNIP { get; set; }
+
+    /// <summary>
+    /// The client's reference of this settlement, stored in the settlement session's description
+    /// (<c>SesjaRozliczeniowa.Opis</c>). One already used by a settlement or a compensation is refused with 409.
+    /// </summary>
+    [MaxLength(100)]
+    public string? ExternalReference { get; set; }
+
+    /// <summary>Check and settle in memory, report, save nothing.</summary>
+    public bool DryRun { get; set; }
+}
+
+/// <summary>
+/// <c>POST /api/payments/settlements</c>: settles two existing documents against each other. An FS or KFS with an FZ
+/// or KFZ of the same contractor is a compensation (Nexo's <c>Kompensata</c> document, numbered); an FS with a KFS, or
+/// an FZ with a KFZ, a settlement of a correction with no document of its own.
+/// </summary>
+public class SettleDocumentsRequest
+{
+    /// <summary>One document (<c>Dokument.Id</c>).</summary>
     [Required]
-    public int ContractorId { get; set; }
+    public int? DocumentId { get; set; }
 
-    /// <summary>
-    /// Document IDs to settle together (kompensata)
-    /// </summary>
+    /// <summary>The document it is settled against.</summary>
     [Required]
-    [MinLength(2)]
-    public List<int> DocumentIds { get; set; } = new();
+    public int? AgainstDocumentId { get; set; }
+
+    /// <summary>The amount settled on each of the two; at most either one's open balance.</summary>
+    [Required]
+    public decimal? Amount { get; set; }
 
     /// <summary>
-    /// Settlement date
+    /// Compensations only, and required for them: the compensation's issue and completion date
+    /// (<c>Kompensata.DataWystawienia</c>, <c>Zrealizuj</c>), not before either document's settlement arose. A
+    /// correction's settlement takes the later of the two documents' dates from Nexo, so it refuses a date.
     /// </summary>
-    public DateTime? SettlementDate { get; set; }
+    public DateTime? Date { get; set; }
 
     /// <summary>
-    /// Notes
+    /// The client's reference, stored in the compensation's description (<c>Kompensata.Opis</c>) or the settlement
+    /// session's (<c>SesjaRozliczeniowa.Opis</c>). One already used is refused with 409.
     /// </summary>
-    [MaxLength(2000)]
-    public string? Notes { get; set; }
+    [MaxLength(100)]
+    public string? ExternalReference { get; set; }
+
+    /// <summary>Check and settle in memory, report, save nothing.</summary>
+    public bool DryRun { get; set; }
 }
 
 /// <summary>

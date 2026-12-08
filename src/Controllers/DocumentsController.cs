@@ -797,7 +797,11 @@ public class DocumentsController : ControllerBase
     /// <c>requestBranch</c> lists the endpoints (as paths) that create the document in the branch the request names in
     /// <c>branchSymbol</c>, when the API key may name it; every other endpoint refuses the field. <c>bankSettlement</c>
     /// lists the payment endpoints (as paths) that settle documents (<c>settlements</c>, <c>externalReference</c>,
-    /// <c>dryRun</c>); a bridge without the entry refuses settling or ignores those fields.
+    /// <c>dryRun</c>); a bridge without the entry refuses settling or ignores those fields. <c>bankSettlementOptions</c>
+    /// names their optional fields (<c>allowUnsettledRemainder</c>; a bridge without it refuses amounts that add up to less
+    /// than the payment). <c>bankOperationSettlement</c> lists the endpoint that settles an existing bank operation, and
+    /// <c>documentSettlement</c> the one that settles two documents against each other (<c>documentSettlementKinds</c>);
+    /// a bridge without them has no such endpoint (404).
     /// </remarks>
     [HttpGet("capabilities")]
     public ActionResult<ApiResponse<DocumentCapabilitiesDto>> GetCapabilities()
@@ -811,7 +815,11 @@ public class DocumentsController : ControllerBase
             TenantBranch = TenantBranch.SupportedEndpoints,
             DocumentNumberExtension = DocumentNumberExtension.SupportedEndpoints,
             RequestBranch = RequestBranch.SupportedEndpoints,
-            BankSettlement = BankSettlementRules.SupportedEndpoints
+            BankSettlement = BankSettlementRules.SupportedEndpoints,
+            BankSettlementOptions = BankSettlementRules.SupportedOptions,
+            BankOperationSettlement = BankSettlementRules.OperationSettlementEndpoints,
+            DocumentSettlement = BankSettlementRules.DocumentSettlementEndpoints,
+            DocumentSettlementKinds = BankSettlementRules.DocumentSettlementKinds
         }));
     }
 

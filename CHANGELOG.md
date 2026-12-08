@@ -7,6 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-08) - settle existing bank operations and pairs of documents
+- `POST /api/payments/bank/{id}/settlements` settles an existing bank operation (for example one imported from a
+  statement) with documents: `settlements: [{documentId, amount}]`, optional `contractorId`/`contractorNIP`,
+  `externalReference`, `dryRun`. Typed: `sfera.OperacjeBankowe().Znajdz`, `IOperacjaBankowa.Rozrachunek`,
+  `IRozliczenie.Rozlicz(Rozrachunek, decimal)` per document, one `Zapisz()`. The amounts may add up to at most the
+  operation's unsettled amount (its settlement's `KwotaPozostala`, else its `Kwota`), in one call or several. The
+  operation's contractor must be each document's payer; one without a contractor takes it from the request and gets it
+  assigned (refused if Nexo does not carry it to the settlement). `TNR` and the statement's title are left as they are
+  (each settlement rewrites `Tytul`, which is put back); `externalReference` goes to `SesjaRozliczeniowa.Opis`. 200 returns
+  the operation read back with every settlement and `unsettledAmount`; 404 no operation; 409 reference used.
+- `POST /api/payments/settlements` settles two documents of one contractor against each other. FS/KFS with FZ/KFZ is a
+  compensation, Nexo's numbered `Kompensata` (`sfera.Kompensaty().Utworz()`, `Podmiot`, `DataWystawienia`, `Opis`,
+  `DodajPozycjeKompensaty` for both, `Zrealizuj(date)`), `date` required and not before either settlement arose. FS
+  with KFS and FZ with KFZ is a settlement of the correction's `IRozrachunek` (`IRozrachunki.Znajdz`) with
+  `Rozlicz(Rozrachunek, decimal)`, dated by Nexo, so `date` is refused. Both must be one payer, a receivable and a
+  payable, one currency, one instalment, each with `amount` open, in granted branches; `externalReference` goes to
+  `Kompensata.Opis` or `SesjaRozliczeniowa.Opis` (409 when used). 200 returns both documents' open balances read back
+  after the save.
+- `allowUnsettledRemainder: true` on `POST /api/payments/bank/bp|bw`: the settlements may add up to less than `amount`,
+  the rest stays unsettled on the operation (`unsettledAmount`). Without it they must be equal; over a document's open
+  balance is refused either way.
+- `GET /api/payments/bank` and `/bank/{id}`: `unsettledAmount`, `source` (`ZrodloOperacji`: manual, mt940, csv, online,
+  custom), `reconciled` (`Status`), `importedContractorName` and `counterpartyAccountNumber` from the statement; filters
+  `amount` and `unsettledOnly`.
+- `GET /api/documents/capabilities`: `bankOperationSettlement`, `documentSettlement`, `documentSettlementKinds`
+  (`compensation`, `correction`) and `bankSettlementOptions` (`allowUnsettledRemainder`).
+
+### Changed (2026-12-08) - which documents a BP and a BW settle
+- A BP settles receivables and a BW payables of FS, KFS, FZ and KFZ, by the settlement's type (`Rozrachunek.Typ`, what
+  `RozliczenieRozrachunkowTegoSamegoTypu` enforces): a BP may now settle a KFZ the supplier refunds, a BW a KFS refunded
+  to the customer. An FZ on a BP (or an FS on a BW) is refused as a payable (receivable) instead of by its symbol.
+
+### Fixed (2026-12-08) - `GET /api/finance/bank-accounts`
+- Read typed (`sfera.RachunkiBankowe().Dane`) instead of through members a bank account does not have (`Symbol`,
+  `NumerRachunku`, `NazwaBanku`, `Swift`, `StanRachunku`, `Domyslny`), so `symbol`, `accountNumber` and `bankName` came
+  back empty. `symbol` is now the account's name, the value `bankAccountSymbol` takes; `accountNumber` is `Numer`;
+  `bankName` `PodmiotBankowy` or the SWIFT code's bank; `isDefault` the company's `RachunekPodstawowy`. New
+  `isDefaultForCurrency`, `isOwn`, `manualOperationsAllowed`, `isVatAccount`. `currentBalance` is null (Nexo holds no
+  balance on an account). Only the company's own accounts by default (`ownOnly=false` adds the contractors'). A 500 no
+  longer returns the exception message.
+
 ### Added (2026-12-08) - BP/BW that settle documents (`settlements`, `externalReference`, `dryRun`)
 - `POST /api/payments/bank/bp` settles FS and KFS receivables and `POST /api/payments/bank/bw` FZ and KFZ payables with
   the operation it creates: `settlements: [{documentId, amount}]`. Typed SDK path: `sfera.OperacjeBankowe().Utworz()`,

@@ -23,7 +23,14 @@ namespace NexoSferaApi.Helpers;
 /// What an operation settled: its own settlement (<c>PrzeplywFinansowy.Rozrachunek</c>) → <c>Pozycje</c> →
 /// <c>Rozliczenia</c> (this side's <c>PozycjaRozliczenia</c>) → <c>Rozliczenie.Pozycje</c> (the other side) →
 /// <c>PozycjaHarmonogramuRozrachunku.Rozrachunek</c> and its <c>Dokument</c>. The old mapping never read it, so
-/// <c>settledDocuments</c> was always empty.
+/// <c>settledDocuments</c> was always empty. What is left to settle is the operation's own settlement's
+/// <c>KwotaPozostala</c>, or its whole <c>Kwota</c> when Nexo holds no settlement for it.
+/// </para>
+/// <para>
+/// From a statement: <c>ZrodloOperacji</c> (<c>ZrodloOperacjiBankowej</c>: <c>DodanaRecznie</c> = 1,
+/// <c>BankowoscOfflineMT940</c> = 2, <c>BankowoscOfflineCSV</c> = 3, <c>BankowoscOnline</c> = 4,
+/// <c>RozwiazanieWlasne</c> = 5), <c>NazwaKontrahentaZaimportowanego</c>, <c>NumerRachunkuKontrahenta</c> and
+/// <c>Status</c> (<c>StatusOperacjiBankowej.Uzgodniona</c> = 0).
 /// </para>
 /// <para>Read only. Must run on the SDK thread.</para>
 /// </remarks>
@@ -40,6 +47,13 @@ public static class BankOperationReader
         public DateTime? DateFrom { get; init; }
         public DateTime? DateTo { get; init; }
         public string? ExternalReference { get; init; }
+
+        /// <summary>The operation's amount (<c>Kwota</c>), exactly.</summary>
+        public decimal? Amount { get; init; }
+
+        /// <summary>Only operations with something left to settle.</summary>
+        public bool UnsettledOnly { get; init; }
+
         public int Page { get; init; } = 1;
         public int PageSize { get; init; } = 50;
     }
@@ -52,6 +66,11 @@ public static class BankOperationReader
         if (query.PageSize < 1 || query.PageSize > MaxPageSize) errors.Add($"pageSize: must be between 1 and {MaxPageSize}.");
         if (query.Type is PaymentType.KP or PaymentType.KW) errors.Add("type: BP or BW (KP and KW are cash operations).");
         if (query.DateFrom > query.DateTo) errors.Add("dateFrom: must not be after dateTo.");
+        if (query.Amount is decimal amount && (amount <= 0 || !BankSettlementRules.IsMoney(amount)))
+        {
+            errors.Add("amount: greater than 0, at most 2 decimal places.");
+        }
+
         return errors;
     }
 
@@ -107,6 +126,9 @@ public static class BankOperationReader
             operations = operations.Where(o => o.TNR == reference);
         }
 
+        if (query.Amount is decimal amount) operations = operations.Where(o => o.Kwota == amount);
+        if (query.UnsettledOnly) operations = operations.Where(o => o.Rozrachunek == null || o.Rozrachunek.KwotaPozostala > 0);
+
         return operations;
     }
 
@@ -138,6 +160,11 @@ public static class BankOperationReader
             Title = o.Tytul,
             Reference = o.TNR,
             CreatedAt = o.Naglowek == null ? (DateTimeOffset?)null : o.Naglowek.Utworzono,
+            Unsettled = o.Rozrachunek == null ? (decimal?)null : o.Rozrachunek.KwotaPozostala,
+            Source = o.ZrodloOperacji,
+            Status = o.Status,
+            ImportedContractorName = o.NazwaKontrahentaZaimportowanego,
+            CounterpartyAccountNumber = o.NumerRachunkuKontrahenta,
         });
 
     private static List<PaymentDto> Map(Uchwyt sfera, List<Row> rows)
@@ -163,9 +190,28 @@ public static class BankOperationReader
             Title = row.Title,
             ExternalReference = string.IsNullOrEmpty(row.Reference) ? null : row.Reference,
             CreatedAt = row.CreatedAt?.LocalDateTime,
+            UnsettledAmount = row.Unsettled ?? row.Amount,
+            Source = SourceName(row.Source),
+            Reconciled = row.Status == Reconciled,
+            ImportedContractorName = string.IsNullOrEmpty(row.ImportedContractorName) ? null : row.ImportedContractorName,
+            CounterpartyAccountNumber = string.IsNullOrEmpty(row.CounterpartyAccountNumber) ? null : row.CounterpartyAccountNumber,
             SettledDocuments = settled.TryGetValue(row.Id, out var documents) ? documents : new List<SettledDocumentDto>(),
         }).ToList();
     }
+
+    /// <summary><c>StatusOperacjiBankowej.Uzgodniona</c>.</summary>
+    private const byte Reconciled = 0;
+
+    /// <summary><c>ZrodloOperacji</c> by name; an unknown value as its number.</summary>
+    public static string SourceName(byte source) => source switch
+    {
+        1 => "manual",
+        2 => "mt940",
+        3 => "csv",
+        4 => "online",
+        5 => "custom",
+        _ => source.ToString(System.Globalization.CultureInfo.InvariantCulture),
+    };
 
     /// <summary>What each operation settled, by operation id, oldest settlement first; read in one SQL query.</summary>
     private static Dictionary<int, List<SettledDocumentDto>> Settled(Uchwyt sfera, List<int> ids) =>
@@ -227,6 +273,11 @@ public static class BankOperationReader
         public string? Title { get; set; }
         public string? Reference { get; set; }
         public DateTimeOffset? CreatedAt { get; set; }
+        public decimal? Unsettled { get; set; }
+        public byte Source { get; set; }
+        public byte Status { get; set; }
+        public string? ImportedContractorName { get; set; }
+        public string? CounterpartyAccountNumber { get; set; }
     }
 
     /// <summary>One settlement of an operation, read in SQL.</summary>

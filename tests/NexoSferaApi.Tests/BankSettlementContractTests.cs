@@ -9,8 +9,8 @@ using Xunit;
 namespace NexoSferaApi.Tests;
 
 /// <summary>
-/// HTTP contract of bank settlement: refusals happen before anything reaches Nexo, and capabilities announce it. None of
-/// these requests reaches the SDK.
+/// HTTP contract of bank settlement, of settling an existing bank operation and of settling two documents: refusals
+/// happen before anything reaches Nexo, and capabilities announce them. None of these requests reaches the SDK.
 /// </summary>
 public sealed class BankSettlementContractTests(NexoApiFactory factory) : IClassFixture<NexoApiFactory>
 {
@@ -80,6 +80,51 @@ public sealed class BankSettlementContractTests(NexoApiFactory factory) : IClass
         var response = await Client().GetAsync(path);
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task CapabilitiesListTheSettlementOfExistingOperationsAndDocuments()
+    {
+        var response = await Client().GetAsync("/api/documents/capabilities");
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var data = document.RootElement.GetProperty("data");
+
+        string[] List(string name) => data.GetProperty(name).EnumerateArray().Select(e => e.GetString()!).ToArray();
+        Assert.Equal(new[] { "allowUnsettledRemainder" }, List("bankSettlementOptions"));
+        Assert.Equal(new[] { "/api/payments/bank/{id}/settlements" }, List("bankOperationSettlement"));
+        Assert.Equal(new[] { "/api/payments/settlements" }, List("documentSettlement"));
+        Assert.Equal(new[] { "compensation", "correction" }, List("documentSettlementKinds"));
+    }
+
+    [Fact]
+    public async Task AnUnsettledRemainderNeedsSettlements()
+    {
+        var response = await Post("/api/payments/bank/bp", "{\"type\":2,\"amount\":10,\"allowUnsettledRemainder\":true}");
+        var json = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("allowUnsettledRemainder: only with settlements", json);
+    }
+
+    [Fact]
+    public async Task SettlingAnOperationWithoutDocumentsIsRefusedBeforeNexo()
+    {
+        var response = await Post("/api/payments/bank/4411/settlements", "{\"externalReference\":\"ILUO-1\"}");
+        var json = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("Invalid settlement of bank operation 4411; nothing was saved", json);
+        Assert.Contains("settlements: required, at least one document.", json);
+    }
+
+    [Fact]
+    public async Task SettlingADocumentAgainstItselfIsRefusedBeforeNexo()
+    {
+        var response = await Post("/api/payments/settlements", "{\"documentId\":12,\"againstDocumentId\":12,\"amount\":10}");
+        var json = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("againstDocumentId: must be another document than documentId.", json);
     }
 
     private Task<HttpResponseMessage> Post(string path, string json) =>

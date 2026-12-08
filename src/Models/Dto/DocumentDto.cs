@@ -523,9 +523,27 @@ public class DocumentCapabilitiesDto
 
     /// <summary>
     /// Endpoints, as paths, that settle documents with the payment they create (<c>settlements</c>,
-    /// <c>externalReference</c>, <c>dryRun</c>): a BP pays FS and KFS, a BW pays FZ and KFZ.
+    /// <c>externalReference</c>, <c>dryRun</c>): a BP pays receivables, a BW payables, of FS, KFS, FZ and KFZ.
     /// </summary>
     public IReadOnlyList<string> BankSettlement { get; set; } = Array.Empty<string>();
+
+    /// <summary>Optional request fields of <see cref="BankSettlement"/>: <c>allowUnsettledRemainder</c>.</summary>
+    public IReadOnlyList<string> BankSettlementOptions { get; set; } = Array.Empty<string>();
+
+    /// <summary>
+    /// The endpoint, as a path template, that settles an existing bank operation (for example one imported from a
+    /// statement) with documents: <c>/api/payments/bank/{id}/settlements</c>.
+    /// </summary>
+    public IReadOnlyList<string> BankOperationSettlement { get; set; } = Array.Empty<string>();
+
+    /// <summary>
+    /// The endpoint that settles two documents against each other, <c>/api/payments/settlements</c>, and the pairs it
+    /// takes in <see cref="DocumentSettlementKinds"/>.
+    /// </summary>
+    public IReadOnlyList<string> DocumentSettlement { get; set; } = Array.Empty<string>();
+
+    /// <summary><c>compensation</c> (FS/KFS with FZ/KFZ, a Nexo <c>Kompensata</c>) and <c>correction</c> (FS with KFS, FZ with KFZ).</summary>
+    public IReadOnlyList<string> DocumentSettlementKinds { get; set; } = Array.Empty<string>();
 }
 
 /// <summary>Outcome of POST /api/documents/{id}/recalculate-from-gross.</summary>

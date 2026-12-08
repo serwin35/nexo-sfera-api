@@ -45,9 +45,54 @@ public class PaymentDto
     public string? ExternalReference { get; set; }
 
     /// <summary>
+    /// BP, BW: the part of the amount not settled yet (the operation's own <c>Rozrachunek.KwotaPozostala</c>; the whole
+    /// amount when Nexo holds no settlement for it). After a dry run: what would stay unsettled.
+    /// </summary>
+    public decimal? UnsettledAmount { get; set; }
+
+    /// <summary>BP, BW: where the operation came from (<c>ZrodloOperacji</c>): manual, mt940, csv, online, custom.</summary>
+    public string? Source { get; set; }
+
+    /// <summary>BP, BW: Nexo's reconciliation status (<c>Status</c>: <c>StatusOperacjiBankowej.Uzgodniona</c>).</summary>
+    public bool? Reconciled { get; set; }
+
+    /// <summary>BP, BW from a statement: the contractor's name as the bank sent it (<c>NazwaKontrahentaZaimportowanego</c>).</summary>
+    public string? ImportedContractorName { get; set; }
+
+    /// <summary>BP, BW from a statement: the contractor's account number (<c>NumerRachunkuKontrahenta</c>).</summary>
+    public string? CounterpartyAccountNumber { get; set; }
+
+    /// <summary>
     /// What the payment settled, read from Nexo (BP, BW). After a dry run: what it would settle, nothing saved.
     /// </summary>
     public List<SettledDocumentDto> SettledDocuments { get; set; } = new();
+}
+
+/// <summary>
+/// Result of <c>POST /api/payments/settlements</c>: two documents settled against each other.
+/// </summary>
+public class DocumentPairSettlementDto
+{
+    /// <summary><c>compensation</c> (FS/KFS with FZ/KFZ: a Nexo <c>Kompensata</c>) or <c>correction</c> (FS with KFS, FZ with KFZ).</summary>
+    public string Kind { get; set; } = string.Empty;
+
+    /// <summary>The compensation document (<c>Kompensata.Id</c>); null for a correction or in a dry run.</summary>
+    public int? CompensationId { get; set; }
+
+    /// <summary>The compensation's number (<c>Kompensata.Sygnatura.PelnaSygnatura</c>); null for a correction or in a dry run.</summary>
+    public string? CompensationNumber { get; set; }
+
+    /// <summary>The amount settled on each document.</summary>
+    public decimal Amount { get; set; }
+
+    /// <summary>The settlement date Nexo set; null in a dry run.</summary>
+    public DateTime? Date { get; set; }
+
+    /// <summary>The client's reference (<c>externalReference</c>).</summary>
+    public string? ExternalReference { get; set; }
+
+    /// <summary>Both documents, with the open balance read from Nexo after the save (in a dry run: after settling in memory).</summary>
+    public List<SettledDocumentDto> Documents { get; set; } = new();
 }
 
 /// <summary>
