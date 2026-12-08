@@ -107,7 +107,8 @@ public class CreateCustomerRequest
     public decimal? TradeCreditLimit { get; set; }
 
     /// <summary>
-    /// Allow trade credit
+    /// Merchant credit (Podmiot.ZezwalajNaKredytKupiecki): true allows deferred payments for this buyer; false or no field
+    /// writes nothing, so the card keeps what Nexo gives a new contractor.
     /// </summary>
     public bool AllowTradeCredit { get; set; } = false;
 
@@ -235,6 +236,8 @@ public class UpdateCustomerRequest
 
     // Credit limits
     public decimal? TradeCreditLimit { get; set; }
+
+    /// <summary>Merchant credit (Podmiot.ZezwalajNaKredytKupiecki), true or false; no field leaves it as it is.</summary>
     public bool? AllowTradeCredit { get; set; }
 
     // VAT & Tax

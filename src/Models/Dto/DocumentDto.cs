@@ -555,6 +555,12 @@ public class DocumentCapabilitiesDto
     /// Document symbols whose payment <c>PUT /api/documents/{id}/payment-terms</c> replaces with one deferred payment.
     /// </summary>
     public IReadOnlyList<string> DocumentPaymentTerms { get; set; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Customer operations that write <c>allowTradeCredit</c> (merchant credit, <c>Podmiot.ZezwalajNaKredytKupiecki</c>):
+    /// <c>create</c> (<c>POST /api/customers</c>) and <c>update</c> (<c>PUT /api/customers/{id}</c>).
+    /// </summary>
+    public IReadOnlyList<string> CustomerTradeCredit { get; set; } = Array.Empty<string>();
 }
 
 /// <summary>Outcome of POST /api/documents/{id}/recalculate-from-gross.</summary>

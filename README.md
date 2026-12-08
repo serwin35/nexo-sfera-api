@@ -392,7 +392,27 @@ curl -X POST http://localhost:5000/api/customers \
 - `201`: utworzona kartoteka.
 - `400`: błędne pola albo odmowa zapisu w nexo, po jednym komunikacie na problem; nic nie jest zapisywane.
 - `409`: symbol lub NIP ma już inny kontrahent; nic nie jest zapisywane, a `data` to ten kontrahent.
-- Pola, których endpoint nie zapisuje (rachunek bankowy, terminy płatności, limity kredytu, SUN, …), dają `400`, gdy są ustawione.
+- Pola, których endpoint nie zapisuje (rachunek bankowy, terminy płatności, limit kredytu, SUN, …), dają `400`, gdy są ustawione.
+
+**Kredyt kupiecki (`allowTradeCredit`)** — `POST /api/customers` i `PUT /api/customers/{id}`
+(`GET /api/documents/capabilities` → `customerTradeCredit`: `create`, `update`). Ustawia w kartotece „Zezwalaj na kredyt
+kupiecki” (`Podmiot.ZezwalajNaKredytKupiecki`). Bez tej zgody nexo nie pozwala dodać na dokumencie nabywcy płatności
+odroczonej z terminem, np. Przelew 14 dni (`CzyMoznaDodacPlatnosc`).
+
+```bash
+curl -X PUT http://localhost:5000/api/customers/77 \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer your-api-key" \
+  -d '{ "allowTradeCredit": true }'
+```
+
+- `POST`: `true` ustawia zgodę; `false` albo brak pola nic nie zapisuje (kartoteka ma to, co nexo daje nowemu kontrahentowi).
+  `PUT`: `true` albo `false`; brak pola nic nie zmienia.
+- Most sprawdza wartość tuż przed `Zapisz()` (`400`, nic nie zapisane) i odczytuje ją z bazy po zapisie: odpowiedź podaje
+  zapisaną wartość w `allowTradeCredit`. Gdy nexo jej nie zachowa, odpowiedź to `500` z kartoteką w `data`.
+- Nexo odmawia `false`, gdy kontrahent ma domyślną formę płatności odroczonej (`400` z komunikatem nexo). Zmiana wymaga
+  w nexo uprawnienia „Przyznawanie limitu kredytowego” dla operatora mostu.
+- Limit kredytu (`tradeCreditLimit`) nadal nie jest obsługiwany (`400`).
 
 ### Utworzenie faktury sprzedaży
 

@@ -10,7 +10,8 @@ namespace NexoSferaApi.Helpers;
 /// Typed write path of <c>POST /api/customers</c>. Creation follows the SDK sample
 /// <c>OperacjeSferyczne/ImportEksportPracownikow</c>: <c>IPodmioty.UtworzFirme()</c> / <c>UtworzOsobe()</c>, the card
 /// fields, the primary address (<c>IPodmiot.DodajAdres(TypyAdresu.DaneDomyslne.Glowny)</c> → <c>Szczegoly</c>), contacts
-/// (<c>Podmiot.Kontakty.Add</c> with the default contact kinds), groups (<c>Podmiot.Grupy</c>), one <c>Zapisz()</c>.
+/// (<c>Podmiot.Kontakty.Add</c> with the default contact kinds), groups (<c>Podmiot.Grupy</c>), merchant credit
+/// (<c>Podmiot.ZezwalajNaKredytKupiecki</c>, <see cref="CustomerTradeCreditRules"/>), one <c>Zapisz()</c>.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -229,6 +230,8 @@ public static class CustomerCreator
         Set(errors, "isContractor", () => dane.Kontrahent = request.IsContractor);
         if (request.DocumentBlock) Set(errors, "documentBlock", () => dane.BlokadaWystawianiaDokumentow = true);
         if (request.Notes != null) Set(errors, "notes", () => dane.Uwagi = request.Notes.Trim());
+        var allowTradeCredit = CustomerTradeCreditRules.ValueToCreate(request);
+        if (allowTradeCredit.HasValue) Set(errors, "allowTradeCredit", () => dane.ZezwalajNaKredytKupiecki = allowTradeCredit.Value);
 
         if (request.Address != null) ApplyAddress(podmiot, request.Address, mainAddressType!, country!, errors);
 
@@ -239,6 +242,13 @@ public static class CustomerCreator
         foreach (var group in groups)
         {
             Set(errors, "groupIds", () => dane.Grupy.Add(group));
+        }
+
+        // Merchant credit as the card holds it after every other change, last before the save.
+        if (allowTradeCredit.HasValue && errors.Count == 0
+            && CustomerTradeCreditRules.NotHeldBeforeSave(allowTradeCredit.Value, dane.ZezwalajNaKredytKupiecki) is { } creditError)
+        {
+            errors.Add(creditError);
         }
 
         if (errors.Count > 0) return outcome;
@@ -253,6 +263,16 @@ public static class CustomerCreator
         outcome.CustomerId = dane.Id;
         return outcome;
     }
+
+    /// <summary>
+    /// <c>ZezwalajNaKredytKupiecki</c> of a saved contractor, read in SQL (a projection, not the entity the save just wrote);
+    /// null when there is no such contractor.
+    /// </summary>
+    public static bool? SavedTradeCredit(Uchwyt sfera, int customerId) =>
+        sfera.Podmioty().Dane.Wszystkie()
+            .Where(p => p.Id == customerId)
+            .Select(p => (bool?)p.ZezwalajNaKredytKupiecki)
+            .FirstOrDefault();
 
     /// <summary>NIP without spaces and dashes, or null when none was sent.</summary>
     public static string? NormalizeNip(string? nip)
@@ -283,7 +303,6 @@ public static class CustomerCreator
         if (r.PaymentTermSales.HasValue) yield return "paymentTermSales";
         if (r.PaymentTermPurchase.HasValue) yield return "paymentTermPurchase";
         if (r.TradeCreditLimit.HasValue) yield return "tradeCreditLimit";
-        if (r.AllowTradeCredit) yield return "allowTradeCredit";
         if (r.AlwaysUseEuVat) yield return "alwaysUseEuVat";
         if (!r.VatDeductible) yield return "vatDeductible";
         if (r.AgriculturalProducer) yield return "agriculturalProducer";

@@ -805,6 +805,8 @@ public class DocumentsController : ControllerBase
     /// (<c>receivables</c>, <c>payables</c>: one compensation of several documents; a bridge without them takes one pair
     /// only and refuses the request without <c>documentId</c>). <c>documentPaymentTerms</c> lists the document symbols
     /// <c>PUT {id}/payment-terms</c> changes to a deferred payment; a bridge without the entry has no such endpoint.
+    /// <c>customerTradeCredit</c> lists the customer operations that write <c>allowTradeCredit</c> (<c>create</c>,
+    /// <c>update</c>); a bridge without the entry refuses the field (400).
     /// </remarks>
     [HttpGet("capabilities")]
     public ActionResult<ApiResponse<DocumentCapabilitiesDto>> GetCapabilities()
@@ -824,7 +826,8 @@ public class DocumentsController : ControllerBase
             DocumentSettlement = BankSettlementRules.DocumentSettlementEndpoints,
             DocumentSettlementKinds = BankSettlementRules.DocumentSettlementKinds,
             DocumentSettlementOptions = BankSettlementRules.DocumentSettlementOptions,
-            DocumentPaymentTerms = DocumentPaymentTermsRules.SupportedSymbols
+            DocumentPaymentTerms = DocumentPaymentTermsRules.SupportedSymbols,
+            CustomerTradeCredit = CustomerTradeCreditRules.SupportedOperations
         }));
     }
 
