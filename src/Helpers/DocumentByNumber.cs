@@ -29,9 +29,6 @@ namespace NexoSferaApi.Helpers;
 /// </remarks>
 public static class DocumentByNumber
 {
-    /// <summary>Most rows one lookup reads; more than one is already a conflict.</summary>
-    public const int Limit = 20;
-
     /// <summary>The lookups that compare the full number exactly; <c>GET /api/documents/capabilities</c> → <c>numberLookup</c>.</summary>
     public static readonly IReadOnlyList<string> SupportedEndpoints = new[]
     {
@@ -120,21 +117,22 @@ public static class DocumentByNumber
         matches.Select(m => $"id {m.Id}: {m.Number}" + (m.Branch == null ? string.Empty : $" (branch {m.Branch})")).ToList();
 
     /// <summary>
-    /// The documents of <paramref name="kind"/> with <paramref name="number"/> (database comparison: any letter case), at
-    /// most <see cref="Limit"/>, by id. Throws when the query fails: a failure is never read as "not found". Must run on
-    /// the SDK thread.
+    /// The documents of <paramref name="kind"/> with <paramref name="number"/> (database comparison: any letter case), by
+    /// id, all of them: the branch filter comes after (<see cref="Decide"/>), so no cap may drop a granted document behind
+    /// others the key cannot see. An exact full number is carried by a handful of documents at most. Throws when the query
+    /// fails: a failure is never read as "not found". Must run on the SDK thread.
     /// </summary>
     public static List<Dokument> Find(Uchwyt sfera, Kind kind, string number) => kind switch
     {
         Kind.Offer => sfera.Oferty().Dane.Wszystkie()
             .Where(d => d.NumerWewnetrzny.PelnaSygnatura == number)
-            .OrderBy(d => d.Id).Take(Limit).ToList<Dokument>(),
+            .OrderBy(d => d.Id).ToList<Dokument>(),
         Kind.CustomerOrder => sfera.ZamowieniaOdKlientow().Dane.Wszystkie()
             .Where(d => d.NumerWewnetrzny.PelnaSygnatura == number)
-            .OrderBy(d => d.Id).Take(Limit).ToList<Dokument>(),
+            .OrderBy(d => d.Id).ToList<Dokument>(),
         _ => sfera.Dokumenty().Dane.Wszystkie()
             .Where(d => d.NumerWewnetrzny.PelnaSygnatura == number)
-            .OrderBy(d => d.Id).Take(Limit).ToList(),
+            .OrderBy(d => d.Id).ToList(),
     };
 
     /// <summary>

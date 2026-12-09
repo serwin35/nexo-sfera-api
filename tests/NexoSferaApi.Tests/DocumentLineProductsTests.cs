@@ -132,4 +132,16 @@ public sealed class DocumentLineProductsTests
 
         Assert.Equal(new[] { "items[0]: productId 5 is product BUTY, not productSymbol KURTKA." }, errors);
     }
+
+    [Fact]
+    public void AnIdWithItsSymbolInAnotherLetterCaseIsTheSameCard()
+    {
+        // The database collation ignores letter case: kurtka-01 names the card KURTKA-01.
+        var errors = new List<string>();
+        var matched = DocumentLineProducts.Match(new[] { Line(id: 8, symbol: "kurtka-01") }, new[] { new Card(8, "KURTKA-01") },
+            Array.Empty<Card>(), errors);
+
+        Assert.Empty(errors);
+        Assert.Equal(8, matched[0]);
+    }
 }

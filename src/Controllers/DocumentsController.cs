@@ -2991,9 +2991,12 @@ public class DocumentsController : ControllerBase
 
                     // CRITICAL: Reserve number AFTER setting dates - number depends on date
                     // Only if ReserveNumber flag is true - otherwise number is auto-assigned during Zapisz()
+                    // Given back on every way out but a save, an exception included (NumberReservation).
+                    using var reservation = new NumberReservation(() => ReleaseReservedNumber((object)zamowienie, "ZK"));
                     if (request.ReserveNumber)
                     {
                         zamowienie.ZarezerwujNumer();
+                        reservation.Reserved();
                         _logger.LogInformation("Reserved customer order number: {Number}", (string?)zamowienie.PodajPodgladNumeru()?.ToString() ?? "");
                     }
                     else
@@ -3015,7 +3018,6 @@ public class DocumentsController : ControllerBase
                     var addErrors = AddItemsToDocumentById(zamowienie, lines);
                     if (addErrors.Count > 0)
                     {
-                        if (request.ReserveNumber) ReleaseReservedNumber(zamowienie, "ZK");
                         return (false, null, "Customer order not created: not every line could be added; nothing was saved", addErrors);
                     }
 
@@ -3026,6 +3028,7 @@ public class DocumentsController : ControllerBase
 
                     if ((bool)zamowienie.Zapisz())
                     {
+                        reservation.Saved();
                         string docNumber = zamowienie.PodajPodgladNumeru()?.ToString() ?? "";
                         int docId = (int)zamowienie.Dokument.Id;
                         _logger.LogInformation("Created customer order {Number}, Id={Id}", docNumber, docId);
@@ -3175,9 +3178,12 @@ public class DocumentsController : ControllerBase
 
                     // Reserve number AFTER setting date (number depends on date!)
                     // Only if ReserveNumber flag is true - otherwise number is auto-assigned during Zapisz()
+                    // Given back on every way out but a save, an exception included (NumberReservation).
+                    using var reservation = new NumberReservation(() => ReleaseReservedNumber((object)faktura, "FZ"));
                     if (request.ReserveNumber)
                     {
                         faktura.ZarezerwujNumer();
+                        reservation.Reserved();
                         _logger.LogInformation("Reserved purchase invoice number: {Number}", (string?)faktura.PodajPodgladNumeru()?.ToString() ?? "");
                     }
                     else
@@ -3199,7 +3205,6 @@ public class DocumentsController : ControllerBase
                     var addErrors = AddItemsToDocumentById(faktura, lines);
                     if (addErrors.Count > 0)
                     {
-                        if (request.ReserveNumber) ReleaseReservedNumber(faktura, "FZ");
                         return (false, null, "Purchase invoice not created: not every line could be added; nothing was saved", addErrors);
                     }
 
@@ -3210,6 +3215,7 @@ public class DocumentsController : ControllerBase
 
                     if ((bool)faktura.Zapisz())
                     {
+                        reservation.Saved();
                         string docNumber = faktura.PodajPodgladNumeru()?.ToString() ?? "";
                         int docId = (int)faktura.Dokument.Id;
                         _logger.LogInformation("Created purchase invoice {Number}, Id={Id}", docNumber, docId);
@@ -5236,6 +5242,34 @@ public class DocumentsController : ControllerBase
 
         _logger.LogInformation("AddItemsToDocumentById: {Added} of {Total} lines added", lines.Count - errors.Count, lines.Count);
         return errors;
+    }
+
+    /// <summary>
+    /// A number reserved for a new document (<c>ZarezerwujNumer</c>), given back on dispose unless the document was saved:
+    /// declared with <c>using</c> inside the business object's own <c>using</c>, it runs before the object is disposed, on
+    /// every refusal, on <c>Zapisz() == false</c> and on an exception.
+    /// </summary>
+    private sealed class NumberReservation : IDisposable
+    {
+        private readonly Action _release;
+        private bool _held;
+
+        public NumberReservation(Action release) => _release = release;
+
+        /// <summary><c>ZarezerwujNumer()</c> succeeded: the number is held until <see cref="Saved"/>.</summary>
+        public void Reserved() => _held = true;
+
+        /// <summary><c>Zapisz()</c> succeeded: the number belongs to the document now.</summary>
+        public void Saved() => _held = false;
+
+        public void Dispose()
+        {
+            if (_held)
+            {
+                _held = false;
+                _release();
+            }
+        }
     }
 
     /// <summary>Gives back a number reserved for a document that is not saved (<c>IObiektNumerowany.ZwolnijNumer</c>).</summary>
@@ -7466,16 +7500,17 @@ public class DocumentsController : ControllerBase
         var grantedBranches = RequestBranch.Granted(User);
         try
         {
-            var result = await _sferaService.ExecuteWithLockAsync<(string? NotFound, SkojarzenieResultDto? Outcome)>(() =>
+            var result = await _sferaService.ExecuteWithLockAsync<(string? NotFound, SkojarzenieResultDto? Outcome, string SourceNumber, string TargetNumber)>(() =>
             {
                 var sfera = _sferaService.GetSfera();
                 if (DocumentSkojarzenie.Inaccessible(sfera, grantedBranches, id, targetDocumentId) is { } notFound)
                 {
-                    return (notFound, null);
+                    return (notFound, null, string.Empty, string.Empty);
                 }
 
-                return (null, DocumentSkojarzenie.Associate(sfera, id,
-                    new SkojarzenieRequest { DocumentId = targetDocumentId, Apply = true }));
+                var outcome = DocumentSkojarzenie.Associate(sfera, id,
+                    new SkojarzenieRequest { DocumentId = targetDocumentId, Apply = true });
+                return (null, outcome, DocumentSkojarzenie.BareNumber(sfera, id), DocumentSkojarzenie.BareNumber(sfera, targetDocumentId));
             });
 
             if (result.NotFound != null)
@@ -7501,8 +7536,8 @@ public class DocumentsController : ControllerBase
                 SourceDocumentId = id,
                 TargetDocumentId = targetDocumentId,
                 RelationType = "related",
-                SourceDocumentNumber = outcome.MainDocument,
-                TargetDocumentNumber = outcome.AssociatedDocument,
+                SourceDocumentNumber = result.SourceNumber,
+                TargetDocumentNumber = result.TargetNumber,
                 outcome.AlreadyAssociated,
             }, outcome.AlreadyAssociated ? "Documents were associated already" : "Documents associated successfully"));
         }

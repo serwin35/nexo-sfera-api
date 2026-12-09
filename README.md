@@ -757,21 +757,31 @@ tylko skojarzenie. Żaden z dokumentów nie jest otwierany do edycji, więc pozy
 ### Zmiana nagłówka dokumentu (`PATCH`)
 
 `PATCH /api/documents/{id}` zmienia `wystawil`, `odebral`, `notes` (uwagi), `externalNumber` (numer zewnętrzny),
-`saleDate` (data sprzedaży dokumentów sprzedaży i zakupu, ich korekt oraz ZK) i `statusId`. Wszystko albo nic: każde pole
-jest sprawdzane przed otwarciem dokumentu, potem walidacja nexo, jeden zapis i odczyt z bazy. Pole niewysłane się nie
-zmienia, pusty tekst je czyści. `validateOnly: true` tylko sprawdza.
+`saleDate` (data sprzedaży, tylko na ZK) i `statusId`. Wszystko albo nic: każde pole jest sprawdzane przed otwarciem
+dokumentu, potem walidacja nexo, jeden zapis i odczyt z bazy. Pole niewysłane się nie zmienia, pusty tekst je czyści.
+`validateOnly: true` tylko sprawdza.
 
-- `400`, nic nie jest zapisane: `dueDate` (termin jest na płatności: `PUT /api/documents/{id}/payment-terms`, dla FZ
-  `PUT /api/documents/{id}/dates`), `description` (dokument nexo nie ma opisu; wcześniej nadpisywało tytuł),
-  `wystawilaOsobaId` (nigdy nie działało), nieznane pole, `saleDate` na FZ (`PUT {id}/dates`) albo na dokumencie bez daty
-  sprzedaży, oraz `statusId`: status innego typu dokumentu, status unieważniający, zmiana statusu dokumentu unieważnionego
-  i status, który zmienia skutek magazynowy lub rezerwację (`issue-stock`, `reservations`). Wcześniej pole, którego nie
-  dało się zapisać, trafiało do logu, a reszta była zapisywana z `200` „with some warnings”.
+- `400`, nic nie jest zapisane:
+  - `dueDate` (termin jest na płatności: `PUT /api/documents/{id}/payment-terms`, dla FZ `PUT /api/documents/{id}/dates`),
+  - `description` (dokument nexo nie ma opisu; wcześniej nadpisywało tytuł),
+  - `wystawilaOsobaId`: pole `WystawilaOsoba` istnieje (to `Osoba`), ale endpoint szukał tego id wśród kontrahentów, więc
+    nigdy się nie wiązało, a to, która `Osoba` odpowiada id pracownika z `GET /api/employees`, nie jest sprawdzone,
+  - nieznane pole,
+  - `saleDate` na dokumencie sprzedaży lub zakupu i ich korektach (FS, PA, KFS, FZ, KFZ…): data sprzedaży to moment
+    powstania obowiązku VAT, a `PATCH` nie sprawdza KSeF, księgowania ani okresu VAT (dla FZ jest `PUT {id}/dates`);
+    `saleDate` na dokumencie bez daty sprzedaży też,
+  - `statusId`: status innego typu dokumentu, status unieważniający, zmiana statusu dokumentu unieważnionego i status,
+    który różni się od obecnego czymkolwiek poza nazwą, symbolem, opisem i kolejnością (skutek magazynowy, rezerwacja,
+    dokumenty automatyczne, zamknięcie, tryb edycji, akceptacja, statusy dokumentów powiązanych; stan magazynu i
+    rezerwacje: `issue-stock`, `reservations`).
+
+  Wcześniej pole, którego nie dało się zapisać, trafiało do logu, a reszta była zapisywana z `200` „with some warnings”.
+- Dokument, którego nexo nie otwiera do edycji (np. otwarty w Subiekcie) → `400`, nic nie jest zapisane.
 - Dokument spoza oddziałów klucza API → `404`. Zapis, po którym nexo nie ma żądanej wartości → `500` z `errors`.
 
 `PATCH /api/warehouse-documents/{id}` (WZ, PZ, RW, PW, MMW) zmienia `wystawil`, `odebral`, `notes` i `externalNumber`
 w ten sam sposób. Wcześniej każde żądanie kończyło się błędem (`Edytuj` nie istnieje). `externalDocumentDate`,
-`description` i `wystawilaOsobaId` → `400` (SDK 62 nie ma takich pól).
+`description` i `wystawilaOsobaId` → `400` (dwa pierwsze: SDK 62 nie ma takich pól; `wystawilaOsobaId` jak wyżej).
 
 `GET /api/documents/capabilities` podaje pola w `documentUpdateFields` i `warehouseDocumentUpdateFields`.
 

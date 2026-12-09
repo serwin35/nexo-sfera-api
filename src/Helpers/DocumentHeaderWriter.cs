@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Reflection;
 using InsERT.Moria.ModelDanych;
 using InsERT.Moria.Sfera;
 using InsERT.Mox.ObiektyBiznesowe;
@@ -16,7 +18,9 @@ namespace NexoSferaApi.Helpers;
 /// answered as missing), every check of <see cref="DocumentHeaderRules"/>, then the business object
 /// (<c>IDokumenty.Znajdz</c>; for warehouse documents the manager of their kind, e.g.
 /// <c>PrzyjeciaZewnetrzne().Znajdz</c>), the values set, <c>MoznaZapisac</c>, one <c>Zapisz()</c>, and the values read back
-/// from the database. A refusal opens nothing or disposes the business object unsaved, so nothing changes.
+/// from the database. A refusal opens nothing or disposes the business object unsaved, so nothing changes. The status
+/// check runs on the opened copy, so it sees the status the save would replace. A document Nexo does not open (held in
+/// Subiekt, or no business object) is refused (400), as in <see cref="DocumentDatesWriter"/>.
 /// </para>
 /// <para>
 /// <c>validateOnly</c> stops after <c>MoznaZapisac</c>: Nexo's own errors come back as a refusal, nothing is saved.
@@ -67,57 +71,65 @@ public static class DocumentHeaderWriter
         var errors = new List<string>();
         if (request.SaleDate.HasValue)
         {
-            errors.AddRange(Rules.CheckSaleDate(name, entity.Symbol, CarriesSaleDate(entity)));
+            errors.AddRange(Rules.CheckSaleDate(name, entity.Symbol, SaleDateKindOf(entity)));
         }
 
         StatusDokumentu? target = null;
         if (request.StatusId is int statusId)
         {
             target = sfera.StatusyDokumentow().Dane.Wszystkie().FirstOrDefault(s => s.Id == statusId);
-            var current = SdkMember.Read(() => entity.StatusDokumentu, null);
-            var documentType = SdkMember.Read<int?>(() => entity.Konfiguracja.TypDokumentu, null);
-            errors.AddRange(Rules.CheckStatus(statusId, Facts(target), Facts(current), documentType, name));
-            if (current != null && target != null && current.Id == target.Id)
+            if (target == null)
             {
-                target = null;  // it has that status already: nothing to set
+                errors.AddRange(Rules.CheckStatus(statusId, null, null, null, name));
             }
         }
 
         if (errors.Count > 0)
         {
-            return Refused<T>(name, errors);
+            return Refused<T>(name, errors);  // nothing opened
         }
 
-        var businessObject = documents.Znajdz(entity);
-        using var disposable = businessObject as IDisposable;
-        if (((dynamic)businessObject).Dane is not Dokument header)
+        var opened = Open(name, id, () => OpenDocument(documents, entity), logger);
+        using var disposable = opened.BusinessObject as IDisposable;
+        var header = opened.Header;
+        if (opened.Refusal != null)
         {
-            return new Outcome<T> { Status = Status.SaveFailed, Message = $"{name}: the document could not be opened for editing; nothing was saved." };
-        }
-
-        SetCommon(header, request.Wystawil, request.Odebral, request.Notes, request.ExternalNumber);
-        if (request.SaleDate is DateTime saleDate)
-        {
-            switch (header)
-            {
-                case DokumentHandlowy trade:
-                    trade.DataSprzedazy = saleDate.Date;
-                    break;
-                case DokumentZK order:
-                    order.DataSprzedazy = saleDate.Date;
-                    break;
-            }
+            return Refused<T>(name, new List<string> { opened.Refusal });
         }
 
         if (target != null)
         {
-            header.StatusDokumentu = target;
+            // On the opened copy: the status this save would replace, not the one the query saw before.
+            var currentId = SdkMember.Read<int?>(() => header!.StatusDokumentuId, null);
+            var current = currentId == null ? null : sfera.StatusyDokumentow().Dane.Wszystkie().FirstOrDefault(s => s.Id == currentId);
+            var documentType = SdkMember.Read<int?>(() => header!.Konfiguracja.TypDokumentu, null);
+            var refused = Rules.CheckStatus(target.Id, Facts(sfera, target), Facts(sfera, current), documentType, name);
+            if (refused.Count > 0)
+            {
+                return Refused<T>(name, refused);  // disposed unsaved
+            }
+
+            if (current != null && current.Id == target.Id)
+            {
+                target = null;  // it has that status already: nothing to set
+            }
+        }
+
+        SetCommon(header!, request.Wystawil, request.Odebral, request.Notes, request.ExternalNumber);
+        if (request.SaleDate is DateTime saleDate && header is DokumentZK order)
+        {
+            order.DataSprzedazy = saleDate.Date;
+        }
+
+        if (target != null)
+        {
+            header!.StatusDokumentu = target;
         }
 
         var requested = new Rules.HeaderValues(request.Wystawil, request.Odebral, request.Notes, request.ExternalNumber,
             request.SaleDate, request.StatusId);
-        return Finish(sfera, businessObject, header, id, name, request.ValidateOnly, requested,
-            request.SaleDate.HasValue ? entity : null, map, logger);
+        return Finish(sfera, opened.BusinessObject!, header!, id, name, request.ValidateOnly, requested,
+            request.SaleDate.HasValue, map, logger);
     }
 
     /// <summary>
@@ -140,16 +152,16 @@ public static class DocumentHeaderWriter
         }
 
         var name = Name(entity);
-        var (businessObject, header) = OpenWarehouseDocument(sfera, entity);
-        using var disposable = businessObject as IDisposable;
-        if (businessObject is not IObiektBiznesowy opened || header == null)
+        var opened = Open(name, id, () => OpenWarehouseDocument(sfera, entity), logger);
+        using var disposable = opened.BusinessObject as IDisposable;
+        if (opened.Refusal != null)
         {
-            return new Outcome<T> { Status = Status.SaveFailed, Message = $"{name}: the document could not be opened for editing; nothing was saved." };
+            return Refused<T>(name, new List<string> { opened.Refusal });
         }
 
-        SetCommon(header, request.Wystawil, request.Odebral, request.Notes, request.ExternalNumber);
+        SetCommon(opened.Header!, request.Wystawil, request.Odebral, request.Notes, request.ExternalNumber);
         var requested = new Rules.HeaderValues(request.Wystawil, request.Odebral, request.Notes, request.ExternalNumber, null, null);
-        return Finish(sfera, opened, header, id, name, request.ValidateOnly, requested, null, map, logger);
+        return Finish(sfera, opened.BusinessObject!, opened.Header!, id, name, request.ValidateOnly, requested, false, map, logger);
     }
 
     /// <summary>The warehouse documents <c>PATCH /api/warehouse-documents/{id}</c> edits.</summary>
@@ -157,11 +169,135 @@ public static class DocumentHeaderWriter
         document is DokumentWZ || document is DokumentPZ || document is DokumentRW || document is DokumentPW || document is DokumentMMW;
 
     /// <summary>
-    /// Documents whose sale date PATCH writes and reads back through their own manager: sales and purchase documents and
-    /// their corrections (<c>DokumentHandlowy</c>), and customer orders.
+    /// What a status does, as text by member name, for <see cref="Rules.BehaviourDifferences"/>: every scalar member
+    /// <c>StatusDokumentu</c> declares (by reflection, so a flag a later SDK adds counts too) but the presentation ones and
+    /// those <see cref="Rules.CheckStatus"/> checks itself, and the statuses it gives linked documents
+    /// (<c>StatusDokumentuHandlowego</c>, <c>…Przyjecia</c>, <c>…Wydania</c>, <c>…Zwrotu</c>) by id, read with one SQL
+    /// projection so they never depend on lazy loading. A member that cannot be read is <see cref="Rules.Unreadable"/>.
     /// </summary>
-    private static bool CarriesSaleDate(Dokument document) =>
-        document is DokumentDS || document is DokumentKDS || document is DokumentDZ || document is DokumentKDZ || document is DokumentZK;
+    private static IReadOnlyDictionary<string, string?> Behaviour(Uchwyt sfera, StatusDokumentu status)
+    {
+        var values = new SortedDictionary<string, string?>(StringComparer.Ordinal);
+        foreach (var property in typeof(StatusDokumentu).GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly))
+        {
+            var type = Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType;
+            if (property.GetIndexParameters().Length > 0 || !IsScalar(type)
+                || Rules.PresentationFields.Contains(property.Name, StringComparer.Ordinal)
+                || Rules.SeparatelyCheckedFields.Contains(property.Name, StringComparer.Ordinal))
+            {
+                continue;
+            }
+
+            values[property.Name] = Read(() => Convert.ToString(property.GetValue(status), CultureInfo.InvariantCulture));
+        }
+
+        var id = status.Id;
+        try
+        {
+            var row = sfera.StatusyDokumentow().Dane.Wszystkie()
+                .Where(s => s.Id == id)
+                .Select(s => new
+                {
+                    Trade = (int?)s.StatusDokumentuHandlowego.Id,
+                    Receipt = (int?)s.StatusDokumentuPrzyjecia.Id,
+                    Issue = (int?)s.StatusDokumentuWydania.Id,
+                    Return = (int?)s.StatusDokumentuZwrotu.Id,
+                })
+                .FirstOrDefault();
+            values[nameof(StatusDokumentu.StatusDokumentuHandlowego)] = row?.Trade?.ToString(CultureInfo.InvariantCulture);
+            values[nameof(StatusDokumentu.StatusDokumentuPrzyjecia)] = row?.Receipt?.ToString(CultureInfo.InvariantCulture);
+            values[nameof(StatusDokumentu.StatusDokumentuWydania)] = row?.Issue?.ToString(CultureInfo.InvariantCulture);
+            values[nameof(StatusDokumentu.StatusDokumentuZwrotu)] = row?.Return?.ToString(CultureInfo.InvariantCulture);
+        }
+        catch
+        {
+            foreach (var link in new[]
+            {
+                nameof(StatusDokumentu.StatusDokumentuHandlowego), nameof(StatusDokumentu.StatusDokumentuPrzyjecia),
+                nameof(StatusDokumentu.StatusDokumentuWydania), nameof(StatusDokumentu.StatusDokumentuZwrotu),
+            })
+            {
+                values[link] = Rules.Unreadable;
+            }
+        }
+
+        return values;
+    }
+
+    private static bool IsScalar(Type type) =>
+        type.IsPrimitive || type.IsEnum || type == typeof(string) || type == typeof(decimal) || type == typeof(DateTime)
+        || type == typeof(Guid);
+
+    private static string? Read(Func<string?> getter)
+    {
+        try
+        {
+            return getter();
+        }
+        catch
+        {
+            return Rules.Unreadable;
+        }
+    }
+
+    private static Rules.SaleDateKind SaleDateKindOf(Dokument document) => document switch
+    {
+        DokumentZK => Rules.SaleDateKind.CustomerOrder,
+        DokumentHandlowy => Rules.SaleDateKind.Trade,
+        _ => Rules.SaleDateKind.None,
+    };
+
+    /// <summary>A business object as opened: itself (to dispose), its header, or why it cannot be edited.</summary>
+    private sealed record Opened(IObiektBiznesowy? BusinessObject, Dokument? Header, string? Refusal);
+
+    /// <summary>
+    /// Opens the business object of a saved document. Never throws: when Nexo does not open it (held in Subiekt, no
+    /// business object, no header) the result carries the refusal, and whatever was opened is still returned to dispose.
+    /// </summary>
+    private static Opened Open(string name, int id, Func<(object? BusinessObject, Dokument? Header)> open, ILogger logger)
+    {
+        (object? BusinessObject, Dokument? Header) result;
+        try
+        {
+            result = open();
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "[DocumentHeader] Nexo did not open document {Id} for editing", id);
+            return new Opened(null, null, $"{name}: Nexo did not open it for editing: {ex.Message}");
+        }
+
+        if (result.BusinessObject is not IObiektBiznesowy businessObject)
+        {
+            (result.BusinessObject as IDisposable)?.Dispose();
+            return new Opened(null, null, $"{name}: Nexo did not open it for editing: no business object.");
+        }
+
+        return result.Header == null
+            ? new Opened(businessObject, null, $"{name}: Nexo did not open it for editing: the business object has no document.")
+            : new Opened(businessObject, result.Header, null);
+    }
+
+    /// <summary>The business object of any saved document (<c>IDokumenty.Znajdz</c>) and its header.</summary>
+    private static (object? BusinessObject, Dokument? Header) OpenDocument(InsERT.Moria.Dokumenty.Logistyka.IDokumenty documents, Dokument entity)
+    {
+        var businessObject = documents.Znajdz(entity);
+        if (businessObject == null)
+        {
+            return (null, null);
+        }
+
+        try
+        {
+            Dokument? header = ((dynamic)businessObject).Dane as Dokument;
+            return (businessObject, header);
+        }
+        catch
+        {
+            (businessObject as IDisposable)?.Dispose();
+            throw;
+        }
+    }
 
     private static (object? BusinessObject, Dokument? Header) OpenWarehouseDocument(Uchwyt sfera, Dokument entity)
     {
@@ -208,7 +344,7 @@ public static class DocumentHeaderWriter
 
     private static Outcome<T> Finish<T>(
         Uchwyt sfera, IObiektBiznesowy businessObject, Dokument header, int id, string name, bool validateOnly,
-        Rules.HeaderValues requested, Dokument? saleDateOf, Func<Dokument, T> map, ILogger logger)
+        Rules.HeaderValues requested, bool readSaleDate, Func<Dokument, T> map, ILogger logger)
     {
         var canSave = SdkMember.Read<bool?>(() => businessObject.MoznaZapisac, null);
         if (canSave == false)
@@ -249,7 +385,7 @@ public static class DocumentHeaderWriter
             return Refused<T>(name, reasons.Count > 0 ? reasons : new List<string> { "Nexo did not save the change and gave no reason." });
         }
 
-        var after = ReadBack(sfera, id, saleDateOf);
+        var after = ReadBack(sfera, id, readSaleDate);
         var notKept = after == null
             ? new List<string> { "The document could not be read back after Zapisz()." }
             : Rules.NotKept(requested, after);
@@ -269,7 +405,7 @@ public static class DocumentHeaderWriter
     }
 
     /// <summary>The header values as the database holds them now (SQL projections, never the cached entity).</summary>
-    private static Rules.HeaderValues? ReadBack(Uchwyt sfera, int id, Dokument? saleDateOf)
+    private static Rules.HeaderValues? ReadBack(Uchwyt sfera, int id, bool readSaleDate)
     {
         var row = sfera.Dokumenty().Dane.Wszystkie()
             .Where(d => d.Id == id)
@@ -280,24 +416,17 @@ public static class DocumentHeaderWriter
             return null;
         }
 
-        DateTime? sale = saleDateOf switch
-        {
-            null => null,
-            DokumentZK => sfera.ZamowieniaOdKlientow().Dane.Wszystkie().Where(d => d.Id == id).Select(d => (DateTime?)d.DataSprzedazy).FirstOrDefault(),
-            DokumentKDS => sfera.KorektyDokumentowSprzedazy().Dane.Wszystkie().Where(d => d.Id == id).Select(d => (DateTime?)d.DataSprzedazy).FirstOrDefault(),
-            DokumentDS => sfera.DokumentySprzedazy().Dane.Wszystkie().Where(d => d.Id == id).Select(d => (DateTime?)d.DataSprzedazy).FirstOrDefault(),
-            DokumentKDZ => sfera.KorektyDokumentowZakupu().Dane.Wszystkie().Where(d => d.Id == id).Select(d => (DateTime?)d.DataSprzedazy).FirstOrDefault(),
-            DokumentDZ => sfera.DokumentyZakupu().Dane.Wszystkie().Where(d => d.Id == id).Select(d => (DateTime?)d.DataSprzedazy).FirstOrDefault(),
-            _ => null,
-        };
+        // Only a customer order takes a sale date here (DocumentHeaderRules.CheckSaleDate).
+        DateTime? sale = readSaleDate
+            ? sfera.ZamowieniaOdKlientow().Dane.Wszystkie().Where(d => d.Id == id).Select(d => (DateTime?)d.DataSprzedazy).FirstOrDefault()
+            : null;
 
         return new Rules.HeaderValues(row.Wystawil, row.Odebral, row.Uwagi, row.NumerZewnetrzny, sale, row.StatusDokumentuId);
     }
 
-    private static Rules.StatusFacts? Facts(StatusDokumentu? status) => status == null
+    private static Rules.StatusFacts? Facts(Uchwyt sfera, StatusDokumentu? status) => status == null
         ? null
-        : new Rules.StatusFacts(status.Id, status.Nazwa, status.TypyDokumentow, status.Uniewazniony,
-            status.TworzDokumentyAutomatyczne, status.SkutekMagazynowyWydania, status.SkutekMagazynowyPrzyjecia, status.TypRezerwacji);
+        : new Rules.StatusFacts(status.Id, status.Nazwa, status.TypyDokumentow, status.Uniewazniony, Behaviour(sfera, status));
 
     private static string Name(Dokument document) =>
         SdkMember.Text(() => document.NumerWewnetrzny.PelnaSygnatura) ?? $"{document.Symbol} {document.Id}";

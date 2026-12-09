@@ -149,7 +149,7 @@ Membership is `Podmiot.Grupy`, a many-to-many `ICollection<Grupa>`. `Podmiot.Gru
 | Realise ZK into FS / PA | `POST /api/documents/realize-orders` | **broken: `WypelnijNaPodstawieZK(object[], ...)` cannot bind** (`List<object>`) | **H: `RealizeOrderInNexoJob`** (write flag) |
 | Advance / VAT margin invoice | `advance-invoice`, `vat-margin-invoice` | partial: 500 when a line price or discount is sent | L |
 | Corrections | `sales-invoice-correction`, `purchase-invoice-correction`, `receipt-return` | broken for line changes: `PozycjeKorygowane` / `Koryguj` do not exist, so corrections are a silent no-op | M |
-| Edit header | `PATCH /api/documents/{id}` | write, typed, all or nothing with read-back (2026-12-09); `dueDate`, `description`, `wystawilaOsobaId`, a cancel status or one of another type are refused | L |
+| Edit header | `PATCH /api/documents/{id}` | write, typed, all or nothing with read-back (2026-12-09); `dueDate`, `description`, `wystawilaOsobaId`, `saleDate` outside ZK, a cancel status, one of another type or one that behaves differently are refused | L |
 | Associations | `POST /{id}/associate`, `DELETE ...` | write: a `Skojarzenie`, read back (2026-12-09); links Nexo keeps itself are refused | L |
 | Delete / cancel | - | - | L |
 

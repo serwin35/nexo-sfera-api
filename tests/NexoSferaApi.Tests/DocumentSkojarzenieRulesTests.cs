@@ -38,4 +38,13 @@ public sealed class DocumentSkojarzenieRulesTests
         Assert.Equal("Document 6 not found.", DocumentSkojarzenie.Refusal(5, true, 6, false));
         Assert.Null(DocumentSkojarzenie.Refusal(5, true, 6, true));
     }
+
+    [Fact]
+    public void TheLegacyAnswerKeepsTheBareNumber()
+    {
+        // POST {id}/associate always answered the full number alone, then the symbol, then the id.
+        Assert.Equal("FS 1/2026", DocumentSkojarzenie.BareNumber("FS 1/2026", "FS", 5));
+        Assert.Equal("FS", DocumentSkojarzenie.BareNumber(" ", "FS", 5));
+        Assert.Equal("5", DocumentSkojarzenie.BareNumber(null, null, 5));
+    }
 }

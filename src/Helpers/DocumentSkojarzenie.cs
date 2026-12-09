@@ -200,6 +200,25 @@ public static class DocumentSkojarzenie
         return null;
     }
 
+    /// <summary>
+    /// The bare number of a document as the legacy <c>POST {id}/associate</c> always answered it: the full number
+    /// (<c>NumerWewnetrzny.PelnaSygnatura</c>), else the symbol, else the id. Must run on the SDK thread.
+    /// </summary>
+    public static string BareNumber(Uchwyt sfera, int id)
+    {
+        var row = sfera.Dokumenty().Dane.Wszystkie()
+            .Where(d => d.Id == id)
+            .Select(d => new { Number = d.NumerWewnetrzny.PelnaSygnatura, d.Symbol })
+            .FirstOrDefault();
+        return BareNumber(row?.Number, row?.Symbol, id);
+    }
+
+    /// <summary>The first of the full number and the symbol that is not blank, else the id.</summary>
+    public static string BareNumber(string? number, string? symbol, int id) =>
+        !string.IsNullOrWhiteSpace(number) ? number
+        : !string.IsNullOrWhiteSpace(symbol) ? symbol
+        : id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
     /// <summary>Why the association cannot be written; null when it can.</summary>
     public static string? Refusal(int mainId, bool mainFound, int associatedId, bool associatedFound)
     {

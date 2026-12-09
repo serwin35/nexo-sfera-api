@@ -9,7 +9,8 @@ namespace NexoSferaApi.Tests;
 /// <summary>
 /// <c>PATCH /api/documents/{id}</c> and <c>PATCH /api/warehouse-documents/{id}</c> without the SDK
 /// (<see cref="DocumentHeaderRules"/>): every field that cannot be written is refused up front with its reason, a status of
-/// another document type, a cancel status or one that changes stock is refused, and what Nexo did not keep is reported.
+/// another document type, a cancel status or one that differs in anything but its name and order is refused, and what Nexo
+/// did not keep is reported.
 /// </summary>
 public sealed class DocumentHeaderRulesTests
 {
@@ -23,16 +24,40 @@ public sealed class DocumentHeaderRulesTests
     private static UpdateWarehouseDocumentRequest Warehouse(string json) =>
         JsonSerializer.Deserialize<UpdateWarehouseDocumentRequest>(json, Web)!;
 
+    /// <summary>What a plain status of an FS does, as the writer reads it: every behaviour member of SDK 62.</summary>
+    private static readonly IReadOnlyDictionary<string, string?> Plain = new Dictionary<string, string?>
+    {
+        ["Edycja"] = "0",
+        ["Przejsciowy"] = "False",
+        ["SkutekMagazynowyPrzyjecia"] = "",
+        ["SkutekMagazynowyWydania"] = "0",
+        ["StatusDokumentuHandlowego"] = null,
+        ["StatusDokumentuPrzyjecia"] = null,
+        ["StatusDokumentuWydania"] = null,
+        ["StatusDokumentuZwrotu"] = null,
+        ["TworzDokumentyAutomatyczne"] = "False",
+        ["TypRezerwacji"] = "0",
+        ["UwzglednijIWS"] = "",
+        ["Zaakceptowany"] = "",
+        ["Zamkniety"] = "False",
+        ["ZezwalajNaNiepelnaRealizacje"] = "False",
+    };
+
     private static Rules.StatusFacts Status(
         int id,
         string name = "Bez rezerwacji",
         int types = SalesInvoiceType,
         bool cancels = false,
-        bool? automatic = false,
-        byte? issue = 0,
-        byte? receipt = 0,
-        byte? reservation = 0) =>
-        new(id, name, types, cancels, automatic, issue, receipt, reservation);
+        params (string Member, string? Value)[] changes)
+    {
+        var behaviour = new Dictionary<string, string?>(Plain);
+        foreach (var (member, value) in changes)
+        {
+            behaviour[member] = value;
+        }
+
+        return new Rules.StatusFacts(id, name, types, cancels, behaviour);
+    }
 
     [Fact]
     public void NotesAloneAreAValidChange()
@@ -124,14 +149,31 @@ public sealed class DocumentHeaderRulesTests
     }
 
     [Fact]
-    public void TheSaleDateOfAnFzGoesThroughItsGuardedEndpoint()
+    public void ASaleDateIsWrittenOnACustomerOrderOnly()
     {
-        var error = Assert.Single(Rules.CheckSaleDate("FZ 2024/07/3", "FZ", hasSaleDate: true));
-        Assert.Contains("PUT /api/documents/{id}/dates", error);
+        Assert.Empty(Rules.CheckSaleDate("ZK 3/2024", "ZK", Rules.SaleDateKind.CustomerOrder));
+        Assert.StartsWith("saleDate: not written on PZ 2024/07/3: PATCH writes the sale date of customer orders (ZK) only.",
+            Assert.Single(Rules.CheckSaleDate("PZ 2024/07/3", "PZ", Rules.SaleDateKind.None)));
+    }
 
-        Assert.Empty(Rules.CheckSaleDate("FS 2024/07/3", "FS", hasSaleDate: true));
-        Assert.Empty(Rules.CheckSaleDate("ZK 3/2024", "ZK", hasSaleDate: true));
-        Assert.StartsWith("saleDate: not written on PZ 2024/07/3", Assert.Single(Rules.CheckSaleDate("PZ 2024/07/3", "PZ", hasSaleDate: false)));
+    [Theory]
+    [InlineData("FS")]
+    [InlineData("PA")]
+    [InlineData("KFS")]
+    [InlineData("KFZ")]
+    public void TheSaleDateOfATradeDocumentIsItsTaxPointAndRefused(string symbol)
+    {
+        var error = Assert.Single(Rules.CheckSaleDate($"{symbol} 2024/07/3", symbol, Rules.SaleDateKind.Trade));
+
+        Assert.StartsWith($"saleDate: not written on {symbol} 2024/07/3: the sale date of a sales or purchase document is its VAT tax point", error);
+        Assert.Contains("no KSeF, booking or VAT period check", error);
+    }
+
+    [Fact]
+    public void TheSaleDateOfAnFzPointsToItsGuardedEndpoint()
+    {
+        var error = Assert.Single(Rules.CheckSaleDate("FZ 2024/07/3", "FZ", Rules.SaleDateKind.Trade));
+        Assert.Contains("PUT /api/documents/{id}/dates", error);
     }
 
     [Fact]
@@ -146,7 +188,7 @@ public sealed class DocumentHeaderRulesTests
     [Fact]
     public void TheCurrentStatusIsAllowedAsIs()
     {
-        var current = Status(9, "Anulowany", cancels: true);
+        var current = Status(9, "Anulowany", SalesInvoiceType, true);
         Assert.Empty(Rules.CheckStatus(9, current, current, SalesInvoiceType, "FS 2024/07/7"));
     }
 
@@ -160,7 +202,7 @@ public sealed class DocumentHeaderRulesTests
     [Fact]
     public void AStatusOfOtherDocumentTypesIsRefused()
     {
-        var orderStatus = Status(21, "Zrealizowane", types: CustomerOrderType | 2);
+        var orderStatus = Status(21, "Zrealizowane", CustomerOrderType | 2);
 
         var error = Assert.Single(Rules.CheckStatus(21, orderStatus, Status(4), SalesInvoiceType, "FS 2024/07/7"));
         Assert.Equal("statusId 21 'Zrealizowane': a status of other document types, not of FS 2024/07/7.", error);
@@ -169,7 +211,7 @@ public sealed class DocumentHeaderRulesTests
     [Fact]
     public void ACancelStatusIsRefused()
     {
-        var cancel = Status(9, "Anulowany", cancels: true);
+        var cancel = Status(9, "Anulowany", SalesInvoiceType, true);
 
         var error = Assert.Single(Rules.CheckStatus(9, cancel, Status(4), SalesInvoiceType, "FS 2024/07/7"));
         Assert.Contains("cancels the document (StatusDokumentu.Uniewazniony); PATCH does not cancel documents.", error);
@@ -178,22 +220,61 @@ public sealed class DocumentHeaderRulesTests
     [Fact]
     public void ACancelledDocumentKeepsItsStatus()
     {
-        var error = Assert.Single(Rules.CheckStatus(4, Status(4), Status(9, "Anulowany", cancels: true), SalesInvoiceType, "FS 2024/07/7"));
+        var error = Assert.Single(Rules.CheckStatus(4, Status(4), Status(9, "Anulowany", SalesInvoiceType, true), SalesInvoiceType, "FS 2024/07/7"));
         Assert.StartsWith("statusId: FS 2024/07/7 is cancelled", error);
     }
 
     [Fact]
     public void AStatusThatChangesStockIsRefusedWithTheEndpointsThatDoIt()
     {
-        var issuing = Status(15, "Wydany towar i wykonane usługi", automatic: true, issue: 1);
+        var issuing = Status(15, "Wydany towar i wykonane usługi", SalesInvoiceType, false,
+            ("TworzDokumentyAutomatyczne", "True"), ("SkutekMagazynowyWydania", "1"));
 
         var error = Assert.Single(Rules.CheckStatus(15, issuing, Status(4), SalesInvoiceType, "FS 2024/07/7"));
-        Assert.Contains("changes what FS 2024/07/7 does to stock", error);
+        Assert.Contains("differs from the current status 4 'Bez rezerwacji' in SkutekMagazynowyWydania, TworzDokumentyAutomatyczne;", error);
         Assert.Contains("issue-stock", error);
         Assert.Contains("reservations", error);
 
-        var reserving = Status(5, "Z rezerwacją", reservation: 1);
+        var reserving = Status(5, "Z rezerwacją", SalesInvoiceType, false, ("TypRezerwacji", "1"));
         Assert.Single(Rules.CheckStatus(5, reserving, Status(4), SalesInvoiceType, "FS 2024/07/7"));
+    }
+
+    [Theory]
+    [InlineData("Zamkniety", "True")]
+    [InlineData("Edycja", "2")]
+    [InlineData("Zaakceptowany", "True")]
+    [InlineData("ZezwalajNaNiepelnaRealizacje", "True")]
+    [InlineData("UwzglednijIWS", "True")]
+    [InlineData("Przejsciowy", "True")]
+    [InlineData("StatusDokumentuWydania", "12")]
+    public void AStatusThatBehavesOtherwiseIsRefused(string member, string value)
+    {
+        var target = Status(21, "Zrealizowane", SalesInvoiceType, false, (member, value));
+
+        var error = Assert.Single(Rules.CheckStatus(21, target, Status(4), SalesInvoiceType, "FS 2024/07/7"));
+        Assert.Contains($"differs from the current status 4 'Bez rezerwacji' in {member};", error);
+        Assert.Equal(new[] { member }, Rules.BehaviourDifferences(Status(4), target));
+    }
+
+    [Fact]
+    public void OnlyNameSymbolDescriptionAndOrderMayDiffer()
+    {
+        var current = Status(4, "Bez rezerwacji", SalesInvoiceType, false, ("Mnemonik", "BR"), ("Opis", "a"), ("Kolejnosc", "1"));
+        var target = Status(7, "Do wysłania", SalesInvoiceType, false, ("Mnemonik", "DW"), ("Opis", "b"), ("Kolejnosc", "2"));
+
+        Assert.Empty(Rules.BehaviourDifferences(current, target));
+        Assert.Empty(Rules.CheckStatus(7, target, current, SalesInvoiceType, "FS 2024/07/7"));
+    }
+
+    [Fact]
+    public void AnUnreadableOrMissingMemberCountsAsADifference()
+    {
+        var unreadable = Status(7, "Do wysłania", SalesInvoiceType, false, ("Zamkniety", Rules.Unreadable));
+        Assert.Equal(new[] { "Zamkniety" }, Rules.BehaviourDifferences(Status(4), unreadable));
+        Assert.Equal(new[] { "Zamkniety" }, Rules.BehaviourDifferences(unreadable, unreadable));
+
+        var withNewFlag = Status(7, "Do wysłania", SalesInvoiceType, false, ("NowaFlaga", "False"));
+        Assert.Equal(new[] { "NowaFlaga" }, Rules.BehaviourDifferences(Status(4), withNewFlag));
     }
 
     [Fact]

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using InsERT.Moria.ModelDanych;
 using NexoSferaApi.Models.Requests;
 
 namespace NexoSferaApi.Helpers;
@@ -17,9 +18,15 @@ namespace NexoSferaApi.Helpers;
 /// <para>
 /// Refused fields, each with the reason: <c>dueDate</c> (<c>Dokument</c> has no due date, the payment has it:
 /// <c>PlatnoscDokumentu.Termin</c>), <c>description</c> (<c>Dokument</c> has no <c>Opis</c>; the old fallback wrote the
-/// title <c>Tytul</c>), <c>wystawilaOsobaId</c> (<c>Dokument.WystawilaOsoba</c> is an <c>Osoba</c>; the endpoints looked the
-/// id up among contractors, which never bound), <c>externalDocumentDate</c> (no such member in SDK 62), and any field the
-/// endpoint does not know.
+/// title <c>Tytul</c>), <c>wystawilaOsobaId</c> (the member exists, <c>Dokument.WystawilaOsoba</c>, an <c>Osoba</c>; but
+/// the id the endpoints took was looked up among contractors (<c>Podmioty</c>) and assigned as is, so it never bound, and
+/// mapping an employee id of <c>GET /api/employees</c> to its <c>Osoba</c> is not verified), <c>externalDocumentDate</c> (no
+/// such member in SDK 62), and any field the endpoint does not know.
+/// </para>
+/// <para>
+/// <c>saleDate</c> is written on customer orders (ZK) only. On a sales or purchase document <c>DataSprzedazy</c> is the VAT
+/// tax point, and <c>PATCH</c> has none of the KSeF, booking and VAT period checks such a change needs, so it is refused
+/// there (an FZ has <c>PUT {id}/dates</c>, which has them).
 /// </para>
 /// </remarks>
 public static class DocumentHeaderRules
@@ -55,31 +62,49 @@ public static class DocumentHeaderRules
         "notes (Uwagi); the title (Tytul, read as title) is not changed by PATCH.";
 
     public static readonly string IssuingPersonRefused =
-        "wystawilaOsobaId: not written: Nexo keeps the issuing person as an Osoba (Dokument.WystawilaOsoba), and this id " +
-        "never bound to one (the ids of GET /api/employees are Pracownik ids). Send wystawil for the name on the document.";
+        "wystawilaOsobaId: not written: Nexo keeps the issuing person as an Osoba (Dokument.WystawilaOsoba), but this " +
+        "endpoint looked the id up among contractors and never bound it, and which Osoba an employee id of " +
+        "GET /api/employees stands for is not verified. Send wystawil for the name on the document.";
 
     public static readonly string ExternalDocumentDateRefused =
         "externalDocumentDate: not written: SDK 62 has no member for the date of the contractor's document on a " +
         "warehouse document (Dokument.DataDokumentuZewnetrznego does not exist).";
 
-    /// <summary>A status as the checks need it: what it is for and what it does.</summary>
+    /// <summary>
+    /// The members of <c>StatusDokumentu</c> that only name or order a status. A status change through <c>PATCH</c> is
+    /// allowed only between statuses that differ in nothing else (<see cref="BehaviourDifferences"/>).
+    /// </summary>
+    public static readonly IReadOnlyList<string> PresentationFields = new[]
+    {
+        nameof(StatusDokumentu.Id), nameof(StatusDokumentu.Nazwa), nameof(StatusDokumentu.Mnemonik),
+        nameof(StatusDokumentu.Opis), nameof(StatusDokumentu.Kolejnosc), nameof(StatusDokumentu.TimeStamp),
+    };
+
+    /// <summary>Members with a check of their own in <see cref="CheckStatus"/>, so not listed again as a difference.</summary>
+    public static readonly IReadOnlyList<string> SeparatelyCheckedFields = new[]
+    {
+        nameof(StatusDokumentu.TypyDokumentow), nameof(StatusDokumentu.Uniewazniony),
+    };
+
+    /// <summary>The value of a status member that could not be read; never equal to anything, itself included.</summary>
+    public const string Unreadable = "(unreadable)";
+
+    /// <summary>A status as the checks need it.</summary>
     /// <param name="Id"><c>StatusDokumentu.Id</c>.</param>
     /// <param name="Name"><c>StatusDokumentu.Nazwa</c>.</param>
     /// <param name="DocumentTypes"><c>StatusDokumentu.TypyDokumentow</c>: flags of <c>TypDokumentu</c>.</param>
     /// <param name="Cancels"><c>StatusDokumentu.Uniewazniony</c>.</param>
-    /// <param name="CreatesAutomaticDocuments"><c>StatusDokumentu.TworzDokumentyAutomatyczne</c> (an FS issues its WZ).</param>
-    /// <param name="IssueEffect"><c>StatusDokumentu.SkutekMagazynowyWydania</c>.</param>
-    /// <param name="ReceiptEffect"><c>StatusDokumentu.SkutekMagazynowyPrzyjecia</c>.</param>
-    /// <param name="ReservationType"><c>StatusDokumentu.TypRezerwacji</c>.</param>
+    /// <param name="Behaviour">
+    /// Every other member by name, as text (read by <see cref="DocumentHeaderWriter"/>): the flags (<c>Zamkniety</c>,
+    /// <c>Edycja</c>, <c>Zaakceptowany</c>, stock effects, reservation, automatic documents …) and the statuses it gives
+    /// linked documents, by id.
+    /// </param>
     public sealed record StatusFacts(
         int Id,
         string? Name,
         int DocumentTypes,
         bool Cancels,
-        bool? CreatesAutomaticDocuments,
-        byte? IssueEffect,
-        byte? ReceiptEffect,
-        byte? ReservationType);
+        IReadOnlyDictionary<string, string?> Behaviour);
 
     /// <summary>The header values the endpoints write, as sent or as read back.</summary>
     public sealed record HeaderValues(
@@ -140,40 +165,48 @@ public static class DocumentHeaderRules
         return errors;
     }
 
-    /// <summary>
-    /// Whether a sale date can be written on <paramref name="document"/>: <paramref name="hasSaleDate"/> says whether it is
-    /// a sales or purchase document, a correction of one, or a customer order, and a document whose dates have their own
-    /// guarded endpoint goes there. Empty when allowed.
-    /// </summary>
-    public static List<string> CheckSaleDate(string document, string? symbol, bool hasSaleDate)
+    /// <summary>What a document is for <c>saleDate</c>.</summary>
+    public enum SaleDateKind
     {
-        if (!hasSaleDate)
-        {
-            return new List<string>
-            {
-                $"saleDate: not written on {document}: PATCH writes the sale date (DataSprzedazy) of sales and purchase " +
-                "documents, their corrections and customer orders only.",
-            };
-        }
+        /// <summary>No sale date (warehouse, offers, …).</summary>
+        None,
 
-        if (symbol != null && GuardedSaleDateSymbols.Contains(symbol, StringComparer.Ordinal))
-        {
-            return new List<string>
-            {
-                $"saleDate: the dates of an {symbol} are corrected with PUT /api/documents/{{id}}/dates, which checks the VAT " +
-                "period, KSeF, bookings and settlements; PATCH does not write them.",
-            };
-        }
+        /// <summary>A sales or purchase document or a correction of one (<c>DokumentHandlowy.DataSprzedazy</c>).</summary>
+        Trade,
 
-        return new List<string>();
+        /// <summary>A customer order (<c>DokumentZK.DataSprzedazy</c>): the only one PATCH writes.</summary>
+        CustomerOrder,
     }
 
     /// <summary>
-    /// Whether the document may take status <paramref name="requestedId"/>. Empty when allowed, including when it already has
-    /// it. Refused: an unknown status, a status of other document types (<c>TypyDokumentow</c> without the document's
-    /// <c>TypDokumentu</c>), a cancel status (<c>Uniewazniony</c>: cancelling gets its own guarded endpoint), a cancelled
-    /// document, and a status that changes what the document does to stock (automatic documents, stock effect,
-    /// reservations), which <c>{id}/issue-stock</c> and <c>{id}/reservations</c> do with their own checks.
+    /// Whether <c>saleDate</c> can be written on <paramref name="document"/>: only on a customer order. On a trade document
+    /// it is the VAT tax point and needs checks PATCH does not have. Empty when allowed.
+    /// </summary>
+    public static List<string> CheckSaleDate(string document, string? symbol, SaleDateKind kind)
+    {
+        return kind switch
+        {
+            SaleDateKind.CustomerOrder => new List<string>(),
+            SaleDateKind.Trade => new List<string>
+            {
+                $"saleDate: not written on {document}: the sale date of a sales or purchase document is its VAT tax point, " +
+                "and PATCH has no KSeF, booking or VAT period check" +
+                (symbol != null && GuardedSaleDateSymbols.Contains(symbol, StringComparer.Ordinal)
+                    ? $"; the dates of an {symbol} are corrected with PUT /api/documents/{{id}}/dates, which has them."
+                    : "."),
+            },
+            _ => new List<string> { $"saleDate: not written on {document}: PATCH writes the sale date of customer orders (ZK) only." },
+        };
+    }
+
+    /// <summary>
+    /// Whether the document may take status <paramref name="requestedId"/>, from its current status
+    /// (<paramref name="current"/>, read on the opened copy). Empty when allowed, including when it already has it. Refused:
+    /// an unknown status, a status of other document types (<c>TypyDokumentow</c> without the document's
+    /// <c>TypDokumentu</c>), a cancel status (<c>Uniewazniony</c>: cancelling gets its own guarded endpoint), a status change
+    /// on a cancelled document, and a status that differs from the current one in anything but its name, symbol,
+    /// description or order (<see cref="BehaviourDifferences"/>): stock effect, reservations, automatic documents, closing,
+    /// editing, acceptance and the statuses it gives linked documents each change what Nexo does with the document.
     /// </summary>
     public static List<string> CheckStatus(int requestedId, StatusFacts? target, StatusFacts? current, int? documentType, string document)
     {
@@ -217,15 +250,32 @@ public static class DocumentHeaderRules
             errors.Add($"statusId: {document} is cancelled (status {current.Id} '{current.Name}'); PATCH does not change its status.");
         }
 
-        if (!target.Cancels && !current.Cancels && ChangesStock(current, target))
+        var differences = BehaviourDifferences(current, target);
+        if (!target.Cancels && !current.Cancels && differences.Count > 0)
         {
-            errors.Add($"{label}: it changes what {document} does to stock (automatic documents, stock effect or reservations) " +
-                       $"compared with status {current.Id} '{current.Name}'; use POST /api/documents/{{id}}/issue-stock or " +
-                       "POST /api/documents/{id}/reservations.");
+            errors.Add($"{label}: differs from the current status {current.Id} '{current.Name}' in {string.Join(", ", differences)}; " +
+                       "PATCH changes a status only for one that differs in name, symbol, description or order. Stock and " +
+                       "reservations go through POST /api/documents/{id}/issue-stock and POST /api/documents/{id}/reservations.");
         }
 
         return errors;
     }
+
+    /// <summary>
+    /// The members, by name and in order, in which two statuses differ, leaving out <see cref="PresentationFields"/> and
+    /// <see cref="SeparatelyCheckedFields"/>. A member only one of them has, or one that could not be read
+    /// (<see cref="Unreadable"/>), counts as a difference.
+    /// </summary>
+    public static List<string> BehaviourDifferences(StatusFacts current, StatusFacts target) =>
+        current.Behaviour.Keys.Union(target.Behaviour.Keys, StringComparer.Ordinal)
+            .Where(name => !PresentationFields.Contains(name, StringComparer.Ordinal)
+                           && !SeparatelyCheckedFields.Contains(name, StringComparer.Ordinal))
+            .Where(name => !current.Behaviour.TryGetValue(name, out var before)
+                           || !target.Behaviour.TryGetValue(name, out var after)
+                           || before == Unreadable || after == Unreadable
+                           || !string.Equals(before, after, StringComparison.Ordinal))
+            .OrderBy(name => name, StringComparer.Ordinal)
+            .ToList();
 
     /// <summary>
     /// The requested values Nexo did not keep, one message per field, comparing <paramref name="requested"/> with the
@@ -252,12 +302,6 @@ public static class DocumentHeaderRules
 
         return notKept;
     }
-
-    private static bool ChangesStock(StatusFacts current, StatusFacts target) =>
-        current.CreatesAutomaticDocuments != target.CreatesAutomaticDocuments
-        || current.IssueEffect != target.IssueEffect
-        || current.ReceiptEffect != target.ReceiptEffect
-        || current.ReservationType != target.ReservationType;
 
     private static void Text(List<string> notKept, string field, string? requested, string? after)
     {

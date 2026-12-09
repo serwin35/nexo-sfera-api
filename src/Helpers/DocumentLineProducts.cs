@@ -82,8 +82,10 @@ public static class DocumentLineProducts
 
     /// <summary>
     /// The card id of every line, by index, from the cards found by id (<paramref name="byId"/>) and by symbol
-    /// (<paramref name="bySymbol"/>, any letter case: the database ignores it). A symbol is compared exactly, letter case
-    /// included, as the endpoints did. Every line without a card adds an error.
+    /// (<paramref name="bySymbol"/>, any letter case: the database ignores it). A line with only a symbol takes the card
+    /// whose symbol is exactly that, letter case included, as the endpoints did. A line with an id takes that card, and a
+    /// symbol sent with it must name the same card as the database would (letter case ignored, as its collation does).
+    /// Every line without a card adds an error.
     /// </summary>
     public static Dictionary<int, int> Match(
         IReadOnlyList<CreateDocumentItemRequest> items, IReadOnlyCollection<Card> byId, IReadOnlyCollection<Card> bySymbol,
@@ -101,7 +103,7 @@ public static class DocumentLineProducts
                 {
                     errors.Add($"items[{i}].productId: product {productId} not found.");
                 }
-                else if (symbol != null && !string.Equals(card.Symbol, symbol, StringComparison.Ordinal))
+                else if (symbol != null && !string.Equals(card.Symbol, symbol, StringComparison.OrdinalIgnoreCase))
                 {
                     errors.Add($"items[{i}]: productId {productId} is product {card.Symbol}, not productSymbol {symbol}.");
                 }

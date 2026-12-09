@@ -129,9 +129,9 @@ None of them changes business data except the diagnostics pair; diagnostics answ
 |---|---|---|
 | Issued by (`Wystawil`), received by (`Odebral`), notes (`Uwagi`), external number (`NumerZewnetrzny`) | `PATCH /api/documents/{id}` | Typed (`DocumentHeaderWriter`), all or nothing: every field is checked before the document is opened, then `MoznaZapisac`, one `Zapisz()` and a read-back (not kept: 500). An empty string clears a field. `validateOnly`. A field it cannot write, or does not know, refuses the request (400) instead of the old 200 "with some warnings". |
 | Issuing person (`WystawilaOsoba`) | none | `PATCH` `wystawilaOsobaId` is refused: the member is an `Osoba` [meta], and the id was looked up among contractors, so it never bound. |
-| Sale date (`DataSprzedazy`) | `PATCH` `saleDate` | Sales and purchase documents, their corrections (`DokumentHandlowy`) and ZK, read back through their own manager. Refused on an FZ (`PUT {id}/dates`) and on any other document. Not guarded against KSeF, booking or VAT period (follow-up). |
+| Sale date (`DataSprzedazy`) | `PATCH` `saleDate` | ZK only, read back through `ZamowieniaOdKlientow()`. Refused (400) on sales and purchase documents and their corrections (`DokumentHandlowy`: there it is the VAT tax point, and `PATCH` has no KSeF, booking or VAT period check; an FZ has `PUT {id}/dates`) and on any other document. No caller sends it. |
 | Due date | `PATCH` `dueDate` | **Refused** (400): `Dokument` has no `TerminPlatnosci`; the term is `PlatnoscDokumentu.Termin` [meta]. Use `payment-terms` or, for an FZ, `dates`. |
-| Status | `PATCH` `statusId` | Refused (400): a status whose `TypyDokumentow` lacks the document's `Konfiguracja.TypDokumentu`, a cancel status (`Uniewazniony`; cancelling gets its own endpoint), any change on a cancelled document, and a status that differs in `TworzDokumentyAutomatyczne`, `SkutekMagazynowyWydania`, `SkutekMagazynowyPrzyjecia` or `TypRezerwacji` (`issue-stock`, `reservations`). The current status is accepted as is. |
+| Status | `PATCH` `statusId` | Checked on the opened copy. Refused (400): a status whose `TypyDokumentow` lacks the document's `Konfiguracja.TypDokumentu`, a cancel status (`Uniewazniony`; cancelling gets its own endpoint), a status change on a cancelled document, and a status that differs from the current one in anything but `Nazwa`, `Mnemonik`, `Opis`, `Kolejnosc` (allowlist: every other scalar member of `StatusDokumentu`, read by reflection, and the statuses it gives linked documents, read by SQL; stock and reservations go through `issue-stock`, `reservations`). The current status is accepted as is. |
 | Description | none | `PATCH` `description` is refused: `Opis` does not exist on `Dokument` [meta]; it used to overwrite the title (`Tytul`). |
 | Payment form and due date | `PUT {id}/payment-terms` | FS, KFS, FZ, KFZ; one deferred payment; refused when settled by anything else. |
 | FZ issue, receipt and purchase dates, due date, number | `PUT {id}/dates` | **New.** See section 4. |
@@ -166,7 +166,7 @@ read-back, the API key's branches). It opens the document through the manager of
 `PrzyjeciaZewnetrzne`, `RozchodyWewnetrzne`, `PrzychodyWewnetrzne`, `WydaniaMiedzymagazynowe`); before, it called
 `manager.Edytuj`, which none has, so every request failed. Refused (400): `externalDocumentDate` (no SDK 62 member:
 `DataDokumentuZewnetrznego` does not exist [meta]; which member holds the supplier document date on a PZ is
-[unverified]), `description` (no `Opis`), `wystawilaOsobaId` (never bound) and unknown fields. An MMP is not edited (404).
+[unverified]), `description` (no `Opis`), `wystawilaOsobaId` (never bound: see §2.1) and unknown fields. An MMP is not edited (404).
 Also: `receipt-date` (PZ header date back to its stock date, same month) and `line-product`.
 
 ## 3. Gaps
@@ -280,8 +280,8 @@ wygenerowana e-Faktura ma nadany numer KSeF.", "Nie można unieważnić dokument
 unieważnić dokumentu.".
 
 Today: `DELETE` exists only for customers, products, ZK, production orders and associations. `PATCH statusId` no longer
-cancels: it refuses a cancel status, a status of another document type and any change on a cancelled document, so the
-bridge cannot cancel a document until the endpoint below exists.
+cancels: it refuses a cancel status, a status of another document type and a status change on a cancelled document, so
+the bridge cannot cancel a document until the endpoint below exists.
 
 Recommended:
 - `DELETE /api/documents/{id}?expectedNumber=…&validateOnly=true`: typed `Znajdz`, `MoznaUsunac` + `Bledy`, refused when
@@ -431,7 +431,9 @@ Whether Nexo's JPK generator takes exactly `DataWprowadzenia` was not read from 
 - `PATCH /api/documents/{id}` and `PATCH /api/warehouse-documents/{id}` (typed since 2026-12-09) compiled against SDK 62
   but never ran: that `IDokumenty.Znajdz` opens every document type, that the warehouse managers' business objects are
   `IObiektBiznesowy`, that `Konfiguracja.TypDokumentu` carries the same `TypDokumentu` flag values as
-  `StatusDokumentu.TypyDokumentow`, and that a status's stock fields are what decides its stock effect.
+  `StatusDokumentu.TypyDokumentow`, that a document held in Subiekt makes `Znajdz` throw (answered 400) rather than open,
+  and that `StatusDokumentuId` on the opened copy is the status the save replaces. The status allowlist is conservative:
+  two statuses that differ only in a member Nexo ignores for that document type are still refused.
 - `DELETE {id}/associations/{targetId}`: that `ISkojarzenie.Usun()` deletes at once (no `Zapisz()`); the read-back
   decides either way.
 - The FZ and ZK line prices are still set late-bound (`Cena.NettoPrzedRabatem` …); a price that binds to no member now
