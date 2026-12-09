@@ -18,17 +18,20 @@ namespace NexoSferaApi.Helpers;
 /// <item><c>PozycjaDokumentu.PozycjeRealizowane</c> / <c>PozycjeRealizujace</c> (<c>ICollection&lt;RealizacjaPozycji&gt;</c>):
 /// the records in which the line is the realizing one (EF association <c>RealizacjePozycjiRealizujacej</c>, other end
 /// <c>RealizacjaPozycji.PozycjaRealizujaca</c>) and the realized one (<c>RealizacjePozycjiRealizowanej</c>,
-/// <c>PozycjaRealizowana</c>) [IL]. <c>RealizacjaPozycji.Ilosc</c> is in the base unit, <c>Istnieje</c> says whether Nexo
-/// counts the record, <c>TypRealizacjiPozycji</c> is a byte of enum <c>TypRealizacjiPozycji</c> [doc].</item>
+/// <c>PozycjaRealizowana</c>) [IL]. <c>RealizacjaPozycji.Ilosc</c> is in the base unit and may be 0 (see
+/// <see cref="Rules"/>), <c>Istnieje</c> says whether Nexo counts the record, <c>TypRealizacjiPozycji</c> is a byte of
+/// enum <c>TypRealizacjiPozycji</c> [doc].</item>
 /// <item><c>PozycjaZrodlowa</c> ↔ <c>PozycjaAutomatyczna</c>, one association (<c>PozycjaDokumentuPozycjaDokumentu</c>) [IL]:
 /// an automatic warehouse line's commercial line, and back [doc].</item>
 /// <item><c>WszystkiePozycjeKorekt</c> ↔ <c>PozycjaKorekty.PozycjaOryginalna</c> (association <c>OryginalnaPozycja</c>) [IL];
 /// <c>PozycjaKorekty</c> derives from <c>PozycjaDokumentu</c>, <c>PozycjaKorygowana</c> is the previous form
 /// [doc].</item>
-/// <item>Stock: <c>Przyjecie.Partie[].Przychody</c> (a lot's receipts, its returns included, so returns are left out
-/// there), <c>Zwroty[].Przychody</c>, <c>Wydanie.Rozchody[]</c> with <c>PrzychodZrodlowy</c> and <c>Partia</c>,
-/// <c>Partia.Przyjecie.PozycjaDokumentu</c>; <c>Przychod.Rozchody</c> ↔ <c>Rozchod.PrzychodZrodlowy</c> (association
-/// <c>PrzychodRozchody</c>) [IL, doc].</item>
+/// <item>Stock: <c>Przyjecie.Partie[].Przychody</c> (a lot's receipts, returns of its goods included: <c>Przychod.Zwrot</c>
+/// set, the returning line <c>Zwrot.PozycjaDokumentu</c>), <c>Zwroty[].Przychody</c>, <c>Wydanie.Rozchody[]</c> with
+/// <c>PrzychodZrodlowy</c> and <c>Partia</c>, <c>Partia.Przyjecie.PozycjaDokumentu</c>; <c>Przychod.Rozchody</c> ↔
+/// <c>Rozchod.PrzychodZrodlowy</c> (association <c>PrzychodRozchody</c>) [IL, doc].</item>
+/// <item><c>Dokument.StatusDokumentu.Uniewazniony</c> for <c>cancelled</c> [meta, doc]; SDK 62 has no typed buffer
+/// state on <c>Dokument</c> or <c>StatusDokumentu</c> [meta].</item>
 /// </list>
 /// </para>
 /// <para>
@@ -36,14 +39,12 @@ namespace NexoSferaApi.Helpers;
 /// page (realizes, realized by, corrections of, corrected by), and one per kind of stock only when some line of the page
 /// has it (deliveries in, returns in, deliveries taken): at most 9 round trips, whatever the number of lines. Each query
 /// after the first two names the page's line ids in one <c>IN</c> list (at most <see cref="Rules.MaxPageSize"/>), and
-/// sums (<c>Σ Rozchody.Ilosc</c>) are computed in SQL. No entity is materialized, so no lazy load can follow.
+/// sums (<c>Σ Rozchody.Ilosc</c>) are computed in SQL. No entity is materialized, so no lazy load can follow. The queries
+/// are not one snapshot: a write between them shows in the later ones.
 /// </para>
 /// </remarks>
 public static class DocumentLineLinks
 {
-    /// <summary>A record whose other line could not be read: kept, so the link is not lost, with nothing named.</summary>
-    private static readonly Rules.LineRef Unknown = new(null, null, null, null, null);
-
     /// <summary>How a request ended; the controller maps it to the HTTP status.</summary>
     public enum Status
     {
@@ -55,6 +56,12 @@ public static class DocumentLineLinks
 
         /// <summary><c>lineId</c> is not a line of the document (404).</summary>
         LineNotFound,
+
+        /// <summary>
+        /// Nexo holds more than one row where the SDK model has one (<see cref="Rules.Ambiguities"/>); 500, the message
+        /// names them.
+        /// </summary>
+        Ambiguous,
     }
 
     /// <summary>Result of <see cref="Read"/>.</summary>
@@ -80,6 +87,7 @@ public static class DocumentLineLinks
                 d.Symbol,
                 Number = d.NumerWewnetrzny.PelnaSygnatura,
                 Branch = d.MiejsceWprowadzenia == null ? null : d.MiejsceWprowadzenia.Symbol,
+                Cancelled = (bool?)d.StatusDokumentu.Uniewazniony,
                 LineCount = d.Pozycje.Count(p => lineId == null || p.Id == lineId),
             })
             .FirstOrDefault();
@@ -95,9 +103,9 @@ public static class DocumentLineLinks
             return new Outcome(Status.LineNotFound, Rules.LineNotOnDocument(wanted, documentId), null);
         }
 
-        var document = new Rules.DocumentFacts(header.Id, header.Symbol, header.Number, header.Branch, header.LineCount);
+        var document = new Rules.DocumentFacts(header.Id, header.Symbol, header.Number, header.Branch, header.LineCount, header.Cancelled);
         var lines = ReadLines(sfera, documentId, lineId, page, pageSize);
-        var ids = lines.Select(l => l.Id).ToList();
+        var ids = lines.Select(l => l.Id).Distinct().ToList();
         var facts = ids.Count == 0
             ? new Rules.PageFacts(
                 document,
@@ -115,13 +123,22 @@ public static class DocumentLineLinks
                 ReadRealizedBy(sfera, documentId, ids),
                 ReadCorrections(sfera, documentId, ids),
                 ReadCorrected(sfera, documentId, ids),
-                ReadDeliveriesIn(sfera, documentId, lines.Where(l => l.Receives).Select(l => l.Id).ToList())
-                    .Concat(ReadReturnsIn(sfera, documentId, lines.Where(l => l.Returns).Select(l => l.Id).ToList()))
+                ReadDeliveriesIn(sfera, documentId, LinesWith(lines, l => l.Receives))
+                    .Concat(ReadReturnsIn(sfera, documentId, LinesWith(lines, l => l.Returns)))
                     .ToList(),
-                ReadDeliveriesTaken(sfera, documentId, lines.Where(l => l.Issues).Select(l => l.Id).ToList()));
+                ReadDeliveriesTaken(sfera, documentId, LinesWith(lines, l => l.Issues)));
+
+        var ambiguities = Rules.Ambiguities(facts, grantedBranches);
+        if (ambiguities.Count > 0)
+        {
+            return new Outcome(Status.Ambiguous, Rules.Ambiguous(documentId, ambiguities), null);
+        }
 
         return new Outcome(Status.Ok, null, Rules.Build(facts, lineId, page, pageSize, grantedBranches));
     }
+
+    private static List<int> LinesWith(IEnumerable<Rules.LineFacts> lines, Func<Rules.LineFacts, bool> has) =>
+        lines.Where(has).Select(l => l.Id).Distinct().ToList();
 
     /// <summary>The document's lines, as a query (no SQL runs until it is enumerated).</summary>
     private static IQueryable<PozycjaDokumentu> Lines(Uchwyt sfera, int documentId) =>
@@ -136,6 +153,10 @@ public static class DocumentLineLinks
         return Lines(sfera, documentId).Where(p => wanted.Contains(p.Id));
     }
 
+    /// <summary>
+    /// The page of lines. <c>PozycjaAutomatyczna</c> is the far end of <c>PozycjaZrodlowa_Id</c>: a line two automatic
+    /// lines name comes back twice, and <see cref="Rules.Ambiguities"/> refuses the page.
+    /// </summary>
     private static List<Rules.LineFacts> ReadLines(Uchwyt sfera, int documentId, int? lineId, int page, int pageSize)
     {
         var lines = Lines(sfera, documentId);
@@ -164,11 +185,13 @@ public static class DocumentLineLinks
                 SourceSymbol = p.PozycjaZrodlowa.Dokument.Symbol,
                 SourceNumber = p.PozycjaZrodlowa.Dokument.NumerWewnetrzny.PelnaSygnatura,
                 SourceBranch = p.PozycjaZrodlowa.Dokument.MiejsceWprowadzenia.Symbol,
+                SourceCancelled = (bool?)p.PozycjaZrodlowa.Dokument.StatusDokumentu.Uniewazniony,
                 AutomaticLineId = (int?)p.PozycjaAutomatyczna.Id,
                 AutomaticDocumentId = (int?)p.PozycjaAutomatyczna.Dokument.Id,
                 AutomaticSymbol = p.PozycjaAutomatyczna.Dokument.Symbol,
                 AutomaticNumber = p.PozycjaAutomatyczna.Dokument.NumerWewnetrzny.PelnaSygnatura,
                 AutomaticBranch = p.PozycjaAutomatyczna.Dokument.MiejsceWprowadzenia.Symbol,
+                AutomaticCancelled = (bool?)p.PozycjaAutomatyczna.Dokument.StatusDokumentu.Uniewazniony,
                 Receives = p.Przyjecie != null,
                 Issues = p.Wydanie != null,
                 Returns = p.Zwroty.Any(),
@@ -183,8 +206,8 @@ public static class DocumentLineLinks
                 p.Ilosc,
                 p.IloscWJednostceBazowej,
                 p.Unit,
-                Rules.Ref(p.SourceLineId, p.SourceDocumentId, p.SourceSymbol, p.SourceNumber, p.SourceBranch),
-                Rules.Ref(p.AutomaticLineId, p.AutomaticDocumentId, p.AutomaticSymbol, p.AutomaticNumber, p.AutomaticBranch),
+                Rules.Ref(p.SourceLineId, p.SourceDocumentId, p.SourceSymbol, p.SourceNumber, p.SourceBranch, p.SourceCancelled),
+                Rules.Ref(p.AutomaticLineId, p.AutomaticDocumentId, p.AutomaticSymbol, p.AutomaticNumber, p.AutomaticBranch, p.AutomaticCancelled),
                 p.Receives,
                 p.Issues,
                 p.Returns))
@@ -202,6 +225,8 @@ public static class DocumentLineLinks
                 OtherSymbol = r.PozycjaRealizowana.Dokument.Symbol,
                 OtherNumber = r.PozycjaRealizowana.Dokument.NumerWewnetrzny.PelnaSygnatura,
                 OtherBranch = r.PozycjaRealizowana.Dokument.MiejsceWprowadzenia.Symbol,
+                OtherCancelled = (bool?)r.PozycjaRealizowana.Dokument.StatusDokumentu.Uniewazniony,
+                OtherBaseQuantity = (decimal?)r.PozycjaRealizowana.IloscWJednostceBazowej,
                 r.Ilosc,
                 r.Istnieje,
                 r.TypRealizacjiPozycji,
@@ -209,10 +234,11 @@ public static class DocumentLineLinks
             .ToList()
             .Select(r => new Rules.RealizationFacts(
                 r.LineId,
-                Rules.Ref(r.OtherLineId, r.OtherDocumentId, r.OtherSymbol, r.OtherNumber, r.OtherBranch) ?? Unknown,
+                Rules.Link(r.OtherLineId, r.OtherDocumentId, r.OtherSymbol, r.OtherNumber, r.OtherBranch, r.OtherCancelled),
                 r.Ilosc,
                 r.Istnieje,
-                r.TypRealizacjiPozycji))
+                r.TypRealizacjiPozycji,
+                r.OtherBaseQuantity))
             .ToList();
 
     /// <summary>Records in which another line realizes a page line (<c>PozycjeRealizujace</c>).</summary>
@@ -226,6 +252,8 @@ public static class DocumentLineLinks
                 OtherSymbol = r.PozycjaRealizujaca.Dokument.Symbol,
                 OtherNumber = r.PozycjaRealizujaca.Dokument.NumerWewnetrzny.PelnaSygnatura,
                 OtherBranch = r.PozycjaRealizujaca.Dokument.MiejsceWprowadzenia.Symbol,
+                OtherCancelled = (bool?)r.PozycjaRealizujaca.Dokument.StatusDokumentu.Uniewazniony,
+                OtherBaseQuantity = (decimal?)r.PozycjaRealizujaca.IloscWJednostceBazowej,
                 r.Ilosc,
                 r.Istnieje,
                 r.TypRealizacjiPozycji,
@@ -233,10 +261,11 @@ public static class DocumentLineLinks
             .ToList()
             .Select(r => new Rules.RealizationFacts(
                 r.LineId,
-                Rules.Ref(r.OtherLineId, r.OtherDocumentId, r.OtherSymbol, r.OtherNumber, r.OtherBranch) ?? Unknown,
+                Rules.Link(r.OtherLineId, r.OtherDocumentId, r.OtherSymbol, r.OtherNumber, r.OtherBranch, r.OtherCancelled),
                 r.Ilosc,
                 r.Istnieje,
-                r.TypRealizacjiPozycji))
+                r.TypRealizacjiPozycji,
+                r.OtherBaseQuantity))
             .ToList();
 
     /// <summary>Correction lines of the page's lines (<c>WszystkiePozycjeKorekt</c>).</summary>
@@ -250,16 +279,20 @@ public static class DocumentLineLinks
                 k.Dokument.Symbol,
                 Number = k.Dokument.NumerWewnetrzny.PelnaSygnatura,
                 Branch = k.Dokument.MiejsceWprowadzenia.Symbol,
+                Cancelled = (bool?)k.Dokument.StatusDokumentu.Uniewazniony,
                 k.IloscRoznicaWJednostceBazowej,
             }))
             .ToList()
             .Select(k => new Rules.CorrectionFacts(
                 k.LineId,
-                Rules.Ref(k.CorrectionLineId, k.CorrectionDocumentId, k.Symbol, k.Number, k.Branch) ?? Unknown,
+                Rules.Link(k.CorrectionLineId, k.CorrectionDocumentId, k.Symbol, k.Number, k.Branch, k.Cancelled),
                 k.IloscRoznicaWJednostceBazowej))
             .ToList();
 
-    /// <summary>The page's correction lines (<c>PozycjaKorekty</c>) and the lines they correct.</summary>
+    /// <summary>
+    /// The page's correction lines (<c>PozycjaKorekty</c>) and the lines they correct. <c>PozycjaKorygowana</c> is the far
+    /// end of <c>PozycjaKorygujaca_Id</c>: a correction two lines name comes back twice (<see cref="Rules.Ambiguities"/>).
+    /// </summary>
     private static List<Rules.CorrectedFacts> ReadCorrected(Uchwyt sfera, int documentId, IReadOnlyCollection<int> ids) =>
         Lines(sfera, documentId, ids)
             .OfType<PozycjaKorekty>()
@@ -271,46 +304,65 @@ public static class DocumentLineLinks
                 OriginalSymbol = k.PozycjaOryginalna.Dokument.Symbol,
                 OriginalNumber = k.PozycjaOryginalna.Dokument.NumerWewnetrzny.PelnaSygnatura,
                 OriginalBranch = k.PozycjaOryginalna.Dokument.MiejsceWprowadzenia.Symbol,
+                OriginalCancelled = (bool?)k.PozycjaOryginalna.Dokument.StatusDokumentu.Uniewazniony,
                 PreviousLineId = (int?)k.PozycjaKorygowana.Id,
                 PreviousDocumentId = (int?)k.PozycjaKorygowana.Dokument.Id,
                 PreviousSymbol = k.PozycjaKorygowana.Dokument.Symbol,
                 PreviousNumber = k.PozycjaKorygowana.Dokument.NumerWewnetrzny.PelnaSygnatura,
                 PreviousBranch = k.PozycjaKorygowana.Dokument.MiejsceWprowadzenia.Symbol,
+                PreviousCancelled = (bool?)k.PozycjaKorygowana.Dokument.StatusDokumentu.Uniewazniony,
                 k.IloscOryginalnaWJednostceBazowej,
                 k.IloscRoznicaWJednostceBazowej,
             })
             .ToList()
             .Select(k => new Rules.CorrectedFacts(
                 k.Id,
-                Rules.Ref(k.OriginalLineId, k.OriginalDocumentId, k.OriginalSymbol, k.OriginalNumber, k.OriginalBranch),
-                Rules.Ref(k.PreviousLineId, k.PreviousDocumentId, k.PreviousSymbol, k.PreviousNumber, k.PreviousBranch),
+                Rules.Ref(k.OriginalLineId, k.OriginalDocumentId, k.OriginalSymbol, k.OriginalNumber, k.OriginalBranch, k.OriginalCancelled),
+                Rules.Ref(k.PreviousLineId, k.PreviousDocumentId, k.PreviousSymbol, k.PreviousNumber, k.PreviousBranch, k.PreviousCancelled),
                 k.IloscOryginalnaWJednostceBazowej,
                 k.IloscRoznicaWJednostceBazowej))
             .ToList();
 
     /// <summary>
-    /// The deliveries the page's receiving lines created: their lots' receipts (<c>Przyjecie.Partie[].Przychody</c>)
-    /// without the returns a lot also holds (<c>Przychod.Zwrot</c> set), which the returning line reports.
+    /// Every receipt of the lots the page's receiving lines brought in (<c>Przyjecie.Partie[].Przychody</c>): the lot's
+    /// own and the returns of its goods (<c>Przychod.Zwrot</c> set), each return with the line that returned it.
     /// </summary>
     private static List<Rules.DeliveryInFacts> ReadDeliveriesIn(Uchwyt sfera, int documentId, IReadOnlyCollection<int> ids) =>
         ids.Count == 0
             ? new List<Rules.DeliveryInFacts>()
             : Lines(sfera, documentId, ids)
-                .SelectMany(p => p.Przyjecie.Partie.SelectMany(lot => lot.Przychody
-                    .Where(r => r.Zwrot == null)
-                    .Select(r => new
-                    {
-                        LineId = p.Id,
-                        ReceiptId = r.Id,
-                        LotId = lot.Id,
-                        LotNumber = lot.Numer,
-                        r.Data,
-                        Warehouse = r.Magazyn.Symbol,
-                        r.Ilosc,
-                        Taken = r.Rozchody.Sum(x => (decimal?)x.Ilosc),
-                    })))
+                .SelectMany(p => p.Przyjecie.Partie.SelectMany(lot => lot.Przychody.Select(r => new
+                {
+                    LineId = p.Id,
+                    ReceiptId = r.Id,
+                    LotId = lot.Id,
+                    LotNumber = lot.Numer,
+                    r.Data,
+                    Warehouse = r.Magazyn.Symbol,
+                    r.Ilosc,
+                    Taken = r.Rozchody.Sum(x => (decimal?)x.Ilosc),
+                    ReturnId = (int?)r.Zwrot.Id,
+                    ReturnOfIssueId = (int?)r.RozchodZrodlowy.Id,
+                    ReturnLineId = (int?)r.Zwrot.PozycjaDokumentu.Id,
+                    ReturnDocumentId = (int?)r.Zwrot.PozycjaDokumentu.Dokument.Id,
+                    ReturnSymbol = r.Zwrot.PozycjaDokumentu.Dokument.Symbol,
+                    ReturnNumber = r.Zwrot.PozycjaDokumentu.Dokument.NumerWewnetrzny.PelnaSygnatura,
+                    ReturnBranch = r.Zwrot.PozycjaDokumentu.Dokument.MiejsceWprowadzenia.Symbol,
+                    ReturnCancelled = (bool?)r.Zwrot.PozycjaDokumentu.Dokument.StatusDokumentu.Uniewazniony,
+                })))
                 .ToList()
-                .Select(r => new Rules.DeliveryInFacts(r.LineId, r.ReceiptId, r.LotId, r.LotNumber, r.Data, r.Warehouse, r.Ilosc, r.Taken ?? 0m, false, null))
+                .Select(r => new Rules.DeliveryInFacts(
+                    r.LineId,
+                    r.ReceiptId,
+                    r.LotId,
+                    r.LotNumber,
+                    r.Data,
+                    r.Warehouse,
+                    r.Ilosc,
+                    r.Taken ?? 0m,
+                    r.ReturnId != null,
+                    r.ReturnOfIssueId,
+                    Rules.Ref(r.ReturnLineId, r.ReturnDocumentId, r.ReturnSymbol, r.ReturnNumber, r.ReturnBranch, r.ReturnCancelled)))
                 .ToList();
 
     /// <summary>The deliveries the page's returning lines created (<c>Zwroty[].Przychody</c>).</summary>
@@ -336,7 +388,8 @@ public static class DocumentLineLinks
 
     /// <summary>
     /// The parts of the page's stock issues (<c>Wydanie.Rozchody</c>), each with the delivery and lot it took and the
-    /// receipt line that brought that lot in (<c>Partia.Przyjecie.PozycjaDokumentu</c>).
+    /// receipt line that brought that lot in (<c>Partia.Przyjecie.PozycjaDokumentu</c>, the far end of
+    /// <c>Przyjecie_Id</c>: a receipt two lines name comes back twice, <see cref="Rules.Ambiguities"/>).
     /// </summary>
     private static List<Rules.DeliveryTakenFacts> ReadDeliveriesTaken(Uchwyt sfera, int documentId, IReadOnlyCollection<int> ids) =>
         ids.Count == 0
@@ -358,6 +411,7 @@ public static class DocumentLineLinks
                     SourceSymbol = r.Partia.Przyjecie.PozycjaDokumentu.Dokument.Symbol,
                     SourceNumber = r.Partia.Przyjecie.PozycjaDokumentu.Dokument.NumerWewnetrzny.PelnaSygnatura,
                     SourceBranch = r.Partia.Przyjecie.PozycjaDokumentu.Dokument.MiejsceWprowadzenia.Symbol,
+                    SourceCancelled = (bool?)r.Partia.Przyjecie.PozycjaDokumentu.Dokument.StatusDokumentu.Uniewazniony,
                 }))
                 .ToList()
                 .Select(r => new Rules.DeliveryTakenFacts(
@@ -370,6 +424,6 @@ public static class DocumentLineLinks
                     r.LotId,
                     r.LotNumber,
                     r.FromReturn,
-                    Rules.Ref(r.SourceLineId, r.SourceDocumentId, r.SourceSymbol, r.SourceNumber, r.SourceBranch)))
+                    Rules.Ref(r.SourceLineId, r.SourceDocumentId, r.SourceSymbol, r.SourceNumber, r.SourceBranch, r.SourceCancelled)))
                 .ToList();
 }

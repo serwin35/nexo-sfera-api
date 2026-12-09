@@ -82,6 +82,8 @@ public sealed class DocumentLineLinksRulesTests
         Assert.Null(Rules.Ref(null, null, "FZ", "FZ 1/2024", "DMs"));
         Assert.Equal(new Rules.LineRef(1, 2, "FZ", "FZ 1/2024", null), Rules.Ref(1, 2, " FZ ", "FZ 1/2024", ""));
         Assert.Equal(new Rules.LineRef(1, null, null, null, "IT"), Rules.Ref(1, null, " ", null, "IT"));
+        Assert.True(Rules.Ref(1, 2, "FZ", null, "DMs", true)!.Cancelled);
+        Assert.Equal(new Rules.LineRef(1, 2, "KFZ", null, null, false), Rules.Link(1, 2, " KFZ ", " ", null, false));
     }
 
     [Fact]
@@ -103,23 +105,26 @@ public sealed class DocumentLineLinksRulesTests
     [InlineData(null)]
     public void ALinkOutsideTheKeysBranchesKeepsOnlyItsTypeSymbol(string? branch)
     {
-        var hidden = Rules.Redact(new DocumentLineRefDto(), InvoiceLine with { Branch = branch }, OnlyDms);
+        var hidden = Rules.Redact(new DocumentLineRefDto(), InvoiceLine with { Branch = branch, Cancelled = true }, OnlyDms);
 
         Assert.False(hidden.Accessible);
         Assert.Null(hidden.DocumentId);
         Assert.Null(hidden.Number);
         Assert.Null(hidden.LineId);
         Assert.Equal("FZ", hidden.Symbol);
+        // Whether the document is cancelled names nothing, so it stays.
+        Assert.True(hidden.Cancelled);
     }
 
     [Fact]
     public void AnInvoicedReceiptLineNamesItsInvoiceLineAndWhatIsLeftOfItsDelivery()
     {
         // Seed 2: is PZ line 4 invoiced, by which FZ line, and has its stock left? Yes, FZ line 9104; 1 of 4 issued.
+        // Nexo leaves RealizacjaPozycji.Ilosc at 0 on PZ -> FZ (#118): the FZ line's base quantity is what it covers.
         var result = Rules.Build(
             Page(
                 new[] { Line(9004, 4) },
-                realizedBy: new[] { new Rules.RealizationFacts(9004, InvoiceLine, 4m, true, (byte)TypRealizacjiPozycji.Realizacja) },
+                realizedBy: new[] { new Rules.RealizationFacts(9004, InvoiceLine, 0m, true, (byte)TypRealizacjiPozycji.Realizacja, 4m) },
                 deliveriesIn: new[] { new Rules.DeliveryInFacts(9004, 70004, 60004, null, new DateTime(2024, 8, 31), "MG", 4m, 1m, false, null) }),
             null, 1, 100, NoBranches);
 
@@ -129,8 +134,8 @@ public sealed class DocumentLineLinksRulesTests
         Assert.Equal("MBCUDRH02964_10", line.ProductSymbol);
         Assert.Empty(line.Realizes);
         var invoice = Assert.Single(line.RealizedBy);
-        Assert.Equal((2828, "FZ 2024/08/28", "FZ", 9104, 4m, "realization", true, true),
-            (invoice.DocumentId!.Value, invoice.Number, invoice.Symbol, invoice.LineId!.Value, invoice.Quantity, invoice.Kind, invoice.Active, invoice.Accessible));
+        Assert.Equal((2828, "FZ 2024/08/28", "FZ", 9104, 0m, 4m, "realization", true, true),
+            (invoice.DocumentId!.Value, invoice.Number, invoice.Symbol, invoice.LineId!.Value, invoice.Quantity, invoice.LineBaseQuantity!.Value, invoice.Kind, invoice.Active, invoice.Accessible));
         var delivery = Assert.Single(line.DeliveriesIn);
         Assert.Equal((70004, 60004, 4m, 1m, 3m, "MG", false), (delivery.ReceiptId, delivery.LotId!.Value, delivery.Quantity, delivery.Taken, delivery.Remaining, delivery.WarehouseSymbol, delivery.IsReturn));
         Assert.Null(line.SourceLine);
@@ -144,13 +149,14 @@ public sealed class DocumentLineLinksRulesTests
         var result = Rules.Build(
             Page(
                 new[] { Line(9004, 4) },
-                realizedBy: new[] { new Rules.RealizationFacts(9004, InvoiceLine with { Branch = "IT" }, 4m, true, 0) }),
+                realizedBy: new[] { new Rules.RealizationFacts(9004, InvoiceLine with { Branch = "IT", Cancelled = false }, 0m, true, 0, 4m) }),
             null, 1, 100, OnlyDms);
 
         var invoice = Assert.Single(Assert.Single(result.Lines).RealizedBy);
         Assert.False(invoice.Accessible);
-        Assert.Equal("FZ", invoice.Symbol);
-        Assert.Equal(4m, invoice.Quantity);
+        Assert.Equal(("FZ", "realization", true, false), (invoice.Symbol, invoice.Kind, invoice.Active, invoice.Cancelled!.Value));
+        Assert.Equal(0m, invoice.Quantity);
+        Assert.Null(invoice.LineBaseQuantity);
         Assert.Null(invoice.DocumentId);
         Assert.Null(invoice.Number);
         Assert.Null(invoice.LineId);
@@ -204,7 +210,6 @@ public sealed class DocumentLineLinksRulesTests
                 {
                     new Rules.DeliveryTakenFacts(9301, 80002, new DateTime(2024, 9, 3), 1m, 70010, new DateTime(2024, 9, 2), 60004, null, true, receiptLine),
                     new Rules.DeliveryTakenFacts(9301, 80001, new DateTime(2024, 9, 3), 2m, 70004, new DateTime(2024, 8, 31), 60004, null, false, receiptLine),
-                    new Rules.DeliveryTakenFacts(9301, 80001, new DateTime(2024, 9, 3), 2m, 70004, new DateTime(2024, 8, 31), 60004, null, false, receiptLine),
                 }),
             null, 1, 100, NoBranches);
 
@@ -226,12 +231,14 @@ public sealed class DocumentLineLinksRulesTests
                 document: kwz,
                 deliveriesIn: new[]
                 {
-                    new Rules.DeliveryInFacts(9401, 70010, 60004, "L-7", new DateTime(2024, 9, 2), "MG", 1m, 1m, true, 80099),
+                    new Rules.DeliveryInFacts(9401, 70010, 60004, "L-7", new DateTime(2024, 9, 2), "MG", 1m, 1m, true, 80099,
+                        new Rules.LineRef(9401, 51, "KWZ", "KWZ MG/2024/09/1", "DMs")),
                 }),
             null, 1, 100, NoBranches);
 
         var delivery = Assert.Single(Assert.Single(result.Lines).DeliveriesIn);
         Assert.True(delivery.IsReturn);
+        Assert.Null(delivery.ReturnLine);
         Assert.Equal((int?)80099, delivery.ReturnOfIssueId);
         Assert.Equal(0m, delivery.Remaining);
         Assert.Equal("L-7", delivery.LotNumber);
@@ -305,9 +312,10 @@ public sealed class DocumentLineLinksRulesTests
     [Fact]
     public void TheHeaderNamesTheDocumentAndTheLineFilter()
     {
-        var result = Rules.Build(Page(new[] { Line(9004, 4) }, Receipt with { LineCount = 1 }), 9004, 1, 100, NoBranches);
+        var result = Rules.Build(Page(new[] { Line(9004, 4) }, Receipt with { LineCount = 1, Cancelled = false }), 9004, 1, 100, NoBranches);
 
         Assert.Equal((31, "PZ MG/2024/08/31", "PZ", "DMs", (int?)9004, 1), (result.DocumentId, result.Number, result.Symbol, result.BranchSymbol, result.LineId, result.TotalLines));
+        Assert.False(result.Cancelled);
         Assert.Equal("lineId 9005 is not a line of document 31.", Rules.LineNotOnDocument(9005, 31));
     }
 
@@ -317,7 +325,7 @@ public sealed class DocumentLineLinksRulesTests
         var result = Rules.Build(
             Page(
                 new[] { Line(9004, 4) },
-                realizedBy: new[] { new Rules.RealizationFacts(9004, InvoiceLine, 4m, true, 0) },
+                realizedBy: new[] { new Rules.RealizationFacts(9004, InvoiceLine, 0m, true, 0, 4m) },
                 deliveriesIn: new[] { new Rules.DeliveryInFacts(9004, 70004, 60004, null, new DateTime(2024, 8, 31), "MG", 4m, 4m, false, null) }),
             null, 1, 100, NoBranches);
 
@@ -329,13 +337,159 @@ public sealed class DocumentLineLinksRulesTests
         }
 
         var invoice = line.GetProperty("realizedBy")[0];
-        foreach (var name in new[] { "documentId", "number", "symbol", "lineId", "quantity", "kind", "active", "accessible" })
+        foreach (var name in new[] { "documentId", "number", "symbol", "lineId", "cancelled", "quantity", "lineBaseQuantity", "kind", "active", "accessible" })
         {
             Assert.True(invoice.TryGetProperty(name, out _), $"realizedBy has no {name}");
         }
 
-        Assert.Equal(0m, line.GetProperty("deliveriesIn")[0].GetProperty("remaining").GetDecimal());
+        var delivery = line.GetProperty("deliveriesIn")[0];
+        Assert.Equal(0m, delivery.GetProperty("remaining").GetDecimal());
+        Assert.True(delivery.TryGetProperty("returnLine", out _));
         Assert.True(json.RootElement.TryGetProperty("hasNextPage", out _));
+        Assert.True(json.RootElement.TryGetProperty("cancelled", out _));
+    }
+
+    [Fact]
+    public void ALinkWithQuantityZeroIsStillReportedAndTheOtherLinesQuantityIsWhatItCovers()
+    {
+        // FZ line 9104 consolidates PZ lines 9004 (4 pcs) and 9005 (2 pcs); Nexo wrote both records with Ilosc 0.
+        var fz = new Rules.DocumentFacts(2828, "FZ", "FZ 2024/08/28", "DMs", 1);
+        var pzLine = new Rules.LineRef(9004, 31, "PZ", "PZ MG/2024/08/31", "DMs");
+        var result = Rules.Build(
+            Page(
+                new[] { Line(9104, 1, 6m, receives: false) },
+                document: fz,
+                realizes: new[]
+                {
+                    new Rules.RealizationFacts(9104, pzLine with { LineId = 9005 }, 0m, true, 0, 2m),
+                    new Rules.RealizationFacts(9104, pzLine, 0m, true, 0, 4m),
+                }),
+            null, 1, 100, NoBranches);
+
+        var invoiced = Assert.Single(result.Lines).Realizes;
+        Assert.Equal(new int?[] { 9004, 9005 }, invoiced.Select(r => r.LineId));
+        Assert.All(invoiced, r => Assert.Equal((0m, "realization", true), (r.Quantity, r.Kind, r.Active)));
+        Assert.Equal(6m, invoiced.Sum(r => r.LineBaseQuantity!.Value));
+    }
+
+    [Fact]
+    public void TheAutomaticReceiptOfAnInvoiceIsInvoicedThroughItsSourceLineWithoutARecord()
+    {
+        // An FZ that created its own PZ: the PZ line names the FZ line in PozycjaZrodlowa, no RealizacjaPozycji needed.
+        var pz = new Rules.DocumentFacts(32, "PZ", "PZ MG/2024/09/2", "DMs", 1);
+        var fzLine = new Rules.LineRef(9105, 2829, "FZ", "FZ 2024/09/2", "DMs", false);
+        var result = Rules.Build(Page(new[] { Line(9006, 1) with { Source = fzLine } }, document: pz), null, 1, 100, NoBranches);
+
+        var line = Assert.Single(result.Lines);
+        Assert.Empty(line.RealizedBy);
+        Assert.Equal(("FZ", (int?)9105, (int?)2829, true), (line.SourceLine!.Symbol, line.SourceLine.LineId, line.SourceLine.DocumentId, line.SourceLine.Accessible));
+        Assert.False(line.SourceLine.Cancelled);
+    }
+
+    [Fact]
+    public void AReceiptLineListsTheReturnsOfItsLotSoGoodsBackInStockAreNotLost()
+    {
+        // PZ line 9004: WZ took all 4 pcs, a KWZ returned 1. Without the return the line would show nothing left.
+        var kwzLine = new Rules.LineRef(9401, 51, "KWZ", "KWZ MG/2024/09/1", "DMs");
+        var result = Rules.Build(
+            Page(
+                new[] { Line(9004, 4) },
+                deliveriesIn: new[]
+                {
+                    new Rules.DeliveryInFacts(9004, 70010, 60004, null, new DateTime(2024, 9, 2), "MG", 1m, 0m, true, 80001, kwzLine),
+                    new Rules.DeliveryInFacts(9004, 70004, 60004, null, new DateTime(2024, 8, 31), "MG", 4m, 4m, false, null),
+                }),
+            null, 1, 100, NoBranches);
+
+        var deliveries = Assert.Single(result.Lines).DeliveriesIn;
+        Assert.Equal(new[] { 70004, 70010 }, deliveries.Select(d => d.ReceiptId));
+        Assert.Equal((false, 0m), (deliveries[0].IsReturn, deliveries[0].Remaining));
+        Assert.Equal((true, 1m, (int?)80001, (int?)9401), (deliveries[1].IsReturn, deliveries[1].Remaining, deliveries[1].ReturnOfIssueId, deliveries[1].ReturnLine!.LineId));
+        Assert.Equal(1m, deliveries.Sum(d => d.Remaining));
+    }
+
+    [Fact]
+    public void StockIdsThatLeadToAHiddenDocumentAreWithheldButTheQuantitiesStay()
+    {
+        var hiddenReceipt = new Rules.LineRef(9004, 31, "PZ", "PZ MG/2024/08/31", "IT");
+        var hiddenReturn = new Rules.LineRef(9401, 51, "KWZ", "KWZ MG/2024/09/1", "IT");
+        var result = Rules.Build(
+            Page(
+                new[] { Line(9301, 1, 3m) with { Issues = true } },
+                document: new Rules.DocumentFacts(41, "WZ", "WZ MG/2024/09/1", "DMs", 1),
+                deliveriesIn: new[]
+                {
+                    new Rules.DeliveryInFacts(9301, 70010, 60004, "L-7", new DateTime(2024, 9, 2), "MG", 1m, 0m, true, 80001, hiddenReturn),
+                },
+                deliveriesTaken: new[]
+                {
+                    new Rules.DeliveryTakenFacts(9301, 80003, new DateTime(2024, 9, 3), 3m, 70004, new DateTime(2024, 8, 31), 60004, "L-7", false, hiddenReceipt),
+                }),
+            null, 1, 100, OnlyDms);
+
+        var line = Assert.Single(result.Lines);
+        var taken = Assert.Single(line.DeliveriesTaken);
+        Assert.Equal((80003, 3m, false), (taken.IssueId, taken.Quantity, taken.SourceLine!.Accessible));
+        Assert.Null(taken.ReceiptId);
+        Assert.Null(taken.ReceiptDate);
+        Assert.Null(taken.LotId);
+        Assert.Null(taken.LotNumber);
+        Assert.Equal("PZ", taken.SourceLine.Symbol);
+
+        var back = Assert.Single(line.DeliveriesIn);
+        Assert.Equal((70010, 1m, 1m, false), (back.ReceiptId, back.Quantity, back.Remaining, back.ReturnLine!.Accessible));
+        Assert.Null(back.ReturnOfIssueId);
+    }
+
+    [Fact]
+    public void AnUnambiguousPageHasNoAmbiguities()
+    {
+        var receiptLine = new Rules.LineRef(9004, 31, "PZ", "PZ MG/2024/08/31", "DMs");
+        var facts = Page(
+            new[] { Line(9301, 1, 3m) with { Issues = true } },
+            deliveriesTaken: new[]
+            {
+                new Rules.DeliveryTakenFacts(9301, 80001, new DateTime(2024, 9, 3), 2m, 70004, null, 60004, null, false, receiptLine),
+                new Rules.DeliveryTakenFacts(9301, 80002, new DateTime(2024, 9, 3), 1m, 70010, null, 60004, null, true, receiptLine),
+            });
+
+        Assert.Empty(Rules.Ambiguities(facts, NoBranches));
+    }
+
+    [Fact]
+    public void ARowReadTwiceWhereTheModelHasOneIsNamedNeverPicked()
+    {
+        // Each case is the far end of a key the database documents no unique constraint for.
+        var wzLine = new Rules.LineRef(9801, 3002, "WZ", "WZ MG/2024/09/2", "DMs");
+        var problems = Rules.Ambiguities(
+            Page(
+                new[]
+                {
+                    Line(9701, 1, receives: false) with { Automatic = wzLine },
+                    Line(9701, 1, receives: false) with { Automatic = wzLine with { LineId = 9802, Branch = "IT" } },
+                    Line(9702, 2, receives: false) with { Issues = true },
+                },
+                corrected: new[]
+                {
+                    new Rules.CorrectedFacts(9702, null, wzLine with { LineId = 9803 }, 2m, 1m),
+                    new Rules.CorrectedFacts(9702, null, wzLine with { LineId = 9804 }, 2m, 1m),
+                },
+                deliveriesTaken: new[]
+                {
+                    new Rules.DeliveryTakenFacts(9702, 80001, new DateTime(2024, 9, 3), 2m, 70004, null, 60004, null, false, new Rules.LineRef(9004, 31, "PZ", null, "DMs")),
+                    new Rules.DeliveryTakenFacts(9702, 80001, new DateTime(2024, 9, 3), 2m, 70004, null, 60004, null, false, new Rules.LineRef(9005, 31, "PZ", null, "DMs")),
+                }),
+            OnlyDms);
+
+        Assert.Equal(new[]
+        {
+            "line 9701 has 2 automatic lines (PozycjaAutomatyczna): line 9801 of document 3002, 1 in a branch this API key was not granted",
+            "correction line 9702 has 2 previous forms (PozycjaKorygowana): line 9803 of document 3002, line 9804 of document 3002",
+            "issue 80001 of line 9702 took a lot whose stock receipt has 2 lines (Przyjecie.PozycjaDokumentu): line 9004 of document 31, line 9005 of document 31",
+        }, problems);
+        Assert.Equal(
+            "Document 31: Nexo holds more than one row where one is expected, and the bridge does not pick one: a; b.",
+            Rules.Ambiguous(31, new[] { "a", "b" }));
     }
 
     [Fact]

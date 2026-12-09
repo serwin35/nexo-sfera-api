@@ -32,13 +32,19 @@ public class DocumentLineLinksController : ControllerBase
     /// commercial pair, its corrections, and the deliveries (lots) it brought in or took from. Read only.
     /// </summary>
     /// <remarks>
-    /// Answers, before a write on a PZ, FZ, WZ or FS, "is this PZ line invoiced, by which FZ line, and has its stock left?":
-    /// the PZ line's <c>realizedBy</c> names the FZ lines, its <c>deliveriesIn</c> give each delivery's <c>remaining</c>.
+    /// Answers, before a write on a PZ, FZ, WZ or FS, "is this PZ line invoiced, by which FZ line, and has its stock left?".
+    /// A PZ line is invoiced when its <c>realizedBy</c> has a record with <c>active</c> true and <c>kind</c>
+    /// <c>realization</c>, or when its <c>sourceLine</c> is an FZ or KFZ line (the automatic PZ of an FZ, which may have no
+    /// record). A record's <c>quantity</c> may be 0 (Nexo does not set it on PZ→FZ); what it covers is the other line's
+    /// <c>lineBaseQuantity</c>. What is left of the PZ line's lots is the sum of its <c>deliveriesIn[].remaining</c>,
+    /// returns of its goods included.
     /// Lines by line number, <c>pageSize</c> per page (default 100, at most 500); <c>lineId</c> reads one line. Link and
     /// stock quantities are in the base unit. A linked document in a branch the API key was not granted keeps its link,
-    /// type symbol and quantities, with <c>accessible: false</c> and no id or number. 404, one message for both: no such
-    /// document, or one in a branch the key was not granted; also 404 for a <c>lineId</c> not on the document. Nothing is
-    /// written; the queries run as SQL, at most 9 per request whatever the number of lines.
+    /// type symbol, <c>cancelled</c> and quantities, with <c>accessible: false</c> and no id, number or stock ids that lead
+    /// to it. 404, one message for both: no such document, or one in a branch the key was not granted; also 404 for a
+    /// <c>lineId</c> not on the document. 500 naming the rows when Nexo holds two where one is expected. Nothing is
+    /// written; the queries run as SQL, at most 9 per request whatever the number of lines, and are not one snapshot:
+    /// read again right before a write.
     /// </remarks>
     /// <param name="id">Document id (<c>Dokument.Id</c>).</param>
     /// <param name="lineId">Only this line (<c>PozycjaDokumentu.Id</c>).</param>
@@ -73,6 +79,12 @@ public class DocumentLineLinksController : ControllerBase
             _logger.LogError(ex, "[LineLinks] {Id}: reading failed", id);
             return StatusCode(500, ApiResponse<DocumentLineLinksDto>.Error(
                 "The line links could not be read; the bridge log has the details"));
+        }
+
+        if (outcome.Status == DocumentLineLinks.Status.Ambiguous)
+        {
+            _logger.LogWarning("[LineLinks] {Id}: {Problem}", id, outcome.Message);
+            return StatusCode(500, ApiResponse<DocumentLineLinksDto>.Error(outcome.Message ?? "The line links are ambiguous"));
         }
 
         return outcome.Status switch
