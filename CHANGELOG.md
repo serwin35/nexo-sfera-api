@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-09) - line-level links and deliveries of a document (`GET /api/documents/{id}/line-links`)
+- Read only. Per line of a saved document: the lines of other documents it realizes (`realizes`,
+  `PozycjaDokumentu.PozycjeRealizowane`) and that realize it (`realizedBy`, `PozycjeRealizujace`), each
+  `RealizacjaPozycji` with its quantity (base unit), kind (`TypRealizacjiPozycji`) and `active` (`Istnieje`); the
+  warehouse ↔ commercial pair (`sourceLine` = `PozycjaZrodlowa`, `automaticLine` = `PozycjaAutomatyczna`); corrections
+  (`corrects` from `PozycjaKorekty.PozycjaOryginalna` / `PozycjaKorygowana`, `corrections` = `WszystkiePozycjeKorekt`);
+  the deliveries it brought in (`deliveriesIn`: `Przyjecie.Partie[].Przychody` without later returns, and its returns'
+  `Zwroty[].Przychody`, each with `taken` and `remaining` as `lot-trace` computes them) and took from
+  (`deliveriesTaken`: `Wydanie.Rozchody` with the delivery, lot and the receipt line that brought the lot in).
+- Answers, before a write on a PZ, FZ, WZ or FS, "is this PZ line invoiced, by which FZ line, and has its stock left?"
+  (gap 9 of the SDK 62 gap report, seed 2). `GET {id}/associations` and `relatedDocuments` stay document-level.
+- Paged by line number (`page`, `pageSize` 1–500, default 100) or one line (`lineId`). A document outside the API key's
+  branches is a 404 with the same message as a missing one; a linked document in another branch keeps its link, type
+  symbol and quantities but not its id, number or line id (`accessible: false`), so a PZ invoiced in another branch is
+  not reported as uninvoiced.
+- Typed LINQ over `Dokumenty().Dane`, run as SQL, no business object opened and no lazy loading: at most 9 queries per
+  request whatever the number of lines (header with the line count, the page, one per kind of link for the whole page,
+  and the three stock queries only when a line of the page has a receipt, a return or an issue). New controller file;
+  `DocumentsController` is unchanged. Not run against a Nexo database (see the PR's unverified list).
+
 ### Changed (2026-12-09) - `PUT /api/documents/{id}/dates`, third review
 - Settlement: with `dueDate`, a saved settlement due date (`Rozrachunek.TerminPlatnosci`) that differs from the saved
   payment's goes into `notKept` (500). Before the save, `after.settlementDueDate` keeps the old value with

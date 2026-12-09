@@ -730,6 +730,71 @@ PUT /api/customer-orders/4567   { "deliveryMethodId": 5 }
 Ten sam dokument może pojawić się raz w każdej relacji. Pusta lista oznacza dokument bez powiązań. Wcześniej pole
 zawsze było `null`.
 
+### Powiązania pozycji dokumentu (`line-links`)
+
+`GET /api/documents/{id}/line-links` (tylko odczyt) mówi dla każdej pozycji zapisanego dokumentu, które pozycje innych
+dokumentów ona realizuje i które ją realizują, z którą pozycją handlową albo magazynową tworzy parę, jakie ma korekty
+oraz jakie dostawy przyjęła albo z jakich wydała. Odpowiada przed zmianą PZ, FZ, WZ czy FS na pytanie: czy ta pozycja PZ
+jest zafakturowana, którą pozycją FZ i czy jej towar już wyszedł.
+
+```bash
+curl -H "Authorization: Bearer your-api-key" "http://localhost:5000/api/documents/31/line-links?pageSize=100"
+curl -H "Authorization: Bearer your-api-key" "http://localhost:5000/api/documents/31/line-links?lineId=9004"
+```
+
+```json
+{ "success": true, "data": {
+  "documentId": 31, "number": "PZ MG/2024/08/31", "symbol": "PZ", "branchSymbol": "DMs", "lineId": null,
+  "page": 1, "pageSize": 100, "totalLines": 4, "hasNextPage": false,
+  "lines": [ {
+    "lineId": 9004, "lineNumber": 4, "productId": 504, "productSymbol": "MBCUDRH02960_10", "productName": "KONG PRO",
+    "quantity": 4, "unit": "szt.", "baseQuantity": 4,
+    "realizes": [],
+    "realizedBy": [ { "documentId": 2828, "number": "FZ 2024/08/28", "symbol": "FZ", "lineId": 9104,
+                      "accessible": true, "quantity": 4, "kind": "realization", "active": true } ],
+    "sourceLine": null, "automaticLine": null, "corrects": null, "corrections": [],
+    "deliveriesIn": [ { "receiptId": 70004, "lotId": 60004, "lotNumber": null, "date": "2024-08-31T00:00:00",
+                        "warehouseSymbol": "MG", "quantity": 4, "taken": 1, "remaining": 3,
+                        "isReturn": false, "returnOfIssueId": null } ],
+    "deliveriesTaken": []
+  } ] } }
+```
+
+- `realizes` / `realizedBy` (`PozycjaDokumentu.PozycjeRealizowane` / `PozycjeRealizujace`, rekordy
+  `RealizacjaPozycji`): pozycja FZ realizuje pozycje PZ, które fakturuje; pozycja PZ jest realizowana przez pozycje FZ.
+  Tak samo ZK ↔ FS/WZ. `quantity` w jednostce magazynowej (`RealizacjaPozycji.Ilosc`; Nexo wpisuje ją przy zapisie,
+  więc tu zawsze jest zapisana wartość), `kind` z `TypRealizacjiPozycji` (`realization`, `loose-link`, ...), `active`
+  = `Istnieje` (`false`: Nexo już tego powiązania nie liczy).
+- `sourceLine` / `automaticLine` (`PozycjaZrodlowa` / `PozycjaAutomatyczna`): pozycja automatycznego WZ/PZ wskazuje
+  pozycję FS/FZ, do której należy, a pozycja FS/FZ pozycję swojego automatycznego dokumentu.
+- `corrects` (tylko pozycja korekty): pozycja oryginalna (`PozycjaOryginalna`), poprzednia postać (`PozycjaKorygowana`),
+  ilość przed korektą i zmiana ilości. `corrections`: wszystkie pozycje korygujące tę pozycję (`WszystkiePozycjeKorekt`)
+  ze zmianą ilości.
+- `deliveriesIn`: dostawy (`Przychody`), które pozycja przyjęła (`Przyjecie.Partie[].Przychody`, bez zwrotów, które
+  trafiły do tej partii później), oraz dostawy ze zwrotów tej pozycji (`Zwroty[].Przychody`, `isReturn: true`,
+  `returnOfIssueId`). `taken` = suma wszystkich `Rozchody` z tej dostawy (wydania, rezerwacje, dyspozycje),
+  `remaining` = `quantity` − `taken`, jak `remaining` w `lot-trace`. To nie jest `IloscWolna` na dzień: liczą się też
+  późniejsze wydania, termin ważności nie.
+- `deliveriesTaken`: części wydania pozycji (`Wydanie.Rozchody`): `issueId`, dostawa (`receiptId`, `receiptDate`),
+  partia (`lotId`) i pozycja dokumentu, która tę partię przyjęła (`sourceLine`, np. pozycja PZ). `fromReturn: true`:
+  towar pochodził ze zwrotu. `receiptId` i `issueId` to te same id, które biorą `lot-trace` i `lot-swap`.
+- Ilości powiązań i dostaw są w jednostce magazynowej; `quantity` pozycji w jej jednostce (`unit`), `baseQuantity`
+  w magazynowej.
+- Strony: pozycje po `LP`, `page` od 1, `pageSize` 1–500 (domyślnie 100); `lineId` czyta jedną pozycję. Zły parametr →
+  `400`.
+- Oddziały jak w innych endpointach: dokument spoza oddziałów klucza API → `404`, ten sam komunikat co brak dokumentu.
+  `lineId`, którego nie ma na dokumencie → `404`. Powiązany dokument w oddziale, którego klucz nie ma, zostaje na liście
+  z `accessible: false`, symbolem typu i ilościami, ale bez `documentId`, `number` i `lineId`. Pominięcie go
+  odpowiadałoby „niezafakturowana” dla PZ zafakturowanej w innym oddziale.
+- Wydajność: zapytania SQL (LINQ po `Dokumenty().Dane`), bez otwierania obiektów biznesowych i bez leniwego
+  doczytywania: nagłówek z liczbą pozycji, strona pozycji, po jednym zapytaniu na rodzaj powiązania dla całej strony,
+  a zapytania o dostawy tylko wtedy, gdy któraś pozycja strony ma przyjęcie, zwrot albo wydanie. Najwyżej 9 zapytań na
+  żądanie, niezależnie od liczby pozycji.
+- Pozycja FS z automatycznym WZ: dostawy, z których wydano, mogą być przypięte do pozycji WZ, nie FS; idź wtedy za
+  `automaticLine`.
+- Most nie sprawdzał tego endpointu na bazie Nexo. Przed pierwszym użyciem w migracji porównaj odpowiedź dla jednej PZ
+  zafakturowanej i jednej niezafakturowanej z Subiektem (`Dokumenty powiązane`, `Partie`).
+
 ### Skojarzenie dokumentów
 
 `POST /api/documents/{id}/associations` z `{"documentId": 123, "description": "...", "apply": true}` zapisuje
