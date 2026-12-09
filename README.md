@@ -789,9 +789,13 @@ curl -X PUT http://localhost:5000/api/documents/113535/dates \
   późniejsze niż dziś, `entryDate` nie przed `issueDate`, `dueDate` nie przed `issueDate`. Nieznane pola → `400`.
 - `expectedNumber` (obecny numer, porównanie bez wielkości liter i spacji) jest wymagany do zapisu; inny numer → `409`.
 - Inna aktywna faktura zakupu tego dostawcy z tym samym numerem faktury dostawcy (`NumerZewnetrzny`, bez wielkości liter
-  i spacji, dowolny rok) → `409` z listą w `duplicateInvoices`; anulowana → tylko ostrzeżenie. Pokazywane są tylko faktury
-  z oddziałów nadanych kluczowi API; duplikat w innym oddziale też blokuje zapis (`409`), ale bez id i numerów, tylko
-  z informacją, że istnieje w oddziale niedostępnym dla klucza.
+  i spacji, dowolny rok): gdy zmiana przenosi rok wystawienia albo otrzymania → `409` z listą w `duplicateInvoices`,
+  chyba że `expectedDuplicateIds` wymienia dokładnie te id; bez zmiany roku → ostrzeżenie. Pokazywane są tylko faktury
+  z oddziałów nadanych kluczowi API; duplikat w innym oddziale przy zmianie roku blokuje zapis bez id i numerów (nie da
+  się go potwierdzić), bez zmiany roku daje ogólne ostrzeżenie.
+- Blokada okresu: nexo blokuje na jednej dacie wybranej w ustawieniach typu dokumentu (otrzymania albo wystawienia
+  oryginału, `periodLock.followsDate`) i tylko ta data jest sprawdzana. Nowa wartość w okresie zablokowanym → `400`;
+  stara → `400`, chyba że `acceptOldDateInLockedPeriod: true` (wtedy wyraźne ostrzeżenie).
 - `number` jest rezerwowany dopiero wtedy, gdy po zmianie dat nexo już przeniósł fakturę do innego licznika; inaczej odmowa
   i nic nie jest rezerwowane.
 - Zmiana `VatPodlegaOdliczeniu` albo `WymagaPodzielonejPlatnosci`, którą nexo robi sam przy nowych datach → `400`, chyba że

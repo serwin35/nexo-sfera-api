@@ -44,6 +44,20 @@ public class DocumentDatesRequest
     /// </summary>
     public bool AcceptVatFlagChanges { get; set; }
 
+    /// <summary>
+    /// Accept that a date being corrected currently lies in Nexo's locked period (<c>DoSubiekt</c>). The new dates are
+    /// always checked strictly; without this flag an old date in the locked period refuses the change. Accepted, it gives a
+    /// prominent warning.
+    /// </summary>
+    public bool AcceptOldDateInLockedPeriod { get; set; }
+
+    /// <summary>
+    /// The ids of the visible duplicate invoices (<c>duplicateInvoices</c>) the client has checked. When the change moves
+    /// a year and these match exactly the active duplicates in the key's branches, the duplicate is a warning instead of a
+    /// 409. Ids that do not match refuse.
+    /// </summary>
+    public List<int>? ExpectedDuplicateIds { get; set; }
+
     /// <summary>Check everything, report what would change (with the new number), and save nothing.</summary>
     public bool ValidateOnly { get; set; }
 

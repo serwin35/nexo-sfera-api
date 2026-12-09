@@ -146,11 +146,13 @@ public static class DocumentDatesWriter
             result.DuplicateInvoices = duplicates.Visible
                 .Select(i => new SupplierInvoiceDto { Id = i.Id, Number = i.Number, ExternalNumber = i.ExternalNumber, Canceled = i.Canceled })
                 .ToList();
-            result.Warnings.AddRange(Rules.CancelledDuplicates(duplicates));
-            if (duplicates.Blocks)
+            // Refused only when a year moves (the typo case); otherwise, or with matching expectedDuplicateIds, a warning.
+            var (duplicateRefusal, duplicateWarnings) = Rules.DuplicateDecision(facts, request, duplicates);
+            result.Warnings.AddRange(duplicateWarnings);
+            if (duplicateRefusal != null)
             {
                 var duplicate = new Outcome { Status = Status.Duplicate, Message = $"{name} has a duplicate supplier invoice number; nothing was changed", Result = result };
-                duplicate.Errors.Add(Rules.DuplicateMessage(facts, duplicates));
+                duplicate.Errors.Add(duplicateRefusal);
                 return duplicate;
             }
         }
@@ -160,6 +162,8 @@ public static class DocumentDatesWriter
         {
             return Refused($"{name} was not changed", errors, result);
         }
+
+        result.Warnings.AddRange(Rules.OldDatesInLockedPeriod(facts, request));
 
         IDokumentZakupu? document;
         try
@@ -234,8 +238,8 @@ public static class DocumentDatesWriter
                 planned = Read(document);
                 if (planned.DueDate?.Date != before.DueDate?.Date)
                 {
-                    // Nexo rebuilds the settlement from the payment only on save; its due date is known after it.
-                    planned = planned with { SettlementDueDate = null };
+                    // Nexo rebuilds the settlement from the payment only on save: the old value stays, marked as such.
+                    planned = planned with { SettlementRebuiltOnSave = true };
                 }
 
                 result.After = Map(planned);
@@ -514,10 +518,6 @@ public static class DocumentDatesWriter
         result.Warnings.AddRange(DateWarnings(request, saved).Where(w => !result.Warnings.Contains(w)));
 
         result.NotKept.AddRange(Rules.NotKept(id, request, planned, saved));
-        if (request.DueDate is DateTime due && saved.SettlementDueDate is DateTime settlementDue && settlementDue.Date != due.Date)
-        {
-            result.Warnings.Add($"The settlement's due date (Rozrachunek.TerminPlatnosci) is {Rules.Day(settlementDue)}, the payment's {Rules.Day(due)}.");
-        }
 
         if (result.NotKept.Count > 0)
         {
@@ -597,16 +597,42 @@ public static class DocumentDatesWriter
                 .Select(l => new Rules.LinkedDocument(l.Id, l.Symbol, l.Number, l.RelationType ?? DocumentLinks.Related, l.Date))
                 .ToList();
         var ksefStatus = entity == null ? null : SdkMember.Read<string?>(() => KSeFExtensions.StatusKSeF(entity).ToString(), null);
-        // A lock that cannot be read refuses the change (Rules.CheckDocument); no record means no lock.
-        BlokadaOkresowObrachunkowych? periodLock = null;
+        // A lock that cannot be read refuses the change (Rules.CheckDocument). Read as a query, so no row means no lock
+        // (Znajdz() may throw when there is none); several rows give the latest dates.
+        DateTime? subiektLock = null;
+        DateTime? accountingLock = null;
         var lockUnreadable = false;
         try
         {
-            periodLock = sfera.BlokadyOkresowObrachunkowych().Dane.Znajdz();
+            var locks = sfera.BlokadyOkresowObrachunkowych().Dane.Wszystkie()
+                .Select(b => new { b.DoSubiekt, b.Do })
+                .ToList();
+            subiektLock = locks.Max(b => b.DoSubiekt);
+            accountingLock = locks.Max(b => b.Do);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             lockUnreadable = true;
+        }
+
+        // Nexo locks on one configured date per document type: the receipt date or the original's (issue) date.
+        string? lockField = null;
+        var lockSettingUnreadable = false;
+        try
+        {
+            var configuration = entity == null ? null : sfera.Konfiguracje().PobierzParametryKonfiguracji(entity);
+            var kind = configuration == null ? (DataDlaBlokadyOkresu?)null : sfera.ParametryDokumentow().RodzajDatyDlaBlokadyOkresu(configuration);
+            lockField = kind switch
+            {
+                DataDlaBlokadyOkresu.DataOtrzymania => Rules.EntryField,
+                DataDlaBlokadyOkresu.DataOryginalu => Rules.IssueField,
+                _ => null,
+            };
+            lockSettingUnreadable = lockField == null;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            lockSettingUnreadable = true;
         }
 
 
@@ -620,8 +646,9 @@ public static class DocumentDatesWriter
             string.IsNullOrWhiteSpace(row.KsefNumber) ? null : row.KsefNumber, ksefStatus,
             row.SettlementId, row.SettlementAmount, row.SettlementRemaining, row.SettlementEntries, payments, row.Corrections,
             row.BookingStatus, row.BookingResultType, row.BookingSendStatus, transaction,
-            periodLock?.DoSubiekt, linked, periodLock?.Do, lockUnreadable, row.SettlementDueDate,
-            string.IsNullOrWhiteSpace(row.ExternalNumber) ? null : row.ExternalNumber.Trim(), row.SupplierId);
+            subiektLock, linked, accountingLock, lockUnreadable, row.SettlementDueDate,
+            string.IsNullOrWhiteSpace(row.ExternalNumber) ? null : row.ExternalNumber.Trim(), row.SupplierId,
+            lockField, lockSettingUnreadable);
     }
 
     /// <summary>
@@ -731,9 +758,13 @@ public static class DocumentDatesWriter
             Booking = facts.BookingStatus == null && facts.BookingResultType == null && facts.BookingSendStatus == null
                 ? null
                 : new DocumentBookingDto { Status = facts.BookingStatus, ResultType = facts.BookingResultType, SendStatus = facts.BookingSendStatus },
-            PeriodLock = facts.LockDate == null && facts.AccountingLockDate == null
-                ? null
-                : new DocumentPeriodLockDto { Subiekt = facts.LockDate, Accounting = facts.AccountingLockDate },
+            PeriodLock = new DocumentPeriodLockDto
+            {
+                Subiekt = facts.LockDate,
+                Accounting = facts.AccountingLockDate,
+                FollowsDate = facts.LockDateField,
+                Unreadable = facts.LockUnreadable || facts.LockSettingUnreadable,
+            },
             LinkedDocuments = facts.Linked
                 .Select(l => new RelatedDocumentDto { Id = l.Id, Symbol = l.Symbol, Number = l.Number, RelationType = l.Relation, Date = l.Date })
                 .ToList(),
@@ -755,6 +786,7 @@ public static class DocumentDatesWriter
         SplitPaymentRequired = snapshot.SplitPayment,
         VatExemptionReason = snapshot.VatExemption,
         SettlementDueDate = snapshot.SettlementDueDate,
+        SettlementDueDateRebuiltOnSave = snapshot.SettlementRebuiltOnSave,
     };
 
     /// <summary>The facts of a document that is not an FZ: enough for <see cref="Rules.CheckDocument"/> to name and refuse it.</summary>

@@ -168,7 +168,7 @@ Locks that recur below, and where the bridge reads them:
 | Booked | `DokumentHandlowy.DokumentDoKsiegowania`: `StatusKsiegowy` 0 Brak … 3 W przygotowaniu, 4 Zatwierdzony, 5 Zaksięgowany, 6 Nie podlega; `StatusWysylki`; `Nieaktualny` [meta, db] | None found in the Logistyka resources. The `Nieaktualny` column ("czy dokument do dekretacji jest nieaktualny względem dokumentu źródłowego") suggests Nexo marks the posting outdated instead of refusing [db, unverified]. The bridge must refuse itself. |
 | Linked | `DokumentyRealizowane`, `DokumentyRealizujace`, `DokumentyPowiazane`, `DokumentDZ.KorektyDokumentuZakupu` [meta] | "Nie można edytować dokumentu, dla którego istnieje korekta lub kolejna zaliczka." (`NieMoznaEdytowacGdyKorektaLubZaliczka`); "Nie można edytować dokumentu magazynowego powiązanego z dokumentem handlowym." (`NieMoznaEdytowacGdyPowiazanyZHandlowym`) [res] |
 | KSeF | `NumerKSeFDokumentu.Numer`, `KSeFExtensions.StatusKSeF(Dokument)` [meta] | "Nie można unieważnić dokumentu, gdy wygenerowana e-Faktura ma nadany numer KSeF.", "Nie można usunąć e-Faktury przekazanej do wysyłki.", "Nie można zmieniać formy faktury gdy dokument został przekazany do KSeF." [res] |
-| Closed period | `sfera.BlokadyOkresowObrachunkowych().Dane.Znajdz()` → `BlokadaOkresowObrachunkowych.DoSubiekt` (Subiekt), `Do` (accounting) [meta, db] | "Data nie może pochodzić z zablokowanego okresu{0}." (`UstawionoZablokowanaDateKomunikatBledu`) [res] |
+| Closed period | `sfera.BlokadyOkresowObrachunkowych().Dane` → `BlokadaOkresowObrachunkowych.DoSubiekt` (Subiekt), `Do` (accounting) [meta, db]. The lock follows **one** date per document type: `IParametryDokumentow.RodzajDatyDlaBlokadyOkresu(IKonfiguracjaObowiazujaca)` → `DataDlaBlokadyOkresu.DataOtrzymania` (0) or `DataOryginalu` (1), "Rodzaj daty sprawdzanej przy blokadzie okresu" [doc]; the configuration comes from `sfera.Konfiguracje().PobierzParametryKonfiguracji(Dokument)` [meta] | "Data nie może pochodzić z zablokowanego okresu{0}." (`UstawionoZablokowanaDateKomunikatBledu`) [res] |
 | Filed JPK_V7 | Nothing in Nexo locks a period because its JPK was filed, unless the period is locked above. `JednolitePlikiKontrolne` (read by `JPKController`, dynamic) lists Nexo-generated JPK files [bridge, unverified fields]. | None. The accountant decides. |
 
 ### 3.1 Dates and number of an issued document
@@ -300,34 +300,47 @@ validation, a stated current number, refusals before anything is opened and a re
 `PATCH`'s contract unchanged.
 
 Body: `issueDate`, `entryDate`, `saleDate`, `dueDate`, optional `number`, `expectedNumber` (required to save),
-`acceptVatFlagChanges`, `validateOnly`. Flow (one `ExecuteWithLockAsync`):
-1. SQL facts and checks, including the period lock (refused when it cannot be read) and the supplier's other purchase
-   invoices with the same supplier invoice number (any year; an active one gives 409). The invoice's own branch is checked
-   first (404 for a branch the API key was not granted). Matches are named in `duplicateInvoices`, the 409 message and
-   the warnings only in the key's branches; an active match elsewhere still gives 409, saying only that one exists in a
-   branch the key cannot access.
+`acceptVatFlagChanges`, `acceptOldDateInLockedPeriod`, `expectedDuplicateIds`, `validateOnly`. Flow (one
+`ExecuteWithLockAsync`):
+1. SQL facts and checks. The invoice's own branch is checked first (404 for a branch the API key was not granted).
+   - Period lock: read as a query, so no row means no lock; a read failure refuses. Nexo locks on one configured date
+     (`RodzajDatyDlaBlokadyOkresu`: receipt date or the original's issue date), reported as `periodLock.followsDate`;
+     only that date is checked. Its new value on or before `DoSubiekt` refuses; its old value there refuses unless
+     `acceptOldDateInLockedPeriod: true`, which gives a prominent warning. A setting that cannot be read refuses when a
+     Subiekt lock is set.
+   - Duplicates: the supplier's other purchase invoices with the same supplier invoice number (any year). Matches are
+     named in `duplicateInvoices`, messages and warnings only in the key's branches. When the change moves the issue or
+     receipt year (the typo case), an active match refuses with 409 unless `expectedDuplicateIds` lists exactly the visible
+     ones; a match in another branch refuses with a generic message and cannot be confirmed. Without a year move every
+     match is a warning (a hidden one generic).
 2. `DokumentyZakupu().Znajdz`, then the receipt, issue and purchase dates on the business object.
 3. A stated `number` only when Nexo already moved the invoice to another counter
    (`DocumentDatesRules.CheckBeforeReserve`: the in-memory number changed, its `IdLicznika` changed and it carries the
    corrected period); otherwise refused and nothing is reserved. So `ZarezerwujNumer(int)`, which releases the
    reservation held before it, can only release Nexo's new reservation.
 4. The due date, then the number Nexo shows, the bridge's checks (`CheckPlanned`), `MoznaZapisac`, `Zapisz()`.
-5. Read-back in SQL; `changes`, `vat` and `warnings` are recomputed from what was saved.
+5. Read-back in SQL; `changes`, `vat` and `warnings` are recomputed from what was saved. Into `notKept` (500): a
+   requested value Nexo did not keep; with `dueDate`, a settlement due date (`Rozrachunek.TerminPlatnosci`) that differs
+   from the saved payment's; a VAT flag or exemption reason that changed during the save against the plan.
 
 Nothing is saved on any refusal; a number reserved for the change is given back when nothing is saved.
 
 Refused (400): not an FZ; cancelled; not PLN; a KSeF number or a sent KSeF status; corrections; settled fully or in part;
-an immediate payment or a prepayment; `StatusKsiegowy` 3–5; a date (old or new) on or before `BlokadaOkresowObrachunkowych.DoSubiekt`;
-the period lock cannot be read; a receipt date before the issue date; a number not in the period of the corrected date; a
+an immediate payment or a prepayment; `StatusKsiegowy` 3–5; a new value of the lock date on or before
+`BlokadaOkresowObrachunkowych.DoSubiekt`, or its old value there without `acceptOldDateInLockedPeriod`; the period lock or
+its date setting cannot be read; a receipt date before the issue date; a number not in the period of the corrected date; a
 stated number while the invoice stays in its counter; a renumber the bridge cannot place; a warehouse date Nexo would move
 on an invoice with its own stock document; a change of `VatPodlegaOdliczeniu` or `WymagaPodzielonejPlatnosci` without
 `acceptVatFlagChanges: true`; Nexo's `MoznaZapisac`. 409: `expectedNumber` differs, or a duplicate supplier invoice
-number.
+number when a year moves (see above).
 
 Warnings (not refusals): an old or new date on or before the accounting lock (`Do`); a date still after today; a purchase or
 warehouse date more than 90 days from the issue date; a payment or settlement due date more than 365 days from the issue
 date or from today (a leftover 2924); a changed VAT exemption reason shows in `changes`; a cancelled invoice with the same
-supplier number; a replay whose number still carries another period.
+supplier number; a duplicate without a year move, or confirmed with `expectedDuplicateIds`; an old date accepted in the
+locked period; a replay whose number still carries another period. Before the save, `after.settlementDueDate` keeps the old
+value with `settlementDueDateRebuiltOnSave: true` when the payment's due date changes (Nexo rebuilds the settlement on
+save).
 
 ### 4.0 First use: protocol
 
@@ -351,7 +364,9 @@ The write path has never run against Nexo. For the first invoices:
    `saleDate` / `dueDate`. To place the number chronologically, pick one from `chronologicalNumbers` whose
    `firstDate`..`lastDate` covers 2024-11-08 and send it as `number` (manual numbering must be allowed). Then the same
    body without `validateOnly`. If `changes` shows a VAT flag Nexo re-evaluates, the save needs
-   `"acceptVatFlagChanges": true`, after the accountant agrees.
+   `"acceptVatFlagChanges": true`, after the accountant agrees. The receipt year moves (2924 → 2024), so a duplicate of
+   "FV 1517/11/2024" for DEPOL refuses with 409; after checking it, `expectedDuplicateIds` with the listed ids lets the
+   change go ahead. If `periodLock.followsDate` is `entryDate` and 2024-11 is locked, the change is refused; unlock first.
 2. FZ 2024/04/62 (id 115622):
    ```
    PUT /api/documents/115622/dates
@@ -359,21 +374,23 @@ The write path has never run against Nexo. For the first invoices:
    ```
    The number stays (the receipt date does not move). A `saleDate` of 2023 shows up as a warning; send it too if so. The
    issue year moves from 2023 to 2024, so a duplicate entry of "F/000189/04/24" for the supplier is answered with 409
-   before anything is opened. Then without `validateOnly`.
+   before anything is opened (confirmable with `expectedDuplicateIds`). If the lock follows the issue date
+   (`periodLock.followsDate` = `issueDate`) and 2023 is locked, the old date 2023-04-23 needs
+   `"acceptOldDateInLockedPeriod": true` after the accountant agrees. Then without `validateOnly`.
 
 ### 4.2 VAT period (JPK_V7)
 
 By default an FZ belongs to the VAT purchase register of the month it was received (`DataWprowadzenia`; art. 86 ust. 10b
-pkt 1 of the VAT Act). Art. 86 ust. 11 allows the deduction in that period or one of the next three; after that only by
-correcting the declaration for the period of the right or one of the three following ones (art. 86 ust. 13, within five
-years). The response states the period before and after, whether the ust. 11 window has passed on the day of the call,
+pkt 1 of the VAT Act). Art. 86 ust. 11 allows the deduction in that period or one of the next three; after that by
+correcting the declaration for the period of the right (art. 86 ust. 13, within five years); whether a later period within
+the ust. 11 window is accepted is the accountant's decision. The response states the period before and after, whether the ust. 11 window has passed on the day of the call,
 and what JPK_V7 shows (`DataZakupu` = issue date, `DataWplywu` = receipt date, field names of the JPK_V7M(2) schema). The
 bridge does not decide.
 
 - FZ 2924/11/1 moves from 2924-11 to **2024-11**. Today (December 2026) the ust. 11 window for 11/2024 (JPK_V7 up to
-  02/2025, due 2025-03-25) has long passed: deducting this invoice's VAT needs a JPK_V7 correction for 11/2024, or for one
-  of the three following periods, 12/2024–02/2025 (art. 86 ust. 11 and 13). If the VAT was already deducted from the
-  paper invoice, Nexo only catches up with what was filed. The decision belongs to the accountant.
+  02/2025, due 2025-03-25) has long passed: deducting this invoice's VAT needs a correction for 11/2024 (art. 86
+  ust. 13); whether a later period within the ust. 11 window is accepted is the accountant's decision. If the VAT was
+  already deducted from the paper invoice, Nexo only catches up with what was filed.
 - FZ 2024/04/62 stays in **2024-04**; only the purchase row's date changes (2023-04-23 → 2024-04-23). If JPK_V7 for
   04/2024 was filed with the old date, the accountant decides whether to correct it.
 
@@ -394,6 +411,8 @@ Whether Nexo's JPK generator takes exactly `DataWprowadzenia` was not read from 
   "F/000189/04/24" for the supplier (`WalidujUnikalnoscNumeruOryginalu`). That a duplicate would come back as Nexo's own
   refusal is **unverified** (the rule body was not read). The bridge no longer relies on it: it checks the supplier's
   other purchase invoices with the same normalised number itself, any year, and answers 409.
+- Reading the lock as a query (`Dane.Wszystkie()`) and the lock-date setting through `IParametryDokumentow` compiled
+  but never ran; whether `Znajdz()` throws on "no record" was not tested either, hence the query.
 - That `ZwolnijNumer()` on a saved document never frees the original number is read from compiled code only
   (`ObslugaNumeracji.ZwolnijNumer()` = `ZwolnijNumer(false, false, true)`), **unverified at runtime**.
 - Everything marked [unverified] above.

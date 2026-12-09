@@ -312,18 +312,56 @@ public sealed class DocumentDatesRulesTests
     }
 
     [Fact]
-    public void ADateInTheLockedPeriodIsRefusedOldOrNew()
+    public void ANewDateInTheLockedPeriodIsRefused()
     {
-        // The new receipt date 2024-11-08 lies in the period locked up to 2024-12-31.
-        Assert.Contains("entryDate: 2024-11-08 is in a locked period (Nexo's period lock is 2024-12-31); unlock it in Nexo first.",
-            Rules.CheckDocument(Depol(lockDate: new DateTime(2024, 12, 31)), DepolFix(), NoBranches));
+        // The lock follows the receipt date; the new one, 2024-11-08, lies in the period locked up to 2024-12-31.
+        var locked = Depol(lockDate: new DateTime(2024, 12, 31)) with { LockDateField = Rules.EntryField };
+        Assert.Contains("entryDate: the new date 2024-11-08 is in a locked period (Nexo's period lock is 2024-12-31); unlock it in Nexo first.",
+            Rules.CheckDocument(locked, DepolFix(), NoBranches));
 
-        // The old issue date 2023-04-23 is locked even though the new one is not.
-        var errors = Rules.CheckDocument(Behapex(lockDate: new DateTime(2023, 12, 31)), BehapexFix(), NoBranches);
-        Assert.Contains("issueDate: 2023-04-23 is in a locked period (Nexo's period lock is 2023-12-31); unlock it in Nexo first.", errors);
-        Assert.DoesNotContain(errors, e => e.StartsWith("entryDate", StringComparison.Ordinal));
+        // acceptOldDateInLockedPeriod never lets a new date into the locked period.
+        var accepted = DepolFix();
+        accepted.AcceptOldDateInLockedPeriod = true;
+        Assert.Contains(Rules.CheckDocument(locked, accepted, NoBranches), e => e.StartsWith("entryDate: the new date", StringComparison.Ordinal));
 
-        Assert.Empty(Rules.CheckDocument(Depol(lockDate: new DateTime(2024, 10, 31)), DepolFix(), NoBranches));
+        Assert.Empty(Rules.CheckDocument(Depol(lockDate: new DateTime(2024, 10, 31)) with { LockDateField = Rules.EntryField }, DepolFix(), NoBranches));
+    }
+
+    [Fact]
+    public void AnOldDateInTheLockedPeriodNeedsTheExplicitOverride()
+    {
+        // FZ 2024/04/62 with a lock that follows the original's (issue) date and 2023 locked: the typo 2023-04-23 is locked.
+        var facts = Behapex(lockDate: new DateTime(2023, 12, 31)) with { LockDateField = Rules.IssueField };
+
+        var refused = Rules.CheckDocument(facts, BehapexFix(), NoBranches);
+        Assert.Contains(refused, e => e.StartsWith("issueDate: the current date 2023-04-23 is in a locked period", StringComparison.Ordinal)
+                                     && e.Contains("acceptOldDateInLockedPeriod: true", StringComparison.Ordinal));
+        Assert.Empty(Rules.OldDatesInLockedPeriod(facts, BehapexFix()));
+
+        var accepted = BehapexFix();
+        accepted.AcceptOldDateInLockedPeriod = true;
+        Assert.Empty(Rules.CheckDocument(facts, accepted, NoBranches));
+        var warning = Assert.Single(Rules.OldDatesInLockedPeriod(facts, accepted));
+        Assert.StartsWith("WARNING issueDate: the current date 2023-04-23 lies in the period locked up to 2023-12-31", warning, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheLockIsCheckedOnlyOnTheDateNexoLocksOn()
+    {
+        // Lock on the receipt date: the issue date of FZ 2024/04/62 is not checked against it, old or new.
+        var onEntry = Behapex(lockDate: new DateTime(2023, 12, 31)) with { LockDateField = Rules.EntryField };
+        Assert.Empty(Rules.CheckDocument(onEntry, BehapexFix(), NoBranches));
+        Assert.Empty(Rules.OldDatesInLockedPeriod(onEntry, BehapexFix()));
+    }
+
+    [Fact]
+    public void AnUnreadableLockSettingRefusesOnlyWhenALockIsSet()
+    {
+        var unreadable = Behapex(lockDate: new DateTime(2023, 12, 31)) with { LockSettingUnreadable = true };
+        Assert.Contains(Rules.CheckDocument(unreadable, BehapexFix(), NoBranches),
+            e => e.Contains("RodzajDatyDlaBlokadyOkresu) could not be read", StringComparison.Ordinal));
+
+        Assert.Empty(Rules.CheckDocument(Behapex() with { LockSettingUnreadable = true }, BehapexFix(), NoBranches));
     }
 
     [Fact]
@@ -545,10 +583,9 @@ public sealed class DocumentDatesRulesTests
         Assert.False(vat.IssueDateChanges);
         // December 2026: the art. 86 ust. 11 window for 2024-11 (JPK_V7 up to 2025-02, due 2025-03-25) has long passed.
         var note = Assert.Single(vat.Notes);
-        Assert.Contains("that window has passed (today 2026-12-09)", note, StringComparison.Ordinal);
-        Assert.Contains("needs a JPK_V7 correction for 2024-11, or for one of the three following periods (2024-12 to 2025-02)",
-            note, StringComparison.Ordinal);
-        Assert.Contains("The decision belongs to the accountant; the bridge does not make it.", note, StringComparison.Ordinal);
+        Assert.Contains("(2024-11 to 2025-02, the last JPK_V7 due 2025-03-25) has passed (today 2026-12-09)", note, StringComparison.Ordinal);
+        Assert.Contains("needs a correction for 2024-11 (art. 86 ust. 13); whether a later period within the ust. 11 window " +
+                        "(2024-12 to 2025-02) is accepted is the accountant's decision.", note, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -642,6 +679,7 @@ public sealed class DocumentDatesRulesTests
         Assert.Equal("externalNumber: documentId 115622 (FZ 2024/04/62) has supplier invoice number \"F/000189/04/24\", and the " +
                      "supplier already has FZ 2023/04/40 (id 98001) with it; settle which one is the real invoice before correcting " +
                      "its dates. Nothing was changed.", Rules.DuplicateMessage(facts, check));
+        Assert.EndsWith("check that this is not the same invoice entered twice.", Rules.DuplicateMessage(facts, check, refused: false), StringComparison.Ordinal);
         Assert.Equal(new[] { "externalNumber: the supplier's cancelled FZ 2023/05/2 (id 98003) has the same invoice number \"F / 000189/04/24\"." },
             Rules.CancelledDuplicates(check));
 
@@ -708,6 +746,129 @@ public sealed class DocumentDatesRulesTests
         Assert.Contains("the supplier already has FZ 2023/04/40 (id 98001) with it; " + Rules.HiddenDuplicate, message, StringComparison.Ordinal);
         Assert.DoesNotContain("97000", message, StringComparison.Ordinal);
         Assert.DoesNotContain("FZ 2022/04/9", message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AYearMovesInTheTypoCasesOnly()
+    {
+        Assert.True(Rules.YearMoves(Depol(), DepolFix()));
+        Assert.True(Rules.YearMoves(Behapex(), BehapexFix()));
+        Assert.False(Rules.YearMoves(Behapex(), new DocumentDatesRequest { DueDate = new DateTime(2024, 5, 7) }));
+        Assert.False(Rules.YearMoves(Behapex(), new DocumentDatesRequest { IssueDate = new DateTime(2023, 4, 24) }));
+    }
+
+    [Fact]
+    public void AYearMoveWithAVisibleDuplicateIsRefusedUnlessTheIdsAreConfirmed()
+    {
+        var facts = BehapexWithNumber();
+        var check = Rules.CheckDuplicates(facts, BehapexInvoices(), NoBranches);
+
+        var (refusal, warnings) = Rules.DuplicateDecision(facts, BehapexFix(), check);
+        Assert.NotNull(refusal);
+        Assert.EndsWith("Nothing was changed. To go ahead anyway, send expectedDuplicateIds: [98001].", refusal!, StringComparison.Ordinal);
+        Assert.Single(warnings); // the cancelled duplicate
+
+        var confirmed = BehapexFix();
+        confirmed.ExpectedDuplicateIds = new List<int> { 98001 };
+        (refusal, warnings) = Rules.DuplicateDecision(facts, confirmed, check);
+        Assert.Null(refusal);
+        Assert.Contains(warnings, w => w.StartsWith("WARNING externalNumber:", StringComparison.Ordinal)
+                                       && w.EndsWith("Accepted with expectedDuplicateIds.", StringComparison.Ordinal));
+
+        var wrong = BehapexFix();
+        wrong.ExpectedDuplicateIds = new List<int> { 98001, 98002 };
+        Assert.NotNull(Rules.DuplicateDecision(facts, wrong, check).Refusal);
+
+        var stale = BehapexFix();
+        stale.ExpectedDuplicateIds = new List<int> { 98001 };
+        var noDuplicates = Rules.CheckDuplicates(facts, BehapexInvoices().Where(i => i.Id != 98001), NoBranches);
+        Assert.StartsWith("expectedDuplicateIds: [98001] does not match the duplicates", Rules.DuplicateDecision(facts, stale, noDuplicates).Refusal,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WithoutAYearMoveADuplicateIsAWarning()
+    {
+        var facts = BehapexWithNumber();
+        var dueOnly = new DocumentDatesRequest { DueDate = new DateTime(2024, 5, 7), ExpectedNumber = "FZ 2024/04/62" };
+
+        var (refusal, warnings) = Rules.DuplicateDecision(facts, dueOnly, Rules.CheckDuplicates(facts, BehapexInvoices(), NoBranches));
+        Assert.Null(refusal);
+        Assert.Contains(warnings, w => w.StartsWith("WARNING externalNumber:", StringComparison.Ordinal) && w.Contains("(id 98001)", StringComparison.Ordinal));
+
+        // Hidden: a generic warning, never an id.
+        var hidden = Rules.CheckDuplicates(facts, BehapexInvoices(duplicateBranch: "IT", cancelledBranch: "IT"), new[] { "DMs" });
+        (refusal, warnings) = Rules.DuplicateDecision(facts, dueOnly, hidden);
+        Assert.Null(refusal);
+        var warning = Assert.Single(warnings);
+        Assert.Contains(Rules.HiddenDuplicate, warning, StringComparison.Ordinal);
+        Assert.DoesNotContain("98001", warning, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AHiddenDuplicateBlocksAYearMoveAndCannotBeConfirmed()
+    {
+        var facts = BehapexWithNumber();
+        var hidden = Rules.CheckDuplicates(facts, BehapexInvoices(duplicateBranch: "IT"), new[] { "DMs" });
+        var guessed = BehapexFix();
+        guessed.ExpectedDuplicateIds = new List<int> { 98001 };
+
+        var refusal = Rules.DuplicateDecision(facts, guessed, hidden).Refusal;
+
+        Assert.NotNull(refusal);
+        Assert.Contains(Rules.HiddenDuplicate, refusal!, StringComparison.Ordinal);
+        Assert.DoesNotContain("98001", refusal!, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ExpectedDuplicateIdsAreValidated()
+    {
+        var request = BehapexFix();
+        request.ExpectedDuplicateIds = new List<int> { 98001, 98001 };
+        Assert.Contains("expectedDuplicateIds: each id once.", Rules.CheckRequest(request, Today));
+        request.ExpectedDuplicateIds = new List<int> { 0 };
+        Assert.Contains("expectedDuplicateIds: every id must be greater than 0.", Rules.CheckRequest(request, Today));
+    }
+
+    [Fact]
+    public void ASettlementRebuiltOnSaveIsMarkedNotWarned()
+    {
+        var planned = DepolAfter() with { SettlementDueDate = new DateTime(2924, 11, 22), SettlementRebuiltOnSave = true };
+
+        Assert.DoesNotContain(Rules.FutureDates(planned, Today), w => w.StartsWith("settlementDueDate", StringComparison.Ordinal));
+        Assert.DoesNotContain(Rules.DistantDates(DepolFix(), planned), w => w.StartsWith("settlementDueDate", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ASettlementDueDateThatDidNotFollowThePaymentIsNotKept()
+    {
+        var request = BehapexFix();
+        var planned = Rules.Of(Behapex()) with { IssueDate = new DateTime(2024, 4, 23), DueDate = new DateTime(2024, 5, 7) };
+
+        var problems = Rules.NotKept(115622, request, planned, planned with { SettlementDueDate = new DateTime(2023, 5, 7) });
+        Assert.Contains(problems, p => p.StartsWith("settlementDueDate: document 115622 was saved with payment due date 2024-05-07, but its settlement", StringComparison.Ordinal));
+
+        Assert.Empty(Rules.NotKept(115622, request, planned, planned with { SettlementDueDate = new DateTime(2024, 5, 7) }));
+        // No due date requested: the settlement is not compared.
+        Assert.Empty(Rules.NotKept(115622, new DocumentDatesRequest { IssueDate = new DateTime(2024, 4, 23) }, planned,
+            planned with { SettlementDueDate = new DateTime(2023, 5, 7) }));
+    }
+
+    [Fact]
+    public void AVatChangeDuringTheSaveIsNotKept()
+    {
+        var request = BehapexFix();
+        var planned = Rules.Of(Behapex()) with
+        {
+            IssueDate = new DateTime(2024, 4, 23), DueDate = new DateTime(2024, 5, 7), VatDeductible = true, SplitPayment = false,
+        };
+
+        var problems = Rules.NotKept(115622, request, planned,
+            planned with { SplitPayment = true, VatExemption = "art. 113 ust. 1" });
+
+        Assert.Contains(problems, p => p.StartsWith("splitPayment: document 115622 was saved with WymagaPodzielonejPlatnosci true, but the plan showed false", StringComparison.Ordinal));
+        Assert.Contains(problems, p => p.StartsWith("vatExemptionReason: document 115622 was saved with PrzyczynaZwolnieniaVAT art. 113 ust. 1", StringComparison.Ordinal));
+        Assert.Empty(Rules.NotKept(115622, request, planned, planned));
     }
 
     [Fact]

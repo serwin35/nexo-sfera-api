@@ -53,8 +53,9 @@ public class DocumentDatesDto
 
     /// <summary>
     /// The supplier's other purchase invoices with the same supplier invoice number (<c>NumerZewnetrzny</c>, case and
-    /// whitespace ignored, any year), only those in branches the API key was granted. Active ones refuse the change with
-    /// 409; so does one in another branch, which is never listed (the 409 message only says that it exists).
+    /// whitespace ignored, any year), only those in branches the API key was granted. When the change moves the issue or
+    /// receipt year, an active one refuses with 409 unless <c>expectedDuplicateIds</c> lists them exactly; one in another
+    /// branch refuses too and is never listed. Otherwise they are warnings.
     /// </summary>
     public List<SupplierInvoiceDto> DuplicateInvoices { get; set; } = new();
 
@@ -120,6 +121,12 @@ public class DocumentDatesSnapshotDto
     /// payment's due date changes (Nexo rebuilds the settlement only on save). After the save: read back.
     /// </summary>
     public DateTime? SettlementDueDate { get; set; }
+
+    /// <summary>
+    /// true before the save when the payment's due date changes: <see cref="SettlementDueDate"/> is still the old value,
+    /// and Nexo rebuilds the settlement from the payment on save. The payable does not lose its due date.
+    /// </summary>
+    public bool SettlementDueDateRebuiltOnSave { get; set; }
 }
 
 /// <summary>One field that differs between before and after.</summary>
@@ -200,6 +207,15 @@ public class DocumentPeriodLockDto
 
     /// <summary><c>Do</c>: the accounting lock.</summary>
     public DateTime? Accounting { get; set; }
+
+    /// <summary>
+    /// The date Subiekt's lock follows for this document type (<c>RodzajDatyDlaBlokadyOkresu</c>): "entryDate" (data
+    /// otrzymania) or "issueDate" (data wystawienia oryginału); null when it could not be read. Only that date is checked.
+    /// </summary>
+    public string? FollowsDate { get; set; }
+
+    /// <summary>true when the lock or its date setting could not be read.</summary>
+    public bool Unreadable { get; set; }
 }
 
 /// <summary>Another purchase invoice of the supplier with the same supplier invoice number.</summary>

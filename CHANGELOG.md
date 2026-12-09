@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (2026-12-09) - `PUT /api/documents/{id}/dates`, third review
+- Settlement: with `dueDate`, a saved settlement due date (`Rozrachunek.TerminPlatnosci`) that differs from the saved
+  payment's goes into `notKept` (500). Before the save, `after.settlementDueDate` keeps the old value with
+  `settlementDueDateRebuiltOnSave: true` instead of null, and no warning is raised for it.
+- Period lock: read as a query (`BlokadyOkresowObrachunkowych().Dane.Wszystkie()`), so no row means no lock and only a
+  real read failure refuses. Nexo locks on one configured date per document type
+  (`IParametryDokumentow.RodzajDatyDlaBlokadyOkresu` → `DataDlaBlokadyOkresu.DataOtrzymania` / `DataOryginalu`); only
+  that date is checked, reported as `periodLock.followsDate`. A setting that cannot be read refuses when a Subiekt lock
+  is set. The new value stays strict; the old value in the locked period refuses unless `acceptOldDateInLockedPeriod:
+  true`, which adds a prominent `WARNING`.
+- Duplicates: refused (409) only when the change moves the issue or receipt year (the typo case); otherwise a warning.
+  `expectedDuplicateIds` that match exactly the visible active duplicates turn the refusal into a warning; ids that do not
+  match refuse. A duplicate in another branch refuses on a year move and cannot be confirmed; otherwise it is a generic
+  warning. Branch redaction unchanged.
+- VAT during the save: a VAT flag or exemption reason that changed in the save against the plan goes into `notKept`.
+- VAT note: "correction for 11/2024 (art. 86 ust. 13); whether a later period within the ust. 11 window is accepted is the
+  accountant's decision".
+- `RequestBranch.NotAccessible` documentation names the accepted exception: the dates endpoint may say that a duplicate
+  exists in another branch, never which.
+
 ### Security (2026-12-09) - `PUT /api/documents/{id}/dates`: duplicate check scoped to the key's branches
 - The duplicate supplier invoice number check read every branch and named the matches (id, number, supplier number) in
   `duplicateInvoices`, the 409 message and the warnings, so a key limited to some branches could learn of invoices in

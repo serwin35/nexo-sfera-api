@@ -38,8 +38,12 @@ public static class DocumentDatesRules
     /// <summary>The body fields; <c>GET /api/documents/capabilities</c> → <c>documentDatesFields</c>.</summary>
     public static readonly IReadOnlyList<string> SupportedFields = new[]
     {
-        "issueDate", "entryDate", "saleDate", "dueDate", "number", "expectedNumber", "acceptVatFlagChanges", "validateOnly"
+        "issueDate", "entryDate", "saleDate", "dueDate", "number", "expectedNumber", "acceptVatFlagChanges",
+        "acceptOldDateInLockedPeriod", "expectedDuplicateIds", "validateOnly"
     };
+
+    /// <summary>Most ids accepted in <c>expectedDuplicateIds</c>.</summary>
+    public const int MaxExpectedDuplicates = 50;
 
     /// <summary>Nexo's company currency in Poland; an invoice in another one is refused (its exchange rate follows the dates).</summary>
     public const string SystemCurrency = "PLN";
@@ -136,7 +140,10 @@ public static class DocumentDatesRules
     /// payments, corrections (KFZ), booking (<c>DokumentDoKsiegowania</c> status, result type, send status), trade
     /// transaction, Subiekt's period lock date (<c>BlokadaOkresowObrachunkowych.DoSubiekt</c>; Nexo refuses a document
     /// dated on or before it), linked documents, the accounting lock date (<c>Do</c>, a warning only), whether the lock
-    /// could not be read (a refusal), the settlement's due date, the supplier invoice number and the supplier.
+    /// could not be read (a refusal), the settlement's due date, the supplier invoice number and the supplier, and the date
+    /// Nexo's period lock follows for this document type (<see cref="LockDateField"/>: <c>entryDate</c> for
+    /// <c>DataDlaBlokadyOkresu.DataOtrzymania</c>, <c>issueDate</c> for <c>DataOryginalu</c>; read through
+    /// <c>IParametryDokumentow.RodzajDatyDlaBlokadyOkresu(IKonfiguracjaObowiazujaca)</c>) or that it could not be read.
     /// </summary>
     public sealed record DocumentFacts(
         int Id,
@@ -168,16 +175,18 @@ public static class DocumentDatesRules
         bool LockUnreadable = false,
         DateTime? SettlementDueDate = null,
         string? ExternalNumber = null,
-        int? SupplierId = null);
+        int? SupplierId = null,
+        string? LockDateField = null,
+        bool LockSettingUnreadable = false);
 
     /// <summary>
     /// The invoice's number and dates at one moment: before the change, after it (in memory), or saved. With the two VAT
     /// flags Nexo re-evaluates when the issue date of a purchase document changes (<c>DokumentPart.DataWydaniaWystawienia
     /// OfDokumentChanged</c> → <c>UstawZnacznikWymaganejPodzielonejPlatnosci</c>, <c>UstawVatPodlegaOdliczeniu</c>, IL):
     /// <c>Dokument.VatPodlegaOdliczeniu</c> and <c>WymagaPodzielonejPlatnosci</c>; null when not read. Also the numbering
-    /// counter (<c>Sygnatura.IdLicznika</c>), the settlement's due date (<c>Rozrachunek.TerminPlatnosci</c>; null in the
-    /// planned snapshot when the payment's due date changed, because Nexo rebuilds the settlement only on save) and the VAT
-    /// exemption reason (<c>PrzyczynaZwolnieniaVAT.Nazwa</c>).
+    /// counter (<c>Sygnatura.IdLicznika</c>), the settlement's due date (<c>Rozrachunek.TerminPlatnosci</c>; in the planned
+    /// snapshot still the old value, with <see cref="SettlementRebuiltOnSave"/> when the payment's due date changed,
+    /// because Nexo rebuilds the settlement only on save) and the VAT exemption reason (<c>PrzyczynaZwolnieniaVAT.Nazwa</c>).
     /// </summary>
     public sealed record Snapshot(
         string? Number,
@@ -192,7 +201,8 @@ public static class DocumentDatesRules
         bool? SplitPayment = null,
         int? Counter = null,
         DateTime? SettlementDueDate = null,
-        string? VatExemption = null);
+        string? VatExemption = null,
+        bool SettlementRebuiltOnSave = false);
 
     /// <summary>The snapshot of the facts, as read before the change.</summary>
     public static Snapshot Of(DocumentFacts facts) => new(
@@ -256,6 +266,22 @@ public static class DocumentDatesRules
             {
                 errors.Add("number: send it with the corrected date that moves the invoice into another numbering period " +
                            "(entryDate); the number stays otherwise.");
+            }
+        }
+
+        if (request.ExpectedDuplicateIds is { } expectedDuplicates)
+        {
+            if (expectedDuplicates.Count > MaxExpectedDuplicates)
+            {
+                errors.Add($"expectedDuplicateIds: at most {MaxExpectedDuplicates} ids.");
+            }
+            else if (expectedDuplicates.Any(i => i <= 0))
+            {
+                errors.Add("expectedDuplicateIds: every id must be greater than 0.");
+            }
+            else if (expectedDuplicates.Distinct().Count() != expectedDuplicates.Count)
+            {
+                errors.Add("expectedDuplicateIds: each id once.");
             }
         }
 
@@ -339,6 +365,11 @@ public static class DocumentDatesRules
         {
             errors.Add($"{name}: Nexo's period lock (BlokadaOkresowObrachunkowych) could not be read, so the dates cannot be " +
                        "checked against it; nothing was changed.");
+        }
+        else if (document.LockSettingUnreadable && document.LockDate != null)
+        {
+            errors.Add($"{name}: Nexo's setting for the date the period lock follows (RodzajDatyDlaBlokadyOkresu) could not be " +
+                       "read, so the dates cannot be checked against the lock; nothing was changed.");
         }
 
         if (!string.Equals(document.Currency, SystemCurrency, StringComparison.OrdinalIgnoreCase))
@@ -430,10 +461,69 @@ public static class DocumentDatesRules
             .ToList();
 
     /// <summary>
-    /// The 409 message: the visible active duplicates by number and id, and for a match in a branch the key was not
+    /// Whether the change moves the issue or the receipt date to another year: the year-typo case, where a second copy of
+    /// the invoice may hide and Nexo re-checks the supplier number's uniqueness in the new year.
+    /// </summary>
+    public static bool YearMoves(DocumentFacts document, DocumentDatesRequest request) =>
+        (request.IssueDate is DateTime issue && issue.Year != document.IssueDate?.Year)
+        || (request.EntryDate is DateTime entry && entry.Year != document.EntryDate.Year);
+
+    /// <summary>
+    /// What the duplicate check means for this request. When a year moves: a hidden active duplicate refuses (it cannot be
+    /// acknowledged), and visible active duplicates refuse unless <c>expectedDuplicateIds</c> lists exactly their ids;
+    /// <c>expectedDuplicateIds</c> that do not match refuse as well. Otherwise every duplicate is a warning. Returns the
+    /// refusal (409) or null, and the warnings; ids and numbers only for visible matches.
+    /// </summary>
+    public static (string? Refusal, List<string> Warnings) DuplicateDecision(
+        DocumentFacts document,
+        DocumentDatesRequest request,
+        DuplicateCheck check)
+    {
+        var warnings = CancelledDuplicates(check);
+        var visible = check.VisibleActive.Select(i => i.Id).OrderBy(i => i).ToList();
+        var expected = request.ExpectedDuplicateIds?.Distinct().OrderBy(i => i).ToList();
+        if (!YearMoves(document, request))
+        {
+            if (check.Blocks)
+            {
+                warnings.Add($"WARNING {DuplicateMessage(document, check, refused: false)}");
+            }
+
+            return (null, warnings);
+        }
+
+        if (check.HiddenActive)
+        {
+            return (DuplicateMessage(document, check, refused: true), warnings);
+        }
+
+        var matches = expected != null && expected.SequenceEqual(visible);
+        if (visible.Count > 0 && matches)
+        {
+            warnings.Add($"WARNING {DuplicateMessage(document, check, refused: false)} Accepted with expectedDuplicateIds.");
+            return (null, warnings);
+        }
+
+        if (visible.Count > 0)
+        {
+            return (DuplicateMessage(document, check, refused: true) +
+                    $" To go ahead anyway, send expectedDuplicateIds: [{string.Join(", ", visible)}].", warnings);
+        }
+
+        if (expected is { Count: > 0 })
+        {
+            return ($"expectedDuplicateIds: [{string.Join(", ", expected)}] does not match the duplicates of {Name(document)} " +
+                    "(there are none in the branches of this API key); nothing was changed.", warnings);
+        }
+
+        return (null, warnings);
+    }
+
+    /// <summary>
+    /// The duplicate message: the visible active duplicates by number and id, and for a match in a branch the key was not
     /// granted only that one exists there.
     /// </summary>
-    public static string DuplicateMessage(DocumentFacts document, DuplicateCheck check)
+    public static string DuplicateMessage(DocumentFacts document, DuplicateCheck check, bool refused = true)
     {
         var visible = check.VisibleActive;
         var found = new List<string>();
@@ -448,7 +538,9 @@ public static class DocumentDatesRules
         }
 
         return $"externalNumber: {Name(document)} has supplier invoice number \"{document.ExternalNumber?.Trim()}\", and " +
-               $"{string.Join("; ", found)}; settle which one is the real invoice before correcting its dates. Nothing was changed.";
+               $"{string.Join("; ", found)}; " + (refused
+                   ? "settle which one is the real invoice before correcting its dates. Nothing was changed."
+                   : "check that this is not the same invoice entered twice.");
     }
 
     /// <summary>What is said of a duplicate in a branch the API key was not granted: that it exists, nothing more.</summary>
@@ -756,7 +848,10 @@ public static class DocumentDatesRules
         }
 
         CheckDue(DueField, after.DueDate);
-        CheckDue(SettlementDueField, after.SettlementDueDate);
+        if (!after.SettlementRebuiltOnSave)
+        {
+            CheckDue(SettlementDueField, after.SettlementDueDate);
+        }
         return warnings;
     }
 
@@ -787,7 +882,10 @@ public static class DocumentDatesRules
         Check(SaleField, after.SaleDate, request.SaleDate.HasValue, DistantDays);
         Check(WarehouseField, after.WarehouseDate, false, DistantDays);
         Check(DueField, after.DueDate, request.DueDate.HasValue, DistantDueDays);
-        Check(SettlementDueField, after.SettlementDueDate, false, DistantDueDays);
+        if (!after.SettlementRebuiltOnSave)
+        {
+            Check(SettlementDueField, after.SettlementDueDate, false, DistantDueDays);
+        }
         return warnings;
     }
 
@@ -808,7 +906,8 @@ public static class DocumentDatesRules
     /// ("Dla dokumentów odbieranych ... jest to data otrzymania", Dokumentacja_bazy_danych_nexo) and the right to deduct
     /// arises no earlier than the period of receipt (art. 86 ust. 10b pkt 1 ustawy o VAT); the taxpayer may also deduct in
     /// one of the next three periods (art. 86 ust. 11), and after that only by correcting the declaration for the period
-    /// of the right or one of the three following ones (art. 86 ust. 13, within five years). Whether Nexo's JPK generator
+    /// of the right (art. 86 ust. 13, within five years); whether a later period within the ust. 11 window is accepted is
+    /// the accountant's decision. Whether Nexo's JPK generator
     /// takes exactly this date was not read from the SDK; the actual period of a filed JPK may differ when the accountant
     /// chose another one. <paramref name="today"/> decides whether the ust. 11 window (JPK_V7 for the fourth period, due
     /// on the 25th of the month after it) has passed.
@@ -833,12 +932,11 @@ public static class DocumentDatesRules
             var last = Period(period.AddMonths(3));
             var deadline = period.AddMonths(4).AddDays(24);
             impact.Notes.Add(today.Date > deadline
-                ? $"The invoice moves from VAT period {impact.PeriodBefore} to {impact.PeriodAfter}. Art. 86 ust. 11 allowed " +
-                  $"deducting its VAT in JPK_V7 for {impact.PeriodAfter} or one of the next three periods ({first} to {last}), " +
-                  $"the last one due {Day(deadline)}; that window has passed (today {Day(today)}). Deducting it now needs a " +
-                  $"JPK_V7 correction for {impact.PeriodAfter}, or for one of the three following periods ({first} to {last}), " +
-                  "under art. 86 ust. 11 and 13 (within five years). If the VAT was already deducted from the paper invoice, " +
-                  "Nexo only catches up with what was filed. The decision belongs to the accountant; the bridge does not make it."
+                ? $"The invoice moves from VAT period {impact.PeriodBefore} to {impact.PeriodAfter}. The art. 86 ust. 11 window " +
+                  $"({impact.PeriodAfter} to {last}, the last JPK_V7 due {Day(deadline)}) has passed (today {Day(today)}). " +
+                  $"Deducting its VAT now needs a correction for {impact.PeriodAfter} (art. 86 ust. 13); whether a later period " +
+                  $"within the ust. 11 window ({first} to {last}) is accepted is the accountant's decision. If the VAT was already " +
+                  "deducted from the paper invoice, Nexo only catches up with what was filed. The bridge decides nothing."
                 : $"The invoice moves from VAT period {impact.PeriodBefore} to {impact.PeriodAfter}. Its VAT may be deducted in " +
                   $"JPK_V7 for {impact.PeriodAfter} or one of the next three periods ({first} to {last}, art. 86 ust. 11); a " +
                   "period already filed without it needs a JPK_V7 correction. The decision belongs to the accountant; the " +
@@ -896,7 +994,33 @@ public static class DocumentDatesRules
                          $"{planned.Number ?? "(no number)"} before the save; check it in Subiekt.");
         }
 
+        if (request.DueDate.HasValue && saved.SettlementDueDate.HasValue && !SameDay(saved.SettlementDueDate, saved.DueDate))
+        {
+            problems.Add($"{SettlementDueField}: document {id} was saved with payment due date {Day(saved.DueDate)}, but its " +
+                         $"settlement (Rozrachunek.TerminPlatnosci) is due {Day(saved.SettlementDueDate)}; check the payable in Subiekt.");
+        }
+
+        // VAT changes Nexo made during the save that the plan (checked and, for the flags, acknowledged) did not show.
+        void Vat(string field, string nexoField, string? plannedValue, string? savedValue)
+        {
+            if (plannedValue != null && savedValue != null && plannedValue != savedValue)
+            {
+                problems.Add($"{field}: document {id} was saved with {nexoField} {savedValue}, but the plan showed {plannedValue}; " +
+                             "Nexo changed it during the save. Check it in Subiekt.");
+            }
+        }
+
+        Vat("vatDeductible", "VatPodlegaOdliczeniu", Flag(planned.VatDeductible), Flag(saved.VatDeductible));
+        Vat("splitPayment", "WymagaPodzielonejPlatnosci", Flag(planned.SplitPayment), Flag(saved.SplitPayment));
+        if (planned.VatExemption != saved.VatExemption)
+        {
+            problems.Add($"vatExemptionReason: document {id} was saved with PrzyczynaZwolnieniaVAT {saved.VatExemption ?? "(none)"}, " +
+                         $"but the plan showed {planned.VatExemption ?? "(none)"}; Nexo changed it during the save. Check it in Subiekt.");
+        }
+
         return problems;
+
+        static string? Flag(bool? value) => value == null ? null : value.Value ? "true" : "false";
     }
 
     /// <summary>The saved values could not be read back.</summary>
@@ -997,15 +1121,61 @@ public static class DocumentDatesRules
             }
         }
 
-        if (document.LockDate is DateTime locked)
+        // Nexo locks on one configured date (RodzajDatyDlaBlokadyOkresu), not on every date: only that one is checked.
+        if (document.LockDate is DateTime locked && document.LockDateField is { } lockField)
         {
-            foreach (var (field, date) in TouchedDates(document, request).Where(t => t.Date <= locked.Date))
+            foreach (var (field, date) in NewDates(document, request).Where(t => t.Field == lockField && t.Date <= locked.Date))
             {
-                errors.Add($"{field}: {Day(date)} is in a locked period (Nexo's period lock is {Day(locked)}); unlock it in Nexo first.");
+                errors.Add($"{field}: the new date {Day(date)} is in a locked period (Nexo's period lock is {Day(locked)}); unlock it in Nexo first.");
+            }
+
+            if (!request.AcceptOldDateInLockedPeriod)
+            {
+                foreach (var (field, date) in OldDates(document, request).Where(t => t.Field == lockField && t.Date <= locked.Date))
+                {
+                    errors.Add($"{field}: the current date {Day(date)} is in a locked period (Nexo's period lock is {Day(locked)}). " +
+                               "Moving a wrong date out of a closed period changes that period's records; send " +
+                               "acceptOldDateInLockedPeriod: true once the accountant agrees, or unlock it in Nexo.");
+                }
             }
         }
 
         return errors;
+    }
+
+    /// <summary>
+    /// The prominent warnings when <c>acceptOldDateInLockedPeriod</c> lets a date leave the locked period: one per date.
+    /// </summary>
+    public static List<string> OldDatesInLockedPeriod(DocumentFacts document, DocumentDatesRequest request) =>
+        document.LockDate is DateTime locked && document.LockDateField is { } lockField && request.AcceptOldDateInLockedPeriod
+            ? OldDates(document, request)
+                .Where(t => t.Field == lockField && t.Date <= locked.Date)
+                .Select(t => $"WARNING {t.Field}: the current date {Day(t.Date)} lies in the period locked up to {Day(locked)} " +
+                             "(accepted with acceptOldDateInLockedPeriod). Moving it changes the records of a closed period: " +
+                             "registers, JPK_V7 and reports for that period may no longer match what was filed.")
+                .ToList()
+            : new List<string>();
+
+    /// <summary>The new value of every header date the request changes.</summary>
+    private static List<(string Field, DateTime Date)> NewDates(DocumentFacts document, DocumentDatesRequest request) =>
+        Changed(document, request).Select(c => (c.Field, c.New)).ToList();
+
+    /// <summary>The current value of every header date the request changes.</summary>
+    private static List<(string Field, DateTime Date)> OldDates(DocumentFacts document, DocumentDatesRequest request) =>
+        Changed(document, request).Where(c => c.Old.HasValue).Select(c => (c.Field, c.Old!.Value)).ToList();
+
+    private static List<(string Field, DateTime New, DateTime? Old)> Changed(DocumentFacts document, DocumentDatesRequest request)
+    {
+        var changed = new List<(string Field, DateTime New, DateTime? Old)>();
+        void Add(string field, DateTime? requested, DateTime? current)
+        {
+            if (requested is DateTime value && !SameDay(value, current)) changed.Add((field, value.Date, current?.Date));
+        }
+
+        Add(IssueField, request.IssueDate, document.IssueDate);
+        Add(EntryField, request.EntryDate, document.EntryDate);
+        Add(SaleField, request.SaleDate, document.SaleDate);
+        return changed;
     }
 
     /// <summary>The old and new value of every header date the request changes.</summary>
