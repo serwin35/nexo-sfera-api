@@ -1,20 +1,22 @@
 using System.Text.Json;
 using NexoSferaApi.Models.Requests;
 using Xunit;
+using Payment = NexoSferaApi.Helpers.RequestedPaymentRules;
 using Rules = NexoSferaApi.Helpers.PurchaseInvoiceFromReceiptsRules;
 
 namespace NexoSferaApi.Tests;
 
 /// <summary>
-/// A purchase invoice (FZ) is filled from saved PZ only when they are one supplier's, unrealized, in PLN, and the filled
-/// invoice realizes exactly their lines with the requested header, payment and total; anything else is refused before Nexo
-/// is asked to save.
+/// A purchase invoice (FZ) is filled from saved PZ only when they are one supplier's, open to invoicing, uncorrected,
+/// unlinked, in PLN, and the filled invoice realizes exactly their lines with the requested header, payment and amounts;
+/// anything else is refused before Nexo is asked to save.
 /// </summary>
 public sealed class PurchaseInvoiceFromReceiptsRulesTests
 {
     private static readonly string[] NoBranches = Array.Empty<string>();
+    private static readonly DateTime Today = new(2026, 12, 9);
 
-    /// <summary>PZ MG/2023/12/146 of BEHAPEX II, F/000252/12/23, 2140.20 gross, two lines.</summary>
+    /// <summary>PZ MG/2023/12/146 of BEHAPEX II, F/000252/12/23, 2140.20 gross, two lines, open to invoicing.</summary>
     private static Rules.ReceiptFacts Receipt(
         int id = 146,
         string symbol = "PZ",
@@ -24,58 +26,102 @@ public sealed class PurchaseInvoiceFromReceiptsRulesTests
         string? currency = "PLN",
         IReadOnlyList<Rules.ReceiptPosition>? positions = null,
         IReadOnlyList<Rules.LinkedDocument>? realizedBy = null,
-        IReadOnlyList<Rules.LinkedDocument>? related = null) =>
+        IReadOnlyList<Rules.LinkedDocument>? related = null,
+        Rules.LinkedDocument? linked = null,
+        IReadOnlyList<Rules.LinkedDocument>? associated = null,
+        IReadOnlyList<Rules.LinkedDocument>? corrections = null,
+        bool invoiceable = true) =>
         new(id, symbol, $"{symbol} MG/2023/12/{id}", new DateTime(2023, 12, 29), "F/000252/12/23", supplierId, "[BAX] BEHAPEX II",
             warehouseId, "MG", branch, currency, 1740.00m, 2140.20m,
             positions ?? new[] { new Rules.ReceiptPosition(id * 10 + 1, 7001, 10m), new Rules.ReceiptPosition(id * 10 + 2, 7002, 2m) },
             realizedBy ?? Array.Empty<Rules.LinkedDocument>(),
-            related ?? Array.Empty<Rules.LinkedDocument>());
+            related ?? Array.Empty<Rules.LinkedDocument>(),
+            linked,
+            associated ?? Array.Empty<Rules.LinkedDocument>(),
+            corrections ?? Array.Empty<Rules.LinkedDocument>(),
+            invoiceable ? new DateTime(2024, 1, 28) : null);
 
+    /// <summary>A request that may be saved: invoice number and expected gross included.</summary>
     private static PurchaseInvoiceFromReceiptsRequest Request(Action<PurchaseInvoiceFromReceiptsRequest>? change = null)
     {
         var request = new PurchaseInvoiceFromReceiptsRequest
         {
             ReceiptIds = new List<int> { 146 },
             IssueDate = new DateTime(2023, 12, 28),
+            ExternalNumber = "F/000252/12/23",
             PaymentMethod = "Przelew",
             DueDate = new DateTime(2024, 1, 11),
+            ExpectedTotalGross = 2140.20m,
         };
         change?.Invoke(request);
         return request;
     }
+
+    private static List<string> Check(PurchaseInvoiceFromReceiptsRequest request) => Rules.CheckRequest(request, Today);
 
     [Fact]
     public void TheMigratorsRequestPasses()
     {
         var request = Request(r =>
         {
-            r.ExternalNumber = "F/000252/12/23";
             r.EntryDate = new DateTime(2023, 12, 29);
-            r.ExpectedTotalGross = 2140.20m;
+            r.ExpectedAmountToPay = 2140.20m;
+            r.Tolerance = 0.01m;
             r.AdditionalItems = new List<PurchaseInvoiceAdditionalItem>
             {
                 new() { ProductSymbol = "TRANSPORT", Quantity = 1, PriceNet = 25m, VatRate = "23" },
             };
         });
 
-        Assert.Empty(Rules.CheckRequest(request));
+        Assert.Empty(Check(request));
     }
 
     [Fact]
     public void AnEmptyRequestNamesEveryMissingField()
     {
-        var errors = Rules.CheckRequest(new PurchaseInvoiceFromReceiptsRequest());
+        var errors = Check(new PurchaseInvoiceFromReceiptsRequest());
 
         Assert.Contains("receiptIds: name at least one PZ.", errors);
         Assert.Contains("issueDate: required (the supplier's invoice date).", errors);
         Assert.Contains("paymentMethodId, paymentMethod: send one of them (a deferred purchase form, e.g. Przelew).", errors);
         Assert.Contains("dueDate, dueDays: send one of them.", errors);
+        Assert.Contains("externalNumber: required to save (the supplier's invoice number; a second FZ with it is refused).", errors);
+        Assert.Contains(errors, e => e.StartsWith("expectedTotalGross, expectedAmountToPay: send at least one to save", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AValidateOnlyRequestMayLeaveOutTheInvoiceNumberAndTheAmounts()
+    {
+        var errors = Check(Request(r =>
+        {
+            r.ValidateOnly = true;
+            r.ExternalNumber = null;
+            r.ExpectedTotalGross = null;
+        }));
+
+        Assert.Empty(errors);
+    }
+
+    [Fact]
+    public void DatesAfterTodayAndAnEntryBeforeTheIssueAreRefused()
+    {
+        var errors = Check(Request(r =>
+        {
+            r.IssueDate = new DateTime(2026, 12, 10);
+            r.EntryDate = new DateTime(2026, 12, 1);
+            r.SaleDate = new DateTime(2026, 12, 11);
+        }));
+
+        Assert.Contains("issueDate: 2026-12-10 is after today (2026-12-09).", errors);
+        Assert.Contains("entryDate: 2026-12-01 is before the issue date 2026-12-10; an invoice is entered on or after its date.", errors);
+        Assert.Contains("saleDate: 2026-12-11 is after today (2026-12-09).", errors);
+        Assert.Empty(Check(Request(r => r.IssueDate = Today)));
     }
 
     [Fact]
     public void RepeatedAndForeignIdsAreRefused()
     {
-        var errors = Rules.CheckRequest(Request(r =>
+        var errors = Check(Request(r =>
         {
             r.ReceiptIds = new List<int> { 146, 146, 0 };
             r.MainReceiptId = 9;
@@ -95,6 +141,7 @@ public sealed class PurchaseInvoiceFromReceiptsRulesTests
             {
                 ["documentNumber"] = JsonDocument.Parse("12").RootElement,
                 ["branchSymbol"] = JsonDocument.Parse("\"IT\"").RootElement,
+                ["totalGrossTolerance"] = JsonDocument.Parse("0.01").RootElement,
             };
             r.AdditionalItems = new List<PurchaseInvoiceAdditionalItem>
             {
@@ -106,17 +153,18 @@ public sealed class PurchaseInvoiceFromReceiptsRulesTests
             };
         });
 
-        var errors = Rules.CheckRequest(request);
+        var errors = Check(request);
 
         Assert.Contains("branchSymbol: not applied by this endpoint.", errors);
         Assert.Contains("documentNumber: not applied by this endpoint.", errors);
+        Assert.Contains("totalGrossTolerance: not applied by this endpoint.", errors);
         Assert.Contains("additionalItems[0].priceGross: not applied by this endpoint.", errors);
     }
 
     [Fact]
     public void AnAdditionalItemNeedsOneProductAPositiveQuantityAPriceAndARate()
     {
-        var errors = Rules.CheckRequest(Request(r => r.AdditionalItems = new List<PurchaseInvoiceAdditionalItem>
+        var errors = Check(Request(r => r.AdditionalItems = new List<PurchaseInvoiceAdditionalItem>
         {
             new() { ProductId = 5, ProductSymbol = "X", Quantity = 0, PriceNet = 1.234m },
         }));
@@ -128,19 +176,19 @@ public sealed class PurchaseInvoiceFromReceiptsRulesTests
     }
 
     [Fact]
-    public void AToleranceNeedsAnExpectedTotalAndAMaximum()
+    public void AToleranceNeedsAnExpectedAmountAndAMaximum()
     {
-        Assert.Contains("totalGrossTolerance: applies only with expectedTotalGross.",
-            Rules.CheckRequest(Request(r => r.TotalGrossTolerance = 0.01m)));
-        Assert.Contains("totalGrossTolerance: must be between 0.00 and 10.00.",
-            Rules.CheckRequest(Request(r => { r.ExpectedTotalGross = 100m; r.TotalGrossTolerance = 11m; })));
+        Assert.Contains("tolerance: applies only with expectedTotalGross or expectedAmountToPay.",
+            Check(Request(r => { r.ValidateOnly = true; r.ExpectedTotalGross = null; r.Tolerance = 0.01m; })));
+        Assert.Contains("tolerance: must be between 0.00 and 10.00.", Check(Request(r => r.Tolerance = 11m)));
+        Assert.Empty(Check(Request(r => { r.ExpectedTotalGross = null; r.ExpectedAmountToPay = 1740m; r.Tolerance = 0.02m; })));
     }
 
     [Fact]
     public void AnExternalNumberLongerThanNexoKeepsIsRefused()
     {
         Assert.Contains("externalNumber: at most 64 characters (Dokument.NumerZewnetrzny).",
-            Rules.CheckRequest(Request(r => r.ExternalNumber = new string('F', 65))));
+            Check(Request(r => r.ExternalNumber = new string('F', 65))));
     }
 
     [Fact]
@@ -165,14 +213,37 @@ public sealed class PurchaseInvoiceFromReceiptsRulesTests
     }
 
     [Fact]
-    public void AReceiptLinkedToAnInvoiceIsRefusedEvenWithoutRealization()
+    public void AReceiptLinkedOrAssociatedToAnInvoiceIsRefusedEvenWithoutRealization()
     {
-        var (_, errors) = Rules.CheckReceipts(new[] { 146 },
+        var (_, related) = Rules.CheckReceipts(new[] { 146 },
             new[] { Receipt(related: new[] { new Rules.LinkedDocument(9002, "FZ", "FZ 2023/04/1"), new Rules.LinkedDocument(9003, "WZ", "WZ 1") }) },
             NoBranches);
+        var (_, associated) = Rules.CheckReceipts(new[] { 146 },
+            new[] { Receipt(associated: new[] { new Rules.LinkedDocument(9004, "FZ", "FZ 2023/05/2"), new Rules.LinkedDocument(9005, "PW", "PW 3") }) },
+            NoBranches);
 
-        var error = Assert.Single(errors);
-        Assert.Contains("is already linked to FZ 2023/04/1 (id 9002)", error);
+        Assert.Contains("is already linked to FZ 2023/04/1 (id 9002)", Assert.Single(related));
+        Assert.Contains("is already linked to FZ 2023/05/2 (id 9004)", Assert.Single(associated));
+    }
+
+    [Fact]
+    public void AReceiptWithALinkedDocumentACorrectionOrNoInvoicingDeadlineIsRefused()
+    {
+        var (_, errors) = Rules.CheckReceipts(new[] { 146, 147, 148 },
+            new[]
+            {
+                Receipt(linked: new Rules.LinkedDocument(9006, "FZ", "FZ 2023/12/9")),
+                Receipt(id: 147, corrections: new[] { new Rules.LinkedDocument(9007, "KPZ", "KPZ MG/2024/01/1") }),
+                Receipt(id: 148, invoiceable: false),
+            },
+            NoBranches);
+
+        Assert.Contains("receiptIds: PZ MG/2023/12/146 (id 146) already has a linked document (FZ 2023/12/9 (id 9006), DokumentPowiazany); " +
+                        "Nexo's fill skips such a PZ.", errors);
+        Assert.Contains("receiptIds: PZ MG/2023/12/147 (id 147) is corrected by KPZ MG/2024/01/1 (id 9007); corrected PZ are not supported yet " +
+                        "(Nexo would realize the correction's lines, not the PZ's).", errors);
+        Assert.Contains("receiptIds: PZ MG/2023/12/148 (id 148) has no invoicing deadline (DokumentPZ.TerminFakturowania), so Nexo refuses " +
+                        "to invoice it (DokumentNiePodlegaFakturowaniu); this endpoint does not set it.", errors);
     }
 
     [Fact]
@@ -262,6 +333,21 @@ public sealed class PurchaseInvoiceFromReceiptsRulesTests
     }
 
     [Fact]
+    public void TheRealizedLineIsTakenFromTheRecordNeverTheRecordsOwnId()
+    {
+        // RealizacjaPozycji: the navigation when loaded, else the key; the record's own id never enters (it is not passed).
+        var ids = Rules.RealizedLineIds(new[]
+        {
+            new Rules.RealizationRef(1461, 0),
+            new Rules.RealizationRef(null, 1462),
+            new Rules.RealizationRef(1461, 1461),
+            new Rules.RealizationRef(null, 0),
+        });
+
+        Assert.Equal(new[] { 1461, 1462 }, ids);
+    }
+
+    [Fact]
     public void LinesRealizingEveryReceiptLineOnceAndAnAdditionalLinePass()
     {
         var receipts = new[] { Receipt(), Receipt(id: 147) };
@@ -271,10 +357,7 @@ public sealed class PurchaseInvoiceFromReceiptsRulesTests
             new Rules.LineFacts(5, 9000, "TRANSPORT", 1m, Array.Empty<int>(), true),
         };
 
-        var (matchedBy, errors) = Rules.CheckRealization(receipts, lines, additionalRequested: 1);
-
-        Assert.Equal(Rules.MatchedByLinks, matchedBy);
-        Assert.Empty(errors);
+        Assert.Empty(Rules.CheckRealization(receipts, lines, additionalRequested: 1));
     }
 
     [Fact]
@@ -282,7 +365,7 @@ public sealed class PurchaseInvoiceFromReceiptsRulesTests
     {
         var lines = new[] { Line(1, 7001, 10m, 1461), Line(2, 7001, 10m, 1461), Line(3, 7003, 1m, 9999) };
 
-        var (_, errors) = Rules.CheckRealization(new[] { Receipt() }, lines, additionalRequested: 0);
+        var errors = Rules.CheckRealization(new[] { Receipt() }, lines, additionalRequested: 0);
 
         Assert.Contains("lines: line 3 (P7003) realizes line 9999 of a document that was not requested.", errors);
         Assert.Contains("lines: line 1461 of PZ MG/2023/12/146 (id 146) is on invoice lines 1, 2.", errors);
@@ -290,43 +373,60 @@ public sealed class PurchaseInvoiceFromReceiptsRulesTests
     }
 
     [Fact]
-    public void WithoutLinksInMemoryTheLinesAreMatchedByProductAndQuantity()
+    public void LinesWithoutRealizationRecordsAreRefusedNeverMatchedOtherwise()
     {
-        var match = new[] { Line(1, 7002, 2m), Line(2, 7001, 10m) };
-        var differ = new[] { Line(1, 7001, 10m), Line(2, 7002, 3m) };
+        // Same products and quantities as the PZ, but no links: an FZ saved like this would escape the realized-PZ guard.
+        var errors = Rules.CheckRealization(new[] { Receipt() }, new[] { Line(1, 7002, 2m), Line(2, 7001, 10m) }, additionalRequested: 0);
 
-        var (matchedBy, errors) = Rules.CheckRealization(new[] { Receipt() }, match, additionalRequested: 0);
-        var (_, differErrors) = Rules.CheckRealization(new[] { Receipt() }, differ, additionalRequested: 0);
+        Assert.Contains("lines: line 1 (P7002) realizes no receipt line.", errors);
+        Assert.Contains("lines: line 2 (P7001) realizes no receipt line.", errors);
+        Assert.Contains("lines: line 1461 of PZ MG/2023/12/146 (id 146) is not on the invoice.", errors);
+    }
 
-        Assert.Equal(Rules.MatchedByProductAndQuantity, matchedBy);
-        Assert.Empty(errors);
-        Assert.Equal(new[] { "lines: the invoice has 2 line(s) from the receipts, which do not match their 2 line(s) by product and quantity." }, differErrors);
+    [Fact]
+    public void ALineWithoutLinksAmongLinkedLinesIsRefused()
+    {
+        var errors = Rules.CheckRealization(new[] { Receipt() },
+            new[] { Line(1, 7001, 10m, 1461), Line(2, 7002, 2m, 1462), Line(3, 7003, 1m) }, additionalRequested: 0);
+
+        Assert.Equal(new[] { "lines: line 3 (P7003) realizes no receipt line." }, errors);
+    }
+
+    [Fact]
+    public void AnAdditionalLineThatRealizesSomethingIsRefused()
+    {
+        var errors = Rules.CheckRealization(new[] { Receipt() },
+            new[] { Line(1, 7001, 10m, 1461), new Rules.LineFacts(2, 9000, "TRANSPORT", 1m, new[] { 1462 }, true) },
+            additionalRequested: 1);
+
+        Assert.Contains("lines: additional line 2 (TRANSPORT) realizes a receipt line.", errors);
+        Assert.Contains("lines: line 1462 of PZ MG/2023/12/146 (id 146) is not on the invoice.", errors);
     }
 
     [Fact]
     public void AnAdditionalLineCountOtherThanRequestedIsRefused()
     {
-        var (_, errors) = Rules.CheckRealization(new[] { Receipt() }, new[] { Line(1, 7001, 10m, 1461), Line(2, 7002, 2m, 1462) }, additionalRequested: 1);
+        var errors = Rules.CheckRealization(new[] { Receipt() }, new[] { Line(1, 7001, 10m, 1461), Line(2, 7002, 2m, 1462) }, additionalRequested: 1);
 
         Assert.Equal(new[] { "lines: 0 additional line(s) on the invoice, 1 requested." }, errors);
     }
 
     [Fact]
-    public void TheHeaderMustCarryTheReceiptsBranchSupplierAndTheRequestedFields()
+    public void TheHeaderMustCarryTheReceiptsBranchSupplierWarehouseAndTheRequestedFields()
     {
         var request = Request(r =>
         {
-            r.ExternalNumber = "F/000252/12/23";
             r.TradeTransactionSymbol = "WNT";
             r.SaleDate = new DateTime(2023, 12, 27);
         });
-        var header = new Rules.HeaderFacts("IT", 502, "PLN", "KRAJ", "F/252", new DateTime(2023, 12, 29),
+        var header = new Rules.HeaderFacts("IT", 502, 2, "PLN", "KRAJ", "F/252", new DateTime(2023, 12, 29),
             new DateTime(2023, 12, 30), new DateTime(2023, 12, 29));
 
-        var errors = Rules.CheckHeader(header, request, Receipt());
+        var errors = Rules.CheckHeader(header, request, Receipt(), Today);
 
         Assert.Contains("branch: Nexo put the invoice in branch IT, its receipts are in branch DMs.", errors);
         Assert.Contains("supplier: the invoice is for supplier 502, its receipts for 501.", errors);
+        Assert.Contains("warehouse: the invoice is in warehouse 2, its receipts in MG (1).", errors);
         Assert.Contains("tradeTransactionSymbol: Nexo holds KRAJ, the request WNT.", errors);
         Assert.Contains("externalNumber: Nexo holds \"F/252\", the request \"F/000252/12/23\".", errors);
         Assert.Contains("issueDate: Nexo holds 2023-12-29, the request 2023-12-28.", errors);
@@ -337,35 +437,73 @@ public sealed class PurchaseInvoiceFromReceiptsRulesTests
     [Fact]
     public void AMatchingHeaderPasses()
     {
-        var header = new Rules.HeaderFacts("DMs", 501, "PLN", "KRAJ", null, new DateTime(2023, 12, 28),
+        var header = new Rules.HeaderFacts("DMs", 501, 1, "PLN", "KRAJ", "F/000252/12/23", new DateTime(2023, 12, 28),
             new DateTime(2023, 12, 28), new DateTime(2023, 12, 29));
 
-        Assert.Empty(Rules.CheckHeader(header, Request(), Receipt()));
+        Assert.Empty(Rules.CheckHeader(header, Request(), Receipt(), Today));
     }
 
     [Fact]
-    public void TheTotalMustBeWithinTheTolerance()
+    public void AReceiptWithoutABranchLeavesTheInvoicesBranchToNexo()
     {
-        Assert.Equal(((decimal?)null, (string?)null), Rules.CheckTotal(null, null, 966.41m));
-        Assert.Equal(((decimal?)0m, (string?)null), Rules.CheckTotal(966.41m, null, 966.41m));
-        Assert.Equal(((decimal?)-0.01m, (string?)null), Rules.CheckTotal(966.41m, 0.01m, 966.40m));
+        var header = new Rules.HeaderFacts("DMs", 501, 1, "PLN", null, "F/000252/12/23", new DateTime(2023, 12, 28),
+            new DateTime(2023, 12, 28), new DateTime(2023, 12, 29));
 
-        var (difference, refusal) = Rules.CheckTotal(1010.69m, null, 966.41m);
+        Assert.Empty(Rules.CheckHeader(header, Request(), Receipt(branch: null), Today));
+    }
+
+    [Fact]
+    public void ASaleDateNexoFilledAfterTodayIsRefused()
+    {
+        var header = new Rules.HeaderFacts("DMs", 501, 1, "PLN", null, "F/000252/12/23", new DateTime(2023, 12, 28),
+            new DateTime(2023, 12, 28), new DateTime(2026, 12, 10));
+
+        Assert.Equal(new[] { "saleDate: Nexo filled 2026-12-10, after today (2026-12-09); send saleDate." },
+            Rules.CheckHeader(header, Request(), Receipt(), Today));
+    }
+
+    [Fact]
+    public void AnInvoiceNumberTheSupplierAlreadyHasIsRefused()
+    {
+        var invoices = new[]
+        {
+            new Rules.SupplierInvoice(9010, "FZ 2024/01/3", "f/000252/12/23 "),
+            new Rules.SupplierInvoice(9011, "FZ 2024/01/4", "F/000253/12/23"),
+        };
+
+        Assert.Equal("externalNumber: the supplier already has FZ 2024/01/3 (id 9010) with invoice number \"F/000252/12/23\"; nothing was saved.",
+            Rules.DuplicateInvoice(invoices, " F/000252/12/23"));
+        Assert.Equal("externalNumber: the supplier already has FZ 2024/01/4 (id 9011) with invoice number \"F/000253/12/23\"; nothing was saved.",
+            Rules.DuplicateInvoice(invoices, "F/000253/12/23"));
+        Assert.Null(Rules.DuplicateInvoice(invoices, "F/000254/12/23"));
+        Assert.Null(Rules.DuplicateInvoice(invoices, null));
+    }
+
+    [Fact]
+    public void EachAmountMustBeWithinTheTolerance()
+    {
+        Assert.Equal(((decimal?)null, (string?)null), Rules.CheckAmount("expectedTotalGross", "gross", null, null, 966.41m));
+        Assert.Equal(((decimal?)0m, (string?)null), Rules.CheckAmount("expectedTotalGross", "gross", 966.41m, null, 966.41m));
+        Assert.Equal(((decimal?)-0.01m, (string?)null), Rules.CheckAmount("expectedAmountToPay", "to pay", 966.41m, 0.01m, 966.40m));
+
+        var (difference, refusal) = Rules.CheckAmount("expectedTotalGross", "gross", 1010.69m, null, 966.41m);
 
         Assert.Equal(-44.28m, difference);
         Assert.StartsWith("expectedTotalGross: Nexo's invoice comes to 966.41 gross, expected 1010.69 (difference -44.28, tolerance 0.00); nothing was saved.", refusal);
+        Assert.Contains("Corrected PZ (KPZ) are not supported yet.", refusal);
+        Assert.DoesNotContain("correction first", refusal);
     }
 
     [Fact]
     public void LinesFromTheReceiptsAreComparedWithTheReceiptTotals()
     {
         Assert.Empty(Rules.TotalWarnings(1740m, 2140.20m, 1740m, 2140.20m));
-        var warnings = Rules.TotalWarnings(1740m, 2140.20m, 1740m, 2140.19m);
-
         Assert.Equal(new[]
         {
             "The lines from the receipts come to 2140.19 gross, the receipts to 2140.20 gross (VAT counted on the invoice's totals, not line by line).",
-        }, warnings);
+        }, Rules.TotalWarnings(1740m, 2140.20m, 1740m, 2140.19m));
+        Assert.Equal(new[] { "The lines from the receipts come to 1739.99 net, the receipts to 1740.00 net." },
+            Rules.TotalWarnings(1740m, 2140.20m, 1739.99m, 2140.20m));
     }
 
     [Fact]
@@ -384,14 +522,46 @@ public sealed class PurchaseInvoiceFromReceiptsRulesTests
     {
         var form = Rules.PaymentForm(new Rules.PurchaseForm(2, "Przelew", true, true, true, null));
         var request = Rules.PaymentRequest(Request());
-        var deferred = new NexoSferaApi.Helpers.RequestedPaymentRules.Added(2, NexoSferaApi.Helpers.RequestedPaymentRules.Deferred,
-            2140.20m, new DateTime(2024, 1, 11), 14);
+        var deferred = new Payment.Added(2, Payment.Deferred, 2140.20m, new DateTime(2024, 1, 11), 14);
 
-        Assert.Empty(NexoSferaApi.Helpers.RequestedPaymentRules.CheckBeforeSave(new[] { deferred }, form, request, 2140.20m));
+        Assert.Empty(Payment.CheckBeforeSave(new[] { deferred }, form, request, 2140.20m));
         Assert.Contains("dueDate: Nexo holds 2024-01-12, the request 2024-01-11.",
-            NexoSferaApi.Helpers.RequestedPaymentRules.CheckBeforeSave(new[] { deferred with { DueDate = new DateTime(2024, 1, 12) } }, form, request, 2140.20m));
+            Payment.CheckBeforeSave(new[] { deferred with { DueDate = new DateTime(2024, 1, 12) } }, form, request, 2140.20m));
+    }
+
+    [Fact]
+    public void TheWriterNeverReservesANumber()
+    {
+        // The number before the save is predicted (PodajPrzewidywanyNumer); nothing may reserve one (comments aside).
+        var path = Path.Combine(SourceRoot(), "Helpers", "PurchaseInvoiceFromReceipts.cs");
+        var code = string.Join("\n", File.ReadAllLines(path).Where(line => !line.TrimStart().StartsWith("//", StringComparison.Ordinal)));
+        foreach (var forbidden in new[] { "Zarezerwuj", "ZatwierdzRezerwacje", "ZwolnijNumer", "SaveChanges", "PodajPodgladNumeru" })
+        {
+            Assert.False(code.Contains(forbidden, StringComparison.Ordinal), $"PurchaseInvoiceFromReceipts.cs mentions {forbidden}");
+        }
+
+        Assert.Contains("PodajPrzewidywanyNumer", code);
     }
 
     private static Rules.LineFacts Line(int number, int productId, decimal quantity, params int[] realized) =>
         new(number, productId, $"P{productId}", quantity, realized, false);
+
+    private static string SourceRoot()
+    {
+        var configured = Environment.GetEnvironmentVariable("NEXO_SOURCE_ROOT");
+        if (!string.IsNullOrWhiteSpace(configured))
+        {
+            return configured;
+        }
+
+        for (var current = new DirectoryInfo(AppContext.BaseDirectory); current is not null; current = current.Parent)
+        {
+            if (File.Exists(Path.Combine(current.FullName, "src", "NexoSferaApi.csproj")))
+            {
+                return Path.Combine(current.FullName, "src");
+            }
+        }
+
+        throw new DirectoryNotFoundException("src/NexoSferaApi.csproj not found above the test binaries; set NEXO_SOURCE_ROOT.");
+    }
 }

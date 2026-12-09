@@ -75,6 +75,17 @@ public sealed class PurchaseInvoiceFromReceiptsContractTests(NexoApiFactory fact
         Assert.Contains("additionalItems[0].vatRate: required", json);
     }
 
+    [Fact]
+    public async Task ASaveWithoutTheInvoiceNumberOrAnExpectedAmountIsRefusedBeforeNexo()
+    {
+        var response = await Post("{\"receiptIds\":[146],\"issueDate\":\"2023-12-28\",\"paymentMethod\":\"Przelew\",\"dueDays\":14}");
+        var json = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("externalNumber: required to save", json);
+        Assert.Contains("expectedTotalGross, expectedAmountToPay: send at least one to save", json);
+    }
+
     private Task<HttpResponseMessage> Post(string json) =>
         Client().PostAsync(Path, new StringContent(json, Encoding.UTF8, "application/json"));
 

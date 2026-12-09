@@ -21,8 +21,8 @@ public static class PurchaseInvoiceFromReceiptsRules
     /// <summary>Optional request fields, so a client can tell this bridge applies them.</summary>
     public static readonly IReadOnlyList<string> SupportedOptions = new[]
     {
-        "entryDate", "saleDate", "externalNumber", "tradeTransactionSymbol", "additionalItems", "expectedTotalGross",
-        "totalGrossTolerance", "notes", "validateOnly"
+        "mainReceiptId", "entryDate", "saleDate", "tradeTransactionSymbol", "additionalItems", "expectedTotalGross",
+        "expectedAmountToPay", "tolerance", "notes", "validateOnly"
     };
 
     public const int MaxReceipts = 50;
@@ -42,7 +42,12 @@ public static class PurchaseInvoiceFromReceiptsRules
     /// <summary>One line of a PZ: the line, its product and its quantity.</summary>
     public sealed record ReceiptPosition(int Id, int? ProductId, decimal Quantity);
 
-    /// <summary>A requested PZ as Nexo holds it, read in SQL.</summary>
+    /// <summary>
+    /// A requested PZ as Nexo holds it, read in SQL. <see cref="Linked"/>: its <c>DokumentPowiazany</c> (the fill sets it
+    /// on the PZ it invoices and skips a PZ that has one). <see cref="Associated"/>: documents associated with it
+    /// (<c>Skojarzenie</c>, either end). <see cref="Corrections"/>: its corrections (KPZ, <c>DokumentKorygowanyId</c>).
+    /// <see cref="InvoicingDeadline"/>: <c>DokumentPZ.TerminFakturowania</c>; null means Nexo will not invoice it.
+    /// </summary>
     public sealed record ReceiptFacts(
         int Id,
         string? Symbol,
@@ -59,7 +64,20 @@ public static class PurchaseInvoiceFromReceiptsRules
         decimal TotalGross,
         IReadOnlyList<ReceiptPosition> Positions,
         IReadOnlyList<LinkedDocument> RealizedBy,
-        IReadOnlyList<LinkedDocument> Related);
+        IReadOnlyList<LinkedDocument> Related,
+        LinkedDocument? Linked = null,
+        IReadOnlyList<LinkedDocument>? Associated = null,
+        IReadOnlyList<LinkedDocument>? Corrections = null,
+        DateTime? InvoicingDeadline = null);
+
+    /// <summary>An FZ of the supplier, for the duplicate check by the supplier's invoice number.</summary>
+    public sealed record SupplierInvoice(int Id, string? Number, string? ExternalNumber);
+
+    /// <summary>
+    /// One realization record of an invoice line (<c>PozycjaDokumentu.PozycjeRealizowane</c> holds
+    /// <c>RealizacjaPozycji</c> records, not lines): the realized line by its navigation, else by its key.
+    /// </summary>
+    public sealed record RealizationRef(int? RealizedLineId, int RealizedLineKey);
 
     /// <summary>A payment form as Nexo holds it; null flags are unknown.</summary>
     public sealed record PurchaseForm(int Id, string? Name, bool Active, bool? Deferred, bool? Purchase, string? Currency);
@@ -74,6 +92,7 @@ public static class PurchaseInvoiceFromReceiptsRules
     public sealed record HeaderFacts(
         string? Branch,
         int? SupplierId,
+        int? WarehouseId,
         string? Currency,
         string? TradeTransactionSymbol,
         string? ExternalNumber,
@@ -81,17 +100,11 @@ public static class PurchaseInvoiceFromReceiptsRules
         DateTime? EntryDate,
         DateTime? SaleDate);
 
-    /// <summary>How the lines were matched to the PZ lines before the save.</summary>
-    public const string MatchedByLinks = "links";
-
     /// <summary>
-    /// The filled lines carried no realization links in memory, so they were matched by product and quantity; the links
-    /// Nexo saves are read back after the save.
+    /// Checks of the request alone, before Nexo is read. Empty when it is consistent. <paramref name="today"/>: the bridge
+    /// host's date; an invoice cannot be issued after it.
     /// </summary>
-    public const string MatchedByProductAndQuantity = "product-and-quantity";
-
-    /// <summary>Checks of the request alone, before Nexo is read. Empty when it is consistent.</summary>
-    public static List<string> CheckRequest(PurchaseInvoiceFromReceiptsRequest request)
+    public static List<string> CheckRequest(PurchaseInvoiceFromReceiptsRequest request, DateTime today)
     {
         var errors = new List<string>();
         errors.AddRange(Unknown(request.UnknownFields, string.Empty));
@@ -129,12 +142,33 @@ public static class PurchaseInvoiceFromReceiptsRules
         else
         {
             CheckDate(errors, "issueDate", issue);
+            NotAfterToday(errors, "issueDate", issue, today);
         }
 
-        if (request.EntryDate is DateTime entry) CheckDate(errors, "entryDate", entry);
-        if (request.SaleDate is DateTime sale) CheckDate(errors, "saleDate", sale);
+        if (request.EntryDate is DateTime entry)
+        {
+            CheckDate(errors, "entryDate", entry);
+            NotAfterToday(errors, "entryDate", entry, today);
+            if (request.IssueDate is DateTime issued && entry.Date < issued.Date)
+            {
+                errors.Add($"entryDate: {Day(entry)} is before the issue date {Day(issued)}; an invoice is entered on or after its date.");
+            }
+        }
 
-        if (request.ExternalNumber != null)
+        if (request.SaleDate is DateTime sale)
+        {
+            CheckDate(errors, "saleDate", sale);
+            NotAfterToday(errors, "saleDate", sale, today);
+        }
+
+        if (request.ExternalNumber == null)
+        {
+            if (!request.ValidateOnly)
+            {
+                errors.Add("externalNumber: required to save (the supplier's invoice number; a second FZ with it is refused).");
+            }
+        }
+        else
         {
             if (string.IsNullOrWhiteSpace(request.ExternalNumber))
             {
@@ -237,19 +271,31 @@ public static class PurchaseInvoiceFromReceiptsRules
             errors.Add("expectedTotalGross: at most 2 decimal places.");
         }
 
-        if (request.TotalGrossTolerance is decimal tolerance)
+        if (request.ExpectedAmountToPay is decimal toPay && toPay != Math.Round(toPay, 2))
         {
-            if (request.ExpectedTotalGross == null)
+            errors.Add("expectedAmountToPay: at most 2 decimal places.");
+        }
+
+        var expectsAmount = request.ExpectedTotalGross.HasValue || request.ExpectedAmountToPay.HasValue;
+        if (!expectsAmount && !request.ValidateOnly)
+        {
+            errors.Add("expectedTotalGross, expectedAmountToPay: send at least one to save (the invoice's gross, or the amount " +
+                       "to pay, which differs from the gross for WNT); validateOnly may leave both out.");
+        }
+
+        if (request.Tolerance is decimal tolerance)
+        {
+            if (!expectsAmount)
             {
-                errors.Add("totalGrossTolerance: applies only with expectedTotalGross.");
+                errors.Add("tolerance: applies only with expectedTotalGross or expectedAmountToPay.");
             }
             else if (tolerance < 0 || tolerance > MaxTolerance)
             {
-                errors.Add($"totalGrossTolerance: must be between 0.00 and {Money(MaxTolerance)}.");
+                errors.Add($"tolerance: must be between 0.00 and {Money(MaxTolerance)}.");
             }
             else if (tolerance != Math.Round(tolerance, 2))
             {
-                errors.Add("totalGrossTolerance: at most 2 decimal places.");
+                errors.Add("tolerance: at most 2 decimal places.");
             }
         }
 
@@ -291,10 +337,33 @@ public static class PurchaseInvoiceFromReceiptsRules
                 errors.Add($"receiptIds: {name} is already realized by {Describe(receipt.RealizedBy)}.");
             }
 
-            var invoices = receipt.Related.Where(IsPurchaseInvoice).Where(d => receipt.RealizedBy.All(r => r.Id != d.Id)).ToList();
+            var invoices = receipt.Related.Concat(receipt.Associated ?? Array.Empty<LinkedDocument>())
+                .Where(IsPurchaseInvoice)
+                .Where(d => receipt.RealizedBy.All(r => r.Id != d.Id))
+                .GroupBy(d => d.Id)
+                .Select(g => g.First())
+                .ToList();
             if (invoices.Count > 0)
             {
                 errors.Add($"receiptIds: {name} is already linked to {Describe(invoices)}; a second invoice would count the purchase twice.");
+            }
+
+            if (receipt.Linked is { } linked)
+            {
+                errors.Add($"receiptIds: {name} already has a linked document ({Describe(new[] { linked })}, DokumentPowiazany); " +
+                           "Nexo's fill skips such a PZ.");
+            }
+
+            if (receipt.Corrections is { Count: > 0 } corrections)
+            {
+                errors.Add($"receiptIds: {name} is corrected by {Describe(corrections)}; corrected PZ are not supported yet " +
+                           "(Nexo would realize the correction's lines, not the PZ's).");
+            }
+
+            if (receipt.InvoicingDeadline == null)
+            {
+                errors.Add($"receiptIds: {name} has no invoicing deadline (DokumentPZ.TerminFakturowania), so Nexo refuses to " +
+                           "invoice it (DokumentNiePodlegaFakturowaniu); this endpoint does not set it.");
             }
 
             if (receipt.SupplierId == null)
@@ -416,11 +485,38 @@ public static class PurchaseInvoiceFromReceiptsRules
     }
 
     /// <summary>
-    /// Whether the filled lines realize exactly the requested PZ: every PZ line by one invoice line, nothing else, and the
-    /// additional lines nothing. When no line carries realization links in memory, the PZ-derived lines are matched by
-    /// product and quantity instead (<see cref="MatchedByProductAndQuantity"/>).
+    /// An FZ of the same supplier with the same invoice number (case, outer and repeated spaces ignored) already in Nexo:
+    /// the refusal naming it, else null. <paramref name="externalNumber"/>: the requested number, else the one the fill set.
     /// </summary>
-    public static (string MatchedBy, List<string> Errors) CheckRealization(
+    public static string? DuplicateInvoice(IEnumerable<SupplierInvoice> supplierInvoices, string? externalNumber)
+    {
+        var wanted = NormalizeNumber(externalNumber);
+        if (wanted.Length == 0)
+        {
+            return null;
+        }
+
+        var duplicates = supplierInvoices.Where(i => NormalizeNumber(i.ExternalNumber) == wanted).OrderBy(i => i.Id).ToList();
+        return duplicates.Count == 0
+            ? null
+            : $"externalNumber: the supplier already has {string.Join(", ", duplicates.Select(d => $"{d.Number ?? "an FZ"} (id {d.Id})"))} " +
+              $"with invoice number \"{externalNumber!.Trim()}\"; nothing was saved.";
+    }
+
+    /// <summary>
+    /// The receipt lines an invoice line realizes: each realization record's realized line, by its navigation
+    /// (<c>RealizacjaPozycji.PozycjaRealizowana</c>) when loaded, else by its key (<c>PozycjaRealizowanaId</c>). The
+    /// record's own id is never a line id. Unset keys (0) are left out.
+    /// </summary>
+    public static List<int> RealizedLineIds(IEnumerable<RealizationRef> records) =>
+        records.Select(r => r.RealizedLineId ?? r.RealizedLineKey).Where(id => id > 0).Distinct().OrderBy(id => id).ToList();
+
+    /// <summary>
+    /// Whether the filled lines realize exactly the requested PZ: every PZ line by one invoice line, nothing else, and the
+    /// additional lines nothing. A line from the receipts without a realization record is an anomaly and refuses: an FZ
+    /// saved without the links would not be seen by the realized-PZ guard, and a retry would invoice the PZ again.
+    /// </summary>
+    public static List<string> CheckRealization(
         IReadOnlyCollection<ReceiptFacts> receipts,
         IReadOnlyList<LineFacts> lines,
         int additionalRequested)
@@ -440,19 +536,6 @@ public static class PurchaseInvoiceFromReceiptsRules
 
         var positions = receipts.SelectMany(r => r.Positions.Select(p => (Receipt: r, Position: p))).ToList();
         var byPosition = positions.ToDictionary(p => p.Position.Id, p => p);
-        if (fromReceipts.All(l => l.RealizedPositionIds.Count == 0))
-        {
-            var expected = positions.Select(p => Key(p.Position.ProductId, p.Position.Quantity)).OrderBy(k => k, StringComparer.Ordinal).ToList();
-            var actual = fromReceipts.Select(l => Key(l.ProductId, l.Quantity)).OrderBy(k => k, StringComparer.Ordinal).ToList();
-            if (!expected.SequenceEqual(actual))
-            {
-                errors.Add($"lines: the invoice has {fromReceipts.Count} line(s) from the receipts, which do not match their " +
-                           $"{positions.Count} line(s) by product and quantity.");
-            }
-
-            return (MatchedByProductAndQuantity, errors);
-        }
-
         var realizedBy = new Dictionary<int, List<int>>();
         foreach (var line in fromReceipts)
         {
@@ -486,14 +569,15 @@ public static class PurchaseInvoiceFromReceiptsRules
             }
         }
 
-        return (MatchedByLinks, errors);
+        return errors;
     }
 
     /// <summary>
-    /// The header of the filled invoice against the request and the PZ: their branch, supplier and currency, the requested
-    /// trade transaction, external number and dates. Empty when they match.
+    /// The header of the filled invoice against the request and the PZ: their branch, supplier, warehouse and currency,
+    /// the requested trade transaction, external number and dates. A sale date the request left to Nexo must not be after
+    /// <paramref name="today"/>. Empty when they match.
     /// </summary>
-    public static List<string> CheckHeader(HeaderFacts header, PurchaseInvoiceFromReceiptsRequest request, ReceiptFacts main)
+    public static List<string> CheckHeader(HeaderFacts header, PurchaseInvoiceFromReceiptsRequest request, ReceiptFacts main, DateTime today)
     {
         var errors = new List<string>();
         if (!string.IsNullOrEmpty(main.Branch) && !string.Equals(header.Branch, main.Branch, StringComparison.Ordinal))
@@ -505,6 +589,12 @@ public static class PurchaseInvoiceFromReceiptsRules
         {
             errors.Add($"supplier: the invoice is for supplier {header.SupplierId?.ToString(CultureInfo.InvariantCulture) ?? "(none)"}, " +
                        $"its receipts for {main.SupplierId?.ToString(CultureInfo.InvariantCulture) ?? "(none)"}.");
+        }
+
+        if (header.WarehouseId != main.WarehouseId)
+        {
+            errors.Add($"warehouse: the invoice is in warehouse {header.WarehouseId?.ToString(CultureInfo.InvariantCulture) ?? "(none)"}, " +
+                       $"its receipts in {main.WarehouseSymbol ?? "(none)"} ({main.WarehouseId?.ToString(CultureInfo.InvariantCulture) ?? "none"}).");
         }
 
         if (!string.Equals(header.Currency ?? Currency, Currency, StringComparison.OrdinalIgnoreCase))
@@ -524,15 +614,24 @@ public static class PurchaseInvoiceFromReceiptsRules
 
         Date(errors, "issueDate", header.IssueDate, request.IssueDate);
         Date(errors, "entryDate", header.EntryDate, request.EntryDate ?? request.IssueDate);
-        if (request.SaleDate.HasValue) Date(errors, "saleDate", header.SaleDate, request.SaleDate);
+        if (request.SaleDate.HasValue)
+        {
+            Date(errors, "saleDate", header.SaleDate, request.SaleDate);
+        }
+        else if (header.SaleDate is DateTime filled && filled.Date > today.Date)
+        {
+            errors.Add($"saleDate: Nexo filled {Day(filled)}, after today ({Day(today)}); send saleDate.");
+        }
+
         return errors;
     }
 
     /// <summary>
-    /// The invoice's gross total against <c>expectedTotalGross</c> within the tolerance (default 0.00): the difference
-    /// (Nexo minus expected) and the refusal, or (null, null) when nothing was expected.
+    /// One amount of the invoice against the expected one within the tolerance (default 0.00): the difference (Nexo minus
+    /// expected) and the refusal, or (null, null) when nothing was expected. <paramref name="field"/> names the request
+    /// field, <paramref name="what"/> the amount ("gross", "to pay").
     /// </summary>
-    public static (decimal? Difference, string? Refusal) CheckTotal(decimal? expected, decimal? tolerance, decimal actual)
+    public static (decimal? Difference, string? Refusal) CheckAmount(string field, string what, decimal? expected, decimal? tolerance, decimal actual)
     {
         if (expected is not decimal wanted)
         {
@@ -543,9 +642,10 @@ public static class PurchaseInvoiceFromReceiptsRules
         var allowed = tolerance ?? 0m;
         return Math.Abs(difference) <= allowed
             ? (difference, null)
-            : (difference, $"expectedTotalGross: Nexo's invoice comes to {Money(actual)} gross, expected {Money(wanted)} " +
+            : (difference, $"{field}: Nexo's invoice comes to {Money(actual)} {what}, expected {Money(wanted)} " +
                            $"(difference {Money(difference)}, tolerance {Money(allowed)}); nothing was saved. Lines from the PZ keep " +
-                           "the PZ prices: a difference in prices needs a PZ correction first, one in transport or services an additional item.");
+                           "the PZ prices and cannot be changed here; transport or services missing from the PZ go in additionalItems. " +
+                           "Corrected PZ (KPZ) are not supported yet.");
     }
 
     /// <summary>Warnings on totals that do not refuse: the lines from the PZ against the PZ totals.</summary>
@@ -619,6 +719,17 @@ public static class PurchaseInvoiceFromReceiptsRules
         }
     }
 
+    private static void NotAfterToday(List<string> errors, string field, DateTime value, DateTime today)
+    {
+        if (value.Date > today.Date)
+        {
+            errors.Add($"{field}: {Day(value)} is after today ({Day(today)}).");
+        }
+    }
+
+    private static string NormalizeNumber(string? number) =>
+        string.Join(' ', (number ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
+
     private static void Date(List<string> errors, string field, DateTime? held, DateTime? requested)
     {
         if (requested is DateTime wanted && held?.Date != wanted.Date)
@@ -626,9 +737,6 @@ public static class PurchaseInvoiceFromReceiptsRules
             errors.Add($"{field}: Nexo holds {(held.HasValue ? Day(held.Value) : "no date")}, the request {Day(wanted)}.");
         }
     }
-
-    private static string Key(int? productId, decimal quantity) =>
-        $"{productId?.ToString(CultureInfo.InvariantCulture) ?? "-"}|{quantity.ToString("0.######", CultureInfo.InvariantCulture)}";
 
     private static IEnumerable<string> Unknown(Dictionary<string, System.Text.Json.JsonElement>? fields, string prefix) =>
         (fields ?? new Dictionary<string, System.Text.Json.JsonElement>()).Keys

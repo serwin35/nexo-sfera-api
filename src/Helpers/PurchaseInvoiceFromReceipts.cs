@@ -1,5 +1,6 @@
 using InsERT.Moria.Dokumenty.Logistyka;
 using InsERT.Moria.ModelDanych;
+using InsERT.Moria.Numeracja;
 using InsERT.Moria.Sfera;
 using NexoSferaApi.Models.Dto;
 using NexoSferaApi.Models.Requests;
@@ -26,7 +27,14 @@ namespace NexoSferaApi.Helpers;
 /// the one deferred payment through the typed <c>IPlatnosciNaDokumencie</c> (<c>Usun</c> whatever the fill put there,
 /// <c>CzyMoznaDodacPlatnosc</c>, <c>DodajPlatnoscOdroczona(form)</c> with <c>Termin</c> or <c>TerminDni</c>). Every check of
 /// <see cref="PurchaseInvoiceFromReceiptsRules"/> runs before <c>Zapisz()</c>; any refusal saves nothing. No number is
-/// reserved: Nexo gives it in <c>Zapisz()</c>, so a dry run (<c>validateOnly</c>) takes none.
+/// reserved: Nexo gives it in <c>Zapisz()</c>, so a dry run (<c>validateOnly</c>) takes none. The number shown before
+/// the save is <c>ZrodloNumerowRezerwujace.PodajPrzewidywanyNumer</c>, which reserves nothing (as
+/// <see cref="NextNumberPreview"/>); this class never calls the reserving members (a unit test reads this file for them).
+/// </para>
+/// <para>
+/// Not handled: a PZ without <c>TerminFakturowania</c> (Nexo refuses to invoice it, <c>DokumentNiePodlegaFakturowaniu</c>),
+/// a corrected PZ (the fill would realize the correction's lines) and a PZ in another currency. Each is refused before
+/// anything is created.
 /// </para>
 /// </remarks>
 public static class PurchaseInvoiceFromReceipts
@@ -83,6 +91,7 @@ public static class PurchaseInvoiceFromReceipts
         Uchwyt sfera,
         PurchaseInvoiceFromReceiptsRequest request,
         IReadOnlyCollection<string> grantedBranches,
+        DateTime today,
         ILogger logger)
     {
         var ids = request.ReceiptIds!;
@@ -245,25 +254,26 @@ public static class PurchaseInvoiceFromReceipts
 
             Fill(result, sfera, invoice, additionalLines, added);
             var lines = Lines(header, additionalLines);
-            var (matchedBy, realizationErrors) = Rules.CheckRealization(ordered, lines, resolvedItems.Count);
-            result.LinesMatchedBy = matchedBy;
 
             var checks = new List<string>();
-            checks.AddRange(Rules.CheckHeader(HeaderFacts(header), request, main));
-            checks.AddRange(realizationErrors);
+            checks.AddRange(Rules.CheckHeader(HeaderFacts(header), request, main, today));
+            checks.AddRange(Rules.CheckRealization(ordered, lines, resolvedItems.Count));
             checks.AddRange(RequestedPaymentRules.CheckBeforeSave(PaymentsBeforeSave(header, added), paymentForm, paymentRequest, header.KwotaDoZaplaty));
-            var (difference, totalRefusal) = Rules.CheckTotal(request.ExpectedTotalGross, request.TotalGrossTolerance, result.TotalGross);
-            result.TotalGrossDifference = difference;
-            if (totalRefusal != null) checks.Add(totalRefusal);
+            if (Rules.DuplicateInvoice(SupplierInvoices(sfera, main.SupplierId), header.NumerZewnetrzny) is { } duplicate)
+            {
+                checks.Add(duplicate);
+            }
+
+            var (grossDifference, grossRefusal) = Rules.CheckAmount("expectedTotalGross", "gross", request.ExpectedTotalGross, request.Tolerance, result.TotalGross);
+            var (toPayDifference, toPayRefusal) = Rules.CheckAmount("expectedAmountToPay", "to pay", request.ExpectedAmountToPay, request.Tolerance, result.AmountToPay);
+            result.TotalGrossDifference = grossDifference;
+            result.AmountToPayDifference = toPayDifference;
+            if (grossRefusal != null) checks.Add(grossRefusal);
+            if (toPayRefusal != null) checks.Add(toPayRefusal);
 
             var linesFromReceipts = result.Lines.Where(l => !l.Additional).ToList();
             result.Warnings.AddRange(Rules.TotalWarnings(result.ReceiptsTotalNet, result.ReceiptsTotalGross,
                 linesFromReceipts.Sum(l => l.Net), linesFromReceipts.Sum(l => l.Gross)));
-            if (matchedBy == Rules.MatchedByProductAndQuantity)
-            {
-                result.Warnings.Add("Nexo showed no realization links on the lines before the save; they were matched to the receipt " +
-                                    "lines by product and quantity, and the saved links are read back.");
-            }
 
             if (checks.Count > 0)
             {
@@ -319,17 +329,35 @@ public static class PurchaseInvoiceFromReceipts
             result.NumberIsPreview = false;
         }
 
+        // Saved: nothing below may turn the answer into an error without the id. Each read-back that fails becomes a warning.
         var documentId = result.DocumentId!.Value;
-        var (payments, settlement) = RequestedPayment.ReadBack(sfera, documentId);
-        result.Payments = payments;
-        result.Settlement = settlement;
-        result.RealizedReceiptIds = sfera.Dokumenty().Dane.Wszystkie()
-            .Where(d => d.Id == documentId)
-            .SelectMany(d => d.DokumentyRealizowane.Select(r => r.Id))
-            .ToList()
-            .OrderBy(id => id)
-            .ToList();
-        result.Warnings.AddRange(Rules.CheckSavedRealization(ids, result.RealizedReceiptIds));
+        try
+        {
+            var (payments, settlement) = RequestedPayment.ReadBack(sfera, documentId);
+            result.Payments = payments;
+            result.Settlement = settlement;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            logger.LogWarning(ex, "[FZ from PZ] Reading back the payments of {Id} failed", documentId);
+            result.Warnings.Add($"Saved; reading back its payments failed, see GET /api/documents/{documentId}.");
+        }
+
+        try
+        {
+            result.RealizedReceiptIds = sfera.Dokumenty().Dane.Wszystkie()
+                .Where(d => d.Id == documentId)
+                .SelectMany(d => d.DokumentyRealizowane.Select(r => r.Id))
+                .ToList()
+                .OrderBy(id => id)
+                .ToList();
+            result.Warnings.AddRange(Rules.CheckSavedRealization(ids, result.RealizedReceiptIds));
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            logger.LogWarning(ex, "[FZ from PZ] Reading back what {Id} realizes failed", documentId);
+            result.Warnings.Add($"Saved; reading back the receipts it realizes failed, see GET /api/documents/{documentId} (relatedDocuments).");
+        }
         logger.LogInformation("[FZ from PZ] Saved {Number} (id {Id}) realizing {Ids}, gross {Gross}",
             result.Number, documentId, string.Join(",", ids), result.TotalGross);
         return new Outcome { Status = Status.Ok, Message = $"Purchase invoice {result.Number} saved", Result = result };
@@ -359,8 +387,28 @@ public static class PurchaseInvoiceFromReceipts
                 Positions = d.Pozycje.Select(p => new { p.Id, p.AsortymentAktualnyId, p.Ilosc }),
                 RealizedBy = d.DokumentyRealizujace.Select(r => new { r.Id, r.Symbol, Number = r.NumerWewnetrzny.PelnaSygnatura }),
                 Related = d.DokumentyPowiazane.Select(r => new { r.Id, r.Symbol, Number = r.NumerWewnetrzny.PelnaSygnatura }),
+                LinkedId = d.Dokument_DokumentPowiazany_Id,
+                LinkedSymbol = d.DokumentPowiazany.Symbol,
+                LinkedNumber = d.DokumentPowiazany.NumerWewnetrzny.PelnaSygnatura,
+                AssociatedAsMain = d.SkojarzeniaWKtorychGlowny
+                    .Where(a => a.SkojarzonyDokument != null)
+                    .Select(a => new { a.SkojarzonyDokument.Id, a.SkojarzonyDokument.Symbol, Number = a.SkojarzonyDokument.NumerWewnetrzny.PelnaSygnatura }),
+                AssociatedAsOther = d.SkojarzeniaWKtorychSkojarzony
+                    .Where(a => a.GlownyDokument != null)
+                    .Select(a => new { a.GlownyDokument.Id, a.GlownyDokument.Symbol, Number = a.GlownyDokument.NumerWewnetrzny.PelnaSygnatura }),
             })
             .ToList();
+
+        var corrections = sfera.Dokumenty().Dane.Wszystkie()
+            .Where(k => k.DokumentKorygowanyId != null && wanted.Contains(k.DokumentKorygowanyId.Value))
+            .Select(k => new { Corrected = k.DokumentKorygowanyId!.Value, k.Id, k.Symbol, Number = k.NumerWewnetrzny.PelnaSygnatura })
+            .ToList()
+            .ToLookup(k => k.Corrected);
+        var deadlines = sfera.PrzyjeciaZewnetrzne().Dane.Wszystkie()
+            .Where(p => wanted.Contains(p.Id))
+            .Select(p => new { p.Id, p.TerminFakturowania })
+            .ToList()
+            .ToDictionary(p => p.Id, p => p.TerminFakturowania);
 
         return rows.Select(r => new Rules.ReceiptFacts(
                 r.Id,
@@ -378,7 +426,11 @@ public static class PurchaseInvoiceFromReceipts
                 r.Gross,
                 r.Positions.Select(p => new Rules.ReceiptPosition(p.Id, p.AsortymentAktualnyId, p.Ilosc)).OrderBy(p => p.Id).ToList(),
                 r.RealizedBy.Select(x => new Rules.LinkedDocument(x.Id, x.Symbol, x.Number)).ToList(),
-                r.Related.Select(x => new Rules.LinkedDocument(x.Id, x.Symbol, x.Number)).ToList()))
+                r.Related.Select(x => new Rules.LinkedDocument(x.Id, x.Symbol, x.Number)).ToList(),
+                r.LinkedId is int linkedId ? new Rules.LinkedDocument(linkedId, r.LinkedSymbol, r.LinkedNumber) : null,
+                r.AssociatedAsMain.Concat(r.AssociatedAsOther).Select(x => new Rules.LinkedDocument(x.Id, x.Symbol, x.Number)).ToList(),
+                corrections[r.Id].Select(x => new Rules.LinkedDocument(x.Id, x.Symbol, x.Number)).ToList(),
+                deadlines.TryGetValue(r.Id, out var deadline) ? deadline : null))
             .ToList();
     }
 
@@ -496,6 +548,7 @@ public static class PurchaseInvoiceFromReceipts
     private static Rules.HeaderFacts HeaderFacts(DokumentDZ header) => new(
         TenantBranch.Read(header),
         SdkMember.Read(() => header.Podmiot == null ? header.PodmiotId : header.Podmiot.Id, null),
+        SdkMember.Read(() => header.Magazyn == null ? header.MagazynId : header.Magazyn.Id, null),
         SdkMember.Text(() => header.Waluta?.Symbol),
         SdkMember.Text(() => header.TransakcjaHandlowa?.Symbol),
         SdkMember.Text(() => header.NumerZewnetrzny),
@@ -511,9 +564,36 @@ public static class PurchaseInvoiceFromReceipts
                 SdkMember.Read(() => p.AsortymentAktualny == null ? p.AsortymentAktualnyId : p.AsortymentAktualny.Id, null),
                 SdkMember.Text(() => p.AsortymentAktualny?.Symbol),
                 p.Ilosc,
-                SdkMember.Read(() => p.PozycjeRealizowane.Select(r => r.Id).ToList(), new List<int>()),
+                RealizedLineIds(p),
                 additional.Contains(p)))
             .ToList();
+
+    /// <summary>
+    /// The receipt lines an invoice line realizes. <c>PozycjeRealizowane</c> holds the realization records
+    /// (<c>RealizacjaPozycji</c>) in which this line is the realizing one; each names the realized line
+    /// (<c>PozycjaRealizowana</c>, key <c>PozycjaRealizowanaId</c>). <c>WypelnijNaPodstawiePZ</c> creates them
+    /// (<c>OznaczRealizacje</c>). An unreadable collection gives no ids, which the realization check refuses.
+    /// </summary>
+    public static List<int> RealizedLineIds(PozycjaDokumentu line) =>
+        SdkMember.Read(() => Rules.RealizedLineIds(line.PozycjeRealizowane
+            .Select(r => new Rules.RealizationRef(r.PozycjaRealizowana != null ? r.PozycjaRealizowana.Id : (int?)null, r.PozycjaRealizowanaId))),
+            new List<int>());
+
+    /// <summary>The supplier's FZ with an invoice number, read in SQL, for the duplicate check.</summary>
+    private static List<Rules.SupplierInvoice> SupplierInvoices(Uchwyt sfera, int? supplierId)
+    {
+        if (supplierId is not int id)
+        {
+            return new List<Rules.SupplierInvoice>();
+        }
+
+        return sfera.Dokumenty().Dane.Wszystkie()
+            .Where(d => d.PodmiotId == id && d.Symbol.StartsWith("FZ") && d.NumerZewnetrzny != null)
+            .Select(d => new { d.Id, Number = d.NumerWewnetrzny.PelnaSygnatura, d.NumerZewnetrzny })
+            .ToList()
+            .Select(d => new Rules.SupplierInvoice(d.Id, d.Number, d.NumerZewnetrzny))
+            .ToList();
+    }
 
     /// <summary>The request and PZ part of the result, before anything is filled.</summary>
     private static PurchaseInvoiceFromReceiptsDto Preview(
@@ -540,11 +620,13 @@ public static class PurchaseInvoiceFromReceipts
             TotalNet = r.TotalNet,
             TotalGross = r.TotalGross,
             Lines = r.Positions.Count,
+            InvoicingDeadline = r.InvoicingDeadline,
         }).ToList(),
         ReceiptsTotalNet = receipts.Sum(r => r.TotalNet),
         ReceiptsTotalGross = receipts.Sum(r => r.TotalGross),
         ExpectedTotalGross = request.ExpectedTotalGross,
-        TotalGrossTolerance = request.ExpectedTotalGross.HasValue ? request.TotalGrossTolerance ?? 0m : null,
+        ExpectedAmountToPay = request.ExpectedAmountToPay,
+        Tolerance = request.ExpectedTotalGross.HasValue || request.ExpectedAmountToPay.HasValue ? request.Tolerance ?? 0m : null,
     };
 
     /// <summary>The filled invoice's header, lines, totals and payment, as Nexo holds them before the save.</summary>
@@ -556,7 +638,7 @@ public static class PurchaseInvoiceFromReceipts
         IEnumerable<PlatnoscDokumentu> added)
     {
         var header = invoice.Dane;
-        result.Number = SdkMember.Text(() => invoice.PodajPodgladNumeru()?.ToString());
+        result.Number = SdkMember.Text(() => invoice.ZrodloNumerowRezerwujace?.PodajPrzewidywanyNumer(header)?.ToString()?.Trim());
         result.NumberIsPreview = true;
         result.BranchSymbol = TenantBranch.Read(header) ?? result.BranchSymbol;
         result.WarehouseSymbol = SdkMember.Text(() => header.Magazyn?.Symbol) ?? result.WarehouseSymbol;
@@ -579,7 +661,7 @@ public static class PurchaseInvoiceFromReceipts
             .OrderBy(p => p.LP)
             .Select((p, index) =>
             {
-                var realized = SdkMember.Read(() => p.PozycjeRealizowane.Select(r => r.Id).ToList(), new List<int>());
+                var realized = RealizedLineIds(p);
                 return new PurchaseInvoiceLineDto
                 {
                     LineNumber = index + 1,

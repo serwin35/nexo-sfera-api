@@ -18,19 +18,27 @@ public class PurchaseInvoiceFromReceiptsRequest
     /// </summary>
     public int? MainReceiptId { get; set; }
 
-    /// <summary>The supplier's invoice date (<c>DataWydaniaWystawienia</c>). Required.</summary>
+    /// <summary>The supplier's invoice date (<c>DataWydaniaWystawienia</c>). Required; not after today.</summary>
     public DateTime? IssueDate { get; set; }
 
     /// <summary>
-    /// The date the invoice is entered (<c>DataWprowadzenia</c>); the FZ number (FZ yyyy/MM/n) takes its month. Null: the
+    /// The date the invoice is entered (<c>DataWprowadzenia</c>), not before the issue date nor after today; the FZ number
+    /// (FZ yyyy/MM/n) is expected to take its month (check the predicted number with <see cref="ValidateOnly"/>). Null: the
     /// issue date.
     /// </summary>
     public DateTime? EntryDate { get; set; }
 
-    /// <summary>The purchase (delivery) date on the invoice (<c>DataSprzedazy</c>). Null: as Nexo fills it from the PZ.</summary>
+    /// <summary>
+    /// The purchase (delivery) date on the invoice (<c>DataSprzedazy</c>), not after today. Null: as Nexo fills it from the
+    /// PZ; the response states it, and a filled date after today is refused.
+    /// </summary>
     public DateTime? SaleDate { get; set; }
 
-    /// <summary>The supplier's invoice number (<c>NumerZewnetrzny</c>, up to 64 characters). Null: as Nexo fills it.</summary>
+    /// <summary>
+    /// The supplier's invoice number (<c>NumerZewnetrzny</c>, up to 64 characters). Required to save: an FZ of the same
+    /// supplier with this number already in Nexo is refused. <see cref="ValidateOnly"/> may leave it out (Nexo's is shown
+    /// and checked the same way).
+    /// </summary>
     public string? ExternalNumber { get; set; }
 
     /// <summary>Payment form id (<c>FormaPlatnosci.Id</c>): a deferred purchase form. Or <see cref="PaymentMethod"/>.</summary>
@@ -58,20 +66,27 @@ public class PurchaseInvoiceFromReceiptsRequest
     public List<PurchaseInvoiceAdditionalItem>? AdditionalItems { get; set; }
 
     /// <summary>
-    /// The invoice's gross total. When given, the invoice is not saved unless Nexo's total is within
-    /// <see cref="TotalGrossTolerance"/> of it.
+    /// The invoice's gross total (<c>Wartosc.BruttoPoRabacie</c>). When given, the invoice is not saved unless Nexo's is
+    /// within <see cref="Tolerance"/> of it. To save, send this or <see cref="ExpectedAmountToPay"/> (or both).
     /// </summary>
     public decimal? ExpectedTotalGross { get; set; }
 
-    /// <summary>Allowed difference to <see cref="ExpectedTotalGross"/>, 0 to 10.00. Null: 0.00.</summary>
-    public decimal? TotalGrossTolerance { get; set; }
+    /// <summary>
+    /// The amount to pay (<c>KwotaDoZaplaty</c>). For WNT it is the net amount, while the gross also holds the
+    /// self-assessed VAT, so compare this one. When given, checked like <see cref="ExpectedTotalGross"/>.
+    /// </summary>
+    public decimal? ExpectedAmountToPay { get; set; }
+
+    /// <summary>Allowed difference to each expected amount, 0 to 10.00. Null: 0.00.</summary>
+    public decimal? Tolerance { get; set; }
 
     /// <summary>Remarks on the invoice (<c>Uwagi</c>). The PZ remarks are not carried over.</summary>
     public string? Notes { get; set; }
 
     /// <summary>
-    /// Fill and check the invoice as it would be saved, then drop it: nothing is saved and no number is taken. The response
-    /// shows its lines, totals, payment and the number Nexo would give it now.
+    /// Fill and check the invoice as it would be saved, then drop it: nothing is saved and no number is reserved. The
+    /// response shows its lines, totals, payment and the number Nexo predicts for it now. <see cref="ExternalNumber"/> and
+    /// the expected amounts may be left out.
     /// </summary>
     public bool ValidateOnly { get; set; }
 

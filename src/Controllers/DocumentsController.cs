@@ -3449,19 +3449,21 @@ public class DocumentsController : ControllerBase
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Body: <c>receiptIds</c> (1-50 PZ, one supplier, warehouse and branch, none realized or linked to an FZ yet),
-    /// <c>issueDate</c>, a deferred purchase payment form (<c>paymentMethodId</c> or <c>paymentMethod</c>) with <c>dueDate</c>
-    /// or <c>dueDays</c>; optionally <c>mainReceiptId</c>, <c>entryDate</c> (the FZ number takes its month; default the issue
-    /// date), <c>saleDate</c>, <c>externalNumber</c>, <c>tradeTransactionSymbol</c> (e.g. WNT), <c>additionalItems</c>
-    /// (non-stock lines: transport, services), <c>expectedTotalGross</c> with <c>totalGrossTolerance</c> (default 0.00),
-    /// <c>notes</c> and <c>validateOnly</c>. No <c>documentNumber</c>, no <c>branchSymbol</c>: the invoice is entered in the
-    /// branch of its receipts.
+    /// Body: <c>receiptIds</c> (1-50 PZ: one supplier, warehouse and branch, PLN, with <c>TerminFakturowania</c>, not
+    /// corrected, none realized, linked or associated to an FZ yet), <c>issueDate</c> (not after today), a deferred purchase
+    /// payment form (<c>paymentMethodId</c> or <c>paymentMethod</c>) with <c>dueDate</c> or <c>dueDays</c>, and to save also
+    /// <c>externalNumber</c> (an FZ of the supplier with that number already in Nexo refuses) and <c>expectedTotalGross</c>
+    /// and/or <c>expectedAmountToPay</c> (for WNT the amount to pay; <c>tolerance</c> default 0.00). Optionally
+    /// <c>mainReceiptId</c>, <c>entryDate</c> (not before the issue date), <c>saleDate</c>, <c>tradeTransactionSymbol</c>
+    /// (e.g. WNT), <c>additionalItems</c> (non-stock lines: transport, services), <c>notes</c> and <c>validateOnly</c>. No
+    /// <c>documentNumber</c>, no <c>branchSymbol</c>: the invoice is entered in the branch of its receipts.
     /// </para>
     /// <para>
-    /// Lines from the PZ keep the PZ prices; a price difference needs a PZ correction first. Every check runs before
-    /// <c>Zapisz()</c>: 400 with nothing saved, 404 for a PZ that is missing or outside the API key's branches. With
-    /// <c>validateOnly</c> the filled invoice (lines, totals, payment, the number Nexo would give it now) comes back with 200
-    /// and nothing is saved or numbered; a save returns 201 with the invoice as <c>GET /api/documents/{id}</c> shows it.
+    /// Lines from the PZ keep the PZ prices and cannot be changed here; corrected PZ (KPZ) are not supported yet. Every check
+    /// runs before <c>Zapisz()</c>: 400 with nothing saved, 404 for a PZ that is missing or outside the API key's branches.
+    /// With <c>validateOnly</c> the filled invoice (lines, totals, payment, the number Nexo predicts for it now) comes back
+    /// with 200 and nothing is saved or reserved; a save returns 201 with the invoice as <c>GET /api/documents/{id}</c> shows
+    /// it, and a read-back that fails after the save becomes a warning, never an error without the id.
     /// </para>
     /// </remarks>
     [HttpPost("purchase-invoice/from-receipts")]
@@ -3472,7 +3474,9 @@ public class DocumentsController : ControllerBase
     public async Task<ActionResult<ApiResponse<PurchaseInvoiceFromReceiptsDto>>> CreatePurchaseInvoiceFromReceipts(
         [FromBody] PurchaseInvoiceFromReceiptsRequest request)
     {
-        var invalid = PurchaseInvoiceFromReceiptsRules.CheckRequest(request);
+        // The day an invoice cannot be issued after: the bridge host's, as Nexo's own dates are.
+        var today = DateTime.Today;
+        var invalid = PurchaseInvoiceFromReceiptsRules.CheckRequest(request, today);
         if (invalid.Count > 0)
         {
             return BadRequest(ApiResponse<PurchaseInvoiceFromReceiptsDto>.Error("Invalid purchase invoice request; nothing was saved", invalid));
@@ -3499,7 +3503,7 @@ public class DocumentsController : ControllerBase
             }
 
             outcome = await _sferaService.ExecuteWithLockAsync(() =>
-                PurchaseInvoiceFromReceipts.Create(_sferaService.GetSfera(), request, grantedBranches, _logger));
+                PurchaseInvoiceFromReceipts.Create(_sferaService.GetSfera(), request, grantedBranches, today, _logger));
         }
         catch (Exception ex)
         {

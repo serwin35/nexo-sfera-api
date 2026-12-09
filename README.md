@@ -792,25 +792,34 @@ curl -X POST http://localhost:5000/api/documents/purchase-invoice/from-receipts 
   }'
 ```
 
-- Wymagane: `receiptIds` (1–50 PZ: jeden dostawca, magazyn i oddział, PLN, żadna jeszcze niezrealizowana ani
-  niepowiązana z FZ), `issueDate` (data faktury dostawcy), forma odroczona dla zakupu (`paymentMethodId` albo
-  `paymentMethod`) i termin (`dueDate` albo `dueDays`, 0–3650).
-- Opcjonalne: `mainReceiptId` (PZ, z której idzie nagłówek; domyślnie pierwsza), `entryDate` (data wprowadzenia; od niej
-  miesiąc w numerze FZ; domyślnie `issueDate`), `saleDate` (data zakupu), `externalNumber` (numer faktury dostawcy, do 64
-  znaków), `tradeTransactionSymbol` (transakcja, np. WNT; bez niej nexo bierze ją od dostawcy i z PZ), `notes`.
+- Wymagane zawsze: `receiptIds` (1–50 PZ), `issueDate` (data faktury dostawcy, nie późniejsza niż dziś), forma odroczona
+  dla zakupu (`paymentMethodId` albo `paymentMethod`) i termin (`dueDate` albo `dueDays`, 0–3650).
+- Wymagane do zapisu (przy `validateOnly` można pominąć): `externalNumber` (numer faktury dostawcy, do 64 znaków; FZ tego
+  dostawcy z tym numerem już w nexo → `400`) oraz `expectedTotalGross` i/lub `expectedAmountToPay` z `tolerance`
+  (domyślnie 0.00, maks. 10.00). Dla WNT porównuj `expectedAmountToPay` (kwota do zapłaty = netto; brutto zawiera VAT
+  naliczony samemu).
+- PZ muszą: należeć do jednego dostawcy, magazynu i oddziału, być w PLN, mieć pozycje i termin fakturowania
+  (`TerminFakturowania`; bez niego nexo odmawia fakturowania, endpoint go nie ustawia), nie mieć korekty (KPZ), nie być
+  zrealizowane ani powiązane (`DokumentPowiazany`, powiązanie, skojarzenie) z żadną FZ.
+- Opcjonalne: `mainReceiptId` (PZ, z której idzie nagłówek; domyślnie pierwsza), `entryDate` (data wprowadzenia, nie
+  wcześniejsza niż `issueDate`; od niej ma zależeć miesiąc w numerze FZ — sprawdź numer w `validateOnly`; domyślnie
+  `issueDate`), `saleDate` (data zakupu; bez niej nexo bierze ją z PZ i nie może być późniejsza niż dziś),
+  `tradeTransactionSymbol` (transakcja, np. WNT; bez niej nexo bierze ją od dostawcy i z PZ), `notes`.
 - `additionalItems`: pozycje, których nie ma na PZ (transport, usługi). Tylko asortyment bez stanów magazynowych
   (`RodzajAsortymentu.StanyMagazynowe` = false); cena netto i stawka VAT wymagane.
-- Pozycje z PZ mają ceny z PZ. Inna cena na fakturze to najpierw korekta PZ, nie zmiana ceny na FZ.
-- `expectedTotalGross` + `totalGrossTolerance` (domyślnie 0.00, maks. 10.00): FZ zapisuje się tylko, gdy brutto nexo
-  mieści się w tolerancji; odpowiedź podaje `totalGrossDifference`.
-- `validateOnly: true` → `200`: FZ jest wypełniona i sprawdzona, ale nie zapisana i bez numeru. Odpowiedź pokazuje
-  pozycje (`lines`, z której PZ każda), sumy, płatność, transakcję i numer, który nexo nadałby teraz (`numberIsPreview`).
+- Pozycje z PZ mają ceny z PZ i nie da się ich tu zmienić. PZ skorygowane (z KPZ) nie są jeszcze obsługiwane.
+- Każda pozycja z PZ musi realizować dokładnie jedną linię PZ (rekordy realizacji nexo); FZ bez tych powiązań nigdy nie
+  jest zapisywana.
+- `validateOnly: true` → `200`: FZ jest wypełniona i sprawdzona, ale nie zapisana i bez rezerwacji numeru. Odpowiedź
+  pokazuje pozycje (`lines`, z której PZ każda), sumy, płatność, transakcję i numer przewidywany przez nexo
+  (`PodajPrzewidywanyNumer`, `numberIsPreview`; inny dokument zapisany w międzyczasie może go zająć). Odmowa w trybie
+  `validateOnly` → `400` z tym samym opisem i listą przyczyn.
 - Zapis → `201` z tym samym opisem oraz `document` (kształt `GET /api/documents/{id}`), `payments` i `settlement`
-  odczytanymi z bazy i `realizedReceiptIds`.
-- Odmowa `400`, nic nie jest zapisane: każda niezgodność z żądaniem (oddział, dostawca, daty, numer obcy, transakcja,
-  pozycje nie realizują dokładnie wszystkich linii PZ, płatność, suma brutto) albo błąd nexo. `404` z jednym
-  komunikatem: PZ nie istnieje albo jest w oddziale nienadanym kluczowi. `branchSymbol` i `documentNumber` → `400`:
-  FZ trafia do oddziału swoich PZ, numer nadaje nexo.
+  odczytanymi z bazy i `realizedReceiptIds`. Jeśli odczyt po zapisie się nie uda, odpowiedź i tak ma `201`, id i numer,
+  a problem trafia do `warnings`.
+- Odmowa `400`, nic nie jest zapisane: każda niezgodność (oddział, dostawca, magazyn, daty, numer obcy, transakcja,
+  realizacja linii PZ, płatność, kwoty) albo błąd nexo. `404` z jednym komunikatem: PZ nie istnieje albo jest w oddziale
+  nienadanym kluczowi. `branchSymbol` i `documentNumber` → `400`: FZ trafia do oddziału swoich PZ, numer nadaje nexo.
 - Klient sprawdza `GET /api/documents/capabilities` → `purchaseInvoiceFromReceipts` i `purchaseInvoiceFromReceiptsOptions`.
 
 ### Odbiór faktur z KSeF (bufor) i import do Subiekta
