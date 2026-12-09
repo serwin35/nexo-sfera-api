@@ -82,8 +82,8 @@ Wpisz URL: `http://localhost:5000/mcp` - zobaczysz listę 18 dostępnych narzęd
 | Narzędzie | Opis | Parametry |
 |-----------|------|-----------|
 | `SearchCustomers` | Szukaj kontrahentów po nazwie, NIP lub symbolu | `query` (wymagany), `limit` (domyślnie 10) |
-| `GetCustomerDetails` | Pełne dane kontrahenta z adresem i kontaktami | `customerId` lub `nip` |
-| `CreateCustomer` | Utwórz nowego kontrahenta | `shortName` (wymagany), `nip?`, `type?` (Firma/Osoba), `email?`, `phone?`, `city?`, `street?`, `postalCode?` |
+| `GetCustomerDetails` | Pełne dane kontrahenta z adresem i kontaktami; `nip` porównywany po normalizacji jak w REST (kilka kartotek: jedyna aktywna, inaczej błąd z listą) | `customerId` lub `nip` |
+| `CreateCustomer` | Utwórz nowego kontrahenta regułami `POST /api/customers` (NIP po normalizacji i z sumą kontrolną, NIP lub symbol innej kartoteki → błąd z jej id, nic nie zapisane) | `shortName` (wymagany), `nip?`, `type?` (Firma/Osoba), `firstName?`, `lastName?` (wymagane dla Osoba), `email?`, `phone?`, `city?`, `street?`, `postalCode?` (adres: `city` i `postalCode` razem) |
 
 ### Produkty (3 tools)
 
@@ -99,9 +99,9 @@ Wpisz URL: `http://localhost:5000/mcp` - zobaczysz listę 18 dostępnych narzęd
 |-----------|------|-----------|
 | `SearchDocuments` | Szukaj dokumentów z filtrami | `type?` (FS/FZ/PA/ZK/ZD), `customerName?`, `dateFrom?`, `dateTo?`, `unpaidOnly?`, `limit` (domyślnie 20) |
 | `GetDocumentDetails` | Pełne dane dokumentu z pozycjami i płatnościami | `documentId` (wymagany), `type?` |
-| `CreateSalesInvoice` | Wystaw fakturę sprzedaży (FS) | `customerId` lub `customerNip`, `items` (JSON), `paymentMethod?`, `notes?` |
+| `CreateSalesInvoice` | Wystaw fakturę sprzedaży (FS); nabywca jak w REST: po `customerId`, inaczej po NIP-ie po normalizacji; brak, kilka kartotek albo odmowa nexo → błąd, nic nie zapisane | `customerId` lub `customerNip`, `items` (JSON), `paymentMethod?`, `notes?` |
 | `CreateReceipt` | Wystaw paragon (PA) | `items` (JSON), `paymentMethod?` |
-| `CreateCustomerOrder` | Utwórz zamówienie od klienta (ZK) | `customerId` lub `customerNip`, `items` (JSON), `notes?` |
+| `CreateCustomerOrder` | Utwórz zamówienie od klienta (ZK); klient tą samą regułą co `CreateSalesInvoice` | `customerId` lub `customerNip`, `items` (JSON), `notes?` |
 
 **Format pozycji (`items`):**
 ```json
