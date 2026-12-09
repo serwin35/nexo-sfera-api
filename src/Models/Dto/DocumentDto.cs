@@ -487,6 +487,16 @@ public class DocumentCapabilitiesDto
     public IReadOnlyList<string> ExplicitDocumentNumber { get; set; } = Array.Empty<string>();
 
     /// <summary>
+    /// Document symbols and the party roles <c>PUT /api/documents/{id}/party</c> moves to another contractor card, e.g.
+    /// <c>FS: [buyer, recipient, payer]</c>; the first role is the document's main contractor (<c>Dokument.Podmiot</c>).
+    /// </summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<string>> DocumentPartyRoles { get; set; } =
+        new Dictionary<string, IReadOnlyList<string>>();
+
+    /// <summary>The body fields <c>PUT /api/documents/{id}/party</c> applies.</summary>
+    public IReadOnlyList<string> DocumentPartyFields { get; set; } = Array.Empty<string>();
+
+    /// <summary>
     /// Endpoints, relative to <c>/api/documents</c>, that apply <c>invoiceForm</c> (paper / KSeF form of an invoice).
     /// </summary>
     public IReadOnlyList<string> InvoiceForm { get; set; } = Array.Empty<string>();

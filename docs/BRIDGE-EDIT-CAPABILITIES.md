@@ -131,7 +131,7 @@ None of them changes business data except the diagnostics pair; diagnostics answ
 | FS: recalculation from gross, stock issue, warehouse date of the issue | `recalculate-from-gross`, `issue-stock` | |
 | Line product (FZ, PZ) | `line-product` | Same quantity and net price only. |
 | Lines (quantity, price, VAT, add, remove) | none | Gap report gap 2. |
-| Buyer, recipient, payer, supplier | none | Gap 3.2. |
+| Buyer, recipient, payer (FS, WZ), seller (FZ), supplier (PZ) | `PUT {id}/party` | **New.** See 3.2. |
 | Number alone | none | Gap 3.1. |
 
 ### 2.2 Contractors
@@ -230,22 +230,136 @@ data przyjęcia towaru na magazyn".
 | PZ, WZ | The header date does not move stock: PZ MG/2024/07/38 was moved a day and its goods kept their stock date [bridge, `ReceiptDate.cs`]. Stock dates move only through private members (`IDyspozytorPrzyjec.ZmienDatePrzyjecia`, `IKoordynatorDokumentowoMagazynowy.ZmienDateWydania`) [meta, private]. | Keep `receipt-date` (header follows stock). A real stock-date change needs a test database first. |
 | Number alone (no date) | `ZarezerwujNumer(int)` on a saved document + `Zapisz()` takes the same path (step 3 with a reservation) [IL]. Breaks chronology if out of date order. | `PUT /api/documents/{id}/number` `{number, expectedNumber, validateOnly}`, manual numbering only. [unverified at runtime] |
 
-### 3.2 Buyer or supplier on a document
+### 3.2 Buyer, recipient, payer, seller, supplier on a document
 
-**SDK 62 has it** [doc]: `IDokumentZakupu.PodmiotyDokumentu` → `IObslugaPodmiotowDokumentuZakupu.UstawDostawceWedlugId(int)`
-/ `WedlugNIP` / `WedlugSymbolu` ("Ustawia innego dostawcę na dokumencie", `NieUdaloSieUstawicPodmiotuException`) and the
-`SprobujUstawic…` variants returning `LogicznyWynikOperacji`; for sales, `IDokumentSprzedazy.PodmiotyDokumentu` →
-`IObslugaPodmiotowDokumentuSprzedazy.UstawNabywceWedlugId`, `UstawOdbiorceWedlugId`, `UstawPlatnikaWedlugId`. The party
-history follows (`DokumentPart.AnyPropertyChanged` → `AktualizujHistoryczneDanePodmiotuPoZmianiePola`) [IL].
+**Implemented**: `PUT /api/documents/{id}/party` (`DocumentPartyRules`, `DocumentPartyWriter`), one role per request,
+typed, all or nothing, `validateOnly`, read back in SQL. Body: `{role, contractorId, expectedContractorId,
+expectedNumber, validateOnly}`; `expectedContractorId` and `expectedNumber` are required to save, any other field is
+refused (400). Capabilities: `documentPartyRoles` (symbol → roles, the first is the main contractor) and
+`documentPartyFields`.
 
-Locks: a sales invoice in KSeF (the buyer is `Podmiot2` of the e-invoice); any settlement (the settlement's contractor
-would have to move too) [unverified whether Nexo moves `Rozrachunek.Podmiot`]; an FZ realizing PZ of another supplier
-(#112 requires one supplier) [unverified Nexo rule]; booked; closed period. A purchase invoice is the supplier's
-document: a wrong supplier is usually fixed by deleting and re-entering the FZ.
+| Symbol | Role (Nexo's name) | What Nexo writes | Setter [meta] |
+|---|---|---|---|
+| FS | `buyer` (Nabywca, main) | `PodmiotWybrany` → `Podmiot` | `IObslugaPodmiotowDokumentuSprzedazy.SprobujUstawicNabywceWedlugId` |
+| FS | `recipient` (Odbiorca) | `OdbiorcaWybrany` → `Odbiorca` | `…SprobujUstawicOdbiorceWedlugId` |
+| FS | `payer` (Płatnik) | `Platnik` (a `PodmiotHistoria`) | `…SprobujUstawicPlatnikaWedlugId` |
+| WZ | `recipient` (Odbiorca, main) | `PodmiotWybrany` → `Podmiot` | `IObslugaPodmiotowWydaniaZewnetrznego.SprobujUstawicOdbiorceWedlugId` |
+| WZ | `buyer` | `NabywcaSprzedawcaWybrany`, `RolaInnegoPodmiotu` = 0 | `…SprobujUstawicNabywceWedlugId` |
+| WZ | `payer` | `Platnik` | `…SprobujUstawicPlatnikaWedlugId` |
+| FZ | `seller` (Sprzedawca, main) | `PodmiotWybrany` → `Podmiot` | `IObslugaPodmiotowDokumentuZakupu.SprobujUstawicSprzedawceWedlugId` |
+| PZ | `supplier` (Dostawca, main) | `PodmiotWybrany` → `Podmiot` | `IObslugaPodmiotowPrzyjeciaZewnetrznego.SprobujUstawicDostawceWedlugId` |
 
-Recommended: `PUT /api/documents/{id}/party` `{role: "buyer"|"recipient"|"payer"|"supplier", contractorId,
-expectedContractorId, expectedNumber, validateOnly}`, refusing settled, booked, KSeF and linked documents, and reading
-back `Podmiot`, `PodmiotWybrany` and the settlement's contractor. **Not implemented.**
+The "what Nexo writes" column is `DokumentPodmiotExtensions._podmiotySetters` for a saved document [IL]. **Correction of
+the earlier text here:** the contractor of an FZ is its *seller*. `UstawDostawceWedlugId` ("Ustawia innego dostawcę")
+sets `DostawcaWybrany`, a separate "other supplier", and leaves `Podmiot` as it is [IL]. Nexo's own label of the main
+party (`EtykietaPodmiotu`) is "Nabywca" on an FS, "Odbiorca" on a WZ, "Sprzedawca" on an FZ and "Dostawca" on a PZ [IL].
+`supplier` on an FZ is refused with a pointer to `seller`.
+
+How Nexo reads a role [IL, `DokumentPodmiotExtensions._getters`]: the first non-empty field of a list that depends on
+the entity type. An FS recipient is `Odbiorca`, else `Podmiot`. An FS payer is `Platnik`. An FZ supplier is `Dostawca`,
+else `Podmiot`. A PZ seller is `NabywcaSprzedawca`, else `Podmiot`. A WZ buyer is `NabywcaSprzedawca` when
+`RolaInnegoPodmiotu` is 0, else `Podmiot`. The bridge applies this table to the SQL facts. On the opened document it
+compares the result with Nexo's own getters (`PodmiotNabywca`, `PodmiotOdbiorca`, `PodmiotPlatnik`,
+`PodmiotSprzedawca`, `PodmiotDostawca` [meta]), before and after the change. Any difference refuses.
+
+What Nexo does with the change [IL]:
+
+- Every setter goes through `SferyczneUstawianiePodmiotu.SprobujUstawicPodmiot`. Nexo itself refuses an unknown card, a
+  role the document type does not have, and an **inactive card** (`PodmiotJestNieaktywnyKomunikat`). There is
+  therefore no request flag for inactive cards.
+- A new main contractor (`DokumentPart.PodmiotOfDokumentSet`) changes several things on the document:
+  - the address, taken from the card;
+  - the currency, when the card's sales currency differs (`Przewalutuj`);
+  - the calculation method, taken from the card;
+  - the prices (`PrzeliczCenyPoZmianieNabywcy`);
+  - the default transaction, the delivery method and the invoice form (`UstawFormeFakturyPoZmianieKlienta`);
+  - Intrastat data, VAT deductibility and the tax-id kind.
+- A new FS buyer (`DokumentSprzedazyBO.PodmiotWybranyOfDokumentDSSet`):
+  - applies promotions;
+  - may switch the buyer to the card's head office, or clear a recipient equal to the new buyer (profile
+    `DOKUMENTY_INNE_PODMIOTY`);
+  - sets the payer to the new buyer's payer (`PodmiotExtensions.PodajPlatnika`), unless `NieZmieniajPlatnika` is set.
+- A new FS recipient may move the payer to the recipient (`ZmienionoPlatnikaNaOdbiorceInformacja`).
+- The settlement: `PlatnoscDokumentuPart.UstawPodmiot` moves the payment coordinator, and with it `Rozrachunek.Podmiot`,
+  to the document's financial party (`PodmiotFinansowy`: the payer on a sales document, the seller on a purchase one)
+  [IL; **unverified at runtime**].
+
+So the bridge checks Nexo's copy before `Zapisz()`, and refuses with 400 when:
+
+- the requested role does not end on the card (e.g. Nexo chose the head office);
+- another role moves anywhere other than from the previous card (or from empty) to the new one. A move from the previous
+  card to the new one is allowed and reported in `followedRoles` and `warnings`; the payer following the buyer is one;
+- any of these would change:
+  - net, gross or the amount to pay;
+  - currency, calculation method, transaction or price level;
+  - `VatPodlegaOdliczeniu`, split payment or invoice form;
+  - any line: quantity, prices, values or VAT rate;
+  - any payment: kind, amount or due date.
+
+A new delivery method is only a warning.
+
+Locks. Each one refuses with 400 before the document is opened, and all of them are listed at once:
+
+| Lock | How the bridge detects it (SQL, before opening) |
+|---|---|
+| KSeF | `NumerKSeFDokumentu.Numer`, or `KSeFExtensions.StatusKSeF` in a sent status, or any `DokumentElektroniczny` of the document (it keeps its own `Podmiot` [meta]). |
+| Settled or paid | A settlement that has `Rozliczenia` or `KwotaPozostala ≠ Kwota`, whether it is the document's own `Rozrachunek` or a payment's. A payment that is not deferred, or that has a `PrzeplywFinansowy`. An open settlement is allowed: it must follow, and the read-back checks that it did. |
+| Booked | `DokumentDoKsiegowania.StatusKsiegowy` 3–5. `StatusWysylki` 2 (sent to the office) is a warning. |
+| Closed period | Any of `DataWprowadzenia`, `DataWydaniaWystawienia` or `DataSprzedazy` on or before `DoSubiekt`, read through `PeriodLock`. This is every date, not only the one Nexo's lock follows, because the change rewrites the whole document. An unreadable lock refuses. A date on or before `Do` is a warning. |
+| Corrections | FS: `KorektyDokumentuSprzedazy` and `KorektyZbiorcze`. FZ: `KorektyDokumentuZakupu` and `KorektyZbiorcze`. WZ: `DokumentyKWZ`. PZ: `DokumentyKPZ`. |
+| Linked documents | Anything `DocumentLinks.Read` returns (related, realizing, realized, associated), listed in `linkedDocuments`. |
+| Cancelled | `StatusDokumentu.Uniewazniony`. |
+| Target card | Missing, inactive, `Nieokreslony` or `Jednorazowy`. |
+| Branch | A document outside the key's branches answers 404, like a missing one. |
+
+409 is returned when `expectedNumber` or `expectedContractorId` does not match. 200 with `changed: false` is returned
+when the role already names the card; this makes a retry after a save safe.
+
+Read-back after the save, in SQL:
+
+- every role, from `Podmiot`, `Odbiorca`, `NabywcaSprzedawca` (with `RolaInnegoPodmiotu`), `Dostawca`, `MojaFirma` and
+  `Platnik.PodmiotDlaKtoregoHistoria`, compared with Nexo's plan;
+- `PodmiotWybrany` (the printed data: id, name, NIP) must belong to `Podmiot`;
+- the totals must be unchanged;
+- each settlement's `Podmiot` must be the financial party.
+
+Any difference returns 500 with `notKept`. `remainingReferences` lists the document's fields and settlements that still
+name the previous card. Move those before the previous card is deleted.
+
+Not in this version:
+
+- Corrections.
+- FS↔WZ pairs and FZ realizing PZ: they are linked, so they are refused. Nexo refuses to edit a warehouse document linked
+  to a trade document ("Nie można edytować dokumentu magazynowego powiązanego z dokumentem handlowym" [res]). Whether
+  saving the FS carries a new buyer to its WZ is [unverified]. This is the next step for the duplicate-card cleanup,
+  where most FS have a WZ.
+- `supplier` on an FS (`DostawcaWybrany`) and `seller` on a PZ (`NabywcaSprzedawcaWybrany`).
+- Setting a role that is empty: `expectedContractorId` must name a card.
+
+[unverified], compiled code only:
+
+- That EF6 translates the new projections: `Platnik.PodmiotDlaKtoregoHistoria.Id`, `DokumentyElektroniczne.Count()`,
+  `KorektyZbiorcze`, `DokumentyKWZ`/`DokumentyKPZ`, and the settlement's `Podmiot`.
+- That `Rozrachunek.Podmiot` follows on save. It is read back; a miss gives 500 `notKept` naming the settlement.
+- That `SprobujUstawic…` reports an edit lock (`ObsluzBlokadyEdycji`) as `Wynik: false` rather than throwing. Both are
+  handled as a 400.
+- How often the content guard refuses a real change, e.g. when the kept card has other payment terms or another price
+  level. `validateOnly` shows it.
+
+**First use on production** (nothing of this ran against a Nexo database):
+
+1. Check that `GET /api/documents/capabilities` lists `documentPartyRoles`.
+2. Pick one unlinked, unsettled, unbooked FS without KSeF, or one WZ. Call `GET /api/documents/{id}` and note its number
+   and contractor.
+3. Call `PUT /api/documents/{id}/party` with `validateOnly: true`, the role, `contractorId`, `expectedContractorId` and
+   `expectedNumber`.
+4. A person reads `before`/`after`, `followedRoles`, `warnings`, `nexoMessages`, `settlements` and
+   `remainingReferences`.
+5. Send the same `PUT` once, without `validateOnly`.
+6. Call `GET /api/documents/{id}`, compare, and check the settlement in Subiekt.
+
+Stop at the first answer other than 200. A 400 or 409 means nothing changed. A 500 means: read the document before
+anything else.
 
 ### 3.3 Contractor card fields
 

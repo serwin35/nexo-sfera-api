@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-10) - `PUT /api/documents/{id}/party`: move a party role to another contractor card
+- New endpoint. It moves one role of a saved document to another card:
+  - FS: `buyer`, `recipient`, `payer`;
+  - WZ: `recipient`, `buyer`, `payer`;
+  - FZ: `seller`;
+  - PZ: `supplier`.
+
+  Body: `{role, contractorId, expectedContractorId, expectedNumber, validateOnly}`. Typed through Nexo's party service
+  (`PodmiotyDokumentu.SprobujUstawic…WedlugId`), all or nothing, one `Zapisz()`. Meant for moving documents off a
+  duplicate card before it is deleted, and for wrong-customer documents from the ILUO migration.
+- On an FZ the invoice's contractor is the **seller** (`UstawSprzedawceWedlugId`). `UstawDostawceWedlugId` sets a
+  separate "other supplier" and leaves `Podmiot` unchanged [IL]. `docs/BRIDGE-EDIT-CAPABILITIES.md` 3.2 said otherwise
+  and is corrected. `supplier` on an FZ is refused with a pointer to `seller`.
+- Refused with 400 before the document is opened:
+  - cancelled;
+  - KSeF number, sent KSeF status, or an e-invoice;
+  - settled or partly settled, a payment that is not deferred, or a finance document;
+  - `StatusKsiegowy` 3–5;
+  - any document date in Nexo's locked period, or a lock that cannot be read;
+  - corrections;
+  - any linked document (listed);
+  - a target card that is missing, inactive, undefined or one-time.
+
+  409 when `expectedNumber` or `expectedContractorId` does not match. A document outside the key's branches answers 404.
+- Nexo's reading of every role (`DokumentPodmiotExtensions`) must match the SQL facts. After the change, refused with 400
+  when:
+  - the requested role does not end on the card;
+  - another role moves anywhere other than from the previous card to the new one (the payer following the buyer is
+    allowed and reported in `followedRoles`);
+  - amounts, currency, calculation method, transaction, price level, VAT flags, invoice form, lines or payments would
+    change.
+- Read back in SQL after the save: every role, `PodmiotWybrany`, the totals, and each settlement's `Podmiot` against the
+  document's financial party. Any difference is 500 with `notKept`. `remainingReferences` lists fields still naming the
+  previous card.
+- Capabilities: `documentPartyRoles`, `documentPartyFields`.
+- `src/Helpers/PeriodLock.cs` is a byte-identical copy of the helper PR #117 extracts; whichever merges second keeps one.
+- Not run against a Nexo database. The [unverified] list and the first-use protocol are in
+  `docs/BRIDGE-EDIT-CAPABILITIES.md` 3.2.
+
 ### Changed (2026-12-09) - `PUT /api/documents/{id}/dates`, third review
 - Settlement: with `dueDate`, a saved settlement due date (`Rozrachunek.TerminPlatnosci`) that differs from the saved
   payment's goes into `notKept` (500). Before the save, `after.settlementDueDate` keeps the old value with
