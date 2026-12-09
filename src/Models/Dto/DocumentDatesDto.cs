@@ -51,6 +51,12 @@ public class DocumentDatesDto
     /// </summary>
     public List<AvailableNumberRangeDto> ChronologicalNumbers { get; set; } = new();
 
+    /// <summary>
+    /// The supplier's other purchase invoices with the same supplier invoice number (<c>NumerZewnetrzny</c>, case and
+    /// whitespace ignored, any year). Active ones refuse the change with 409.
+    /// </summary>
+    public List<SupplierInvoiceDto> DuplicateInvoices { get; set; } = new();
+
     /// <summary>Documents Nexo links to the invoice (realized PZ, automatic warehouse documents), for reference.</summary>
     public List<RelatedDocumentDto> LinkedDocuments { get; set; } = new();
 
@@ -105,7 +111,13 @@ public class DocumentDatesSnapshotDto
     /// <summary><c>Dokument.WymagaPodzielonejPlatnosci</c> (split payment): re-evaluated with the issue date as well.</summary>
     public bool? SplitPaymentRequired { get; set; }
 
-    /// <summary>The settlement's due date (<c>Rozrachunek.TerminPlatnosci</c>); read back after a save only.</summary>
+    /// <summary><c>PrzyczynaZwolnieniaVAT.Nazwa</c>: Nexo re-evaluates the VAT exemption reason with the issue date too.</summary>
+    public string? VatExemptionReason { get; set; }
+
+    /// <summary>
+    /// The settlement's due date (<c>Rozrachunek.TerminPlatnosci</c>). Before the save: as Nexo holds it, or null when the
+    /// payment's due date changes (Nexo rebuilds the settlement only on save). After the save: read back.
+    /// </summary>
     public DateTime? SettlementDueDate { get; set; }
 }
 
@@ -187,4 +199,13 @@ public class DocumentPeriodLockDto
 
     /// <summary><c>Do</c>: the accounting lock.</summary>
     public DateTime? Accounting { get; set; }
+}
+
+/// <summary>Another purchase invoice of the supplier with the same supplier invoice number.</summary>
+public class SupplierInvoiceDto
+{
+    public int Id { get; set; }
+    public string? Number { get; set; }
+    public string? ExternalNumber { get; set; }
+    public bool Canceled { get; set; }
 }

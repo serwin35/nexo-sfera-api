@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (2026-12-09) - `PUT /api/documents/{id}/dates` after review
+- A stated `number` is reserved only after the dates are set and Nexo already moved the invoice to another counter (number,
+  `IdLicznika` and period changed); otherwise it is refused and nothing touches the numbering, so `ZarezerwujNumer(int)`
+  can never release the saved number.
+- Another active purchase invoice (`FZ*`) of the supplier with the same supplier invoice number (case and whitespace
+  ignored, any year) refuses the change with 409 and is listed in `duplicateInvoices`; a cancelled one is a warning.
+- A change of `VatPodlegaOdliczeniu` or `WymagaPodzielonejPlatnosci` that Nexo makes itself is refused unless
+  `acceptVatFlagChanges: true`; a changed VAT exemption reason (`PrzyczynaZwolnieniaVAT`) is reported in `changes`.
+- A period lock that cannot be read refuses the change instead of skipping the check; a date on or before the
+  accounting lock (`Do`) is a warning.
+- Due dates in warnings: the payment's and the settlement's (`Rozrachunek.TerminPlatnosci`) due date more than 365 days
+  from the issue date or after today (a leftover 2924).
+- After the save, `changes`, `vat` and `warnings` are recomputed from the read-back, not from the plan.
+- The VAT note says when the art. 86 ust. 11 window has passed (for 11/2024 long ago) and that the deduction then needs a
+  JPK_V7 correction for the period or one of the three following ones (ust. 11 and 13); the accountant decides.
+- A replay whose dates are already as requested but whose number still carries another period is a warning.
+
 ### Added (2026-12-09) - correct the dates of a saved purchase invoice, renumbered by Nexo (`PUT /api/documents/{id}/dates`)
 - For year typos such as FZ 2924/11/1 (received "2924-11-08") and FZ 2024/04/62 (issued "2023-04-23"). `issueDate`
   (`DataWydaniaWystawienia`), `entryDate` (`DataWprowadzenia`, the receipt date the FZ number follows), `saleDate`

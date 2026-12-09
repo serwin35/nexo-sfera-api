@@ -345,8 +345,8 @@ public sealed class DocumentDatesRulesTests
     {
         var facts = Depol(sendStatus: Rules.SentToOffice);
         Assert.Empty(Rules.CheckDocument(facts, DepolFix(), NoBranches));
-        Assert.Contains(Rules.Warnings(facts), w => w.Contains("sent to the accounting office", StringComparison.Ordinal));
-        Assert.Empty(Rules.Warnings(Depol()));
+        Assert.Contains(Rules.Warnings(facts, DepolFix()), w => w.Contains("sent to the accounting office", StringComparison.Ordinal));
+        Assert.Empty(Rules.Warnings(Depol(), DepolFix()));
     }
 
     // ---------------------------------------------------------------- numbering
@@ -511,7 +511,7 @@ public sealed class DocumentDatesRulesTests
     public void ADateStillInTheFutureIsAWarning()
     {
         var after = DepolAfter() with { SaleDate = new DateTime(2924, 11, 8) };
-        Assert.Equal(new[] { "saleDate is still 2924-11-08, after today; send saleDate to correct it as well." },
+        Assert.Equal(new[] { "saleDate is still 2924-11-08, after today; send saleDate if it carries the same typo." },
             Rules.FutureDates(after, Today));
         Assert.Empty(Rules.FutureDates(DepolAfter(), Today));
 
@@ -538,20 +538,24 @@ public sealed class DocumentDatesRulesTests
     [Fact]
     public void FZ2924MovesFromVatPeriod2924_11To2024_11()
     {
-        var vat = Rules.VatImpact(DepolBefore(), DepolAfter(), "Krajowa");
+        var vat = Rules.VatImpact(DepolBefore(), DepolAfter(), "Krajowa", Today);
 
         Assert.Equal(("2924-11", "2024-11", true), (vat.PeriodBefore, vat.PeriodAfter, vat.PeriodMoves));
         Assert.True(vat.EntryDateChanges);
         Assert.False(vat.IssueDateChanges);
-        Assert.Contains(vat.Notes, n => n.Contains("needs a corrected JPK_V7 for 2024-11", StringComparison.Ordinal)
-                                         && n.Contains("The accountant decides; the bridge does not.", StringComparison.Ordinal));
+        // December 2026: the art. 86 ust. 11 window for 2024-11 (JPK_V7 up to 2025-02, due 2025-03-25) has long passed.
+        var note = Assert.Single(vat.Notes);
+        Assert.Contains("that window has passed (today 2026-12-09)", note, StringComparison.Ordinal);
+        Assert.Contains("needs a JPK_V7 correction for 2024-11, or for one of the three following periods (2024-12 to 2025-02)",
+            note, StringComparison.Ordinal);
+        Assert.Contains("The decision belongs to the accountant; the bridge does not make it.", note, StringComparison.Ordinal);
     }
 
     [Fact]
     public void FZ2024KeepsItsVatPeriodButItsPurchaseRowDateChanges()
     {
         var before = Rules.Of(Behapex());
-        var vat = Rules.VatImpact(before, before with { IssueDate = new DateTime(2024, 4, 23) }, "Krajowa");
+        var vat = Rules.VatImpact(before, before with { IssueDate = new DateTime(2024, 4, 23) }, "Krajowa", Today);
 
         Assert.Equal(("2024-04", "2024-04", false), (vat.PeriodBefore, vat.PeriodAfter, vat.PeriodMoves));
         Assert.True(vat.IssueDateChanges);
@@ -563,9 +567,9 @@ public sealed class DocumentDatesRulesTests
     [Fact]
     public void AnIntraEuAcquisitionGetsItsOwnNote()
     {
-        var vat = Rules.VatImpact(DepolBefore(), DepolAfter(), "WNT (Wewnątrzwspólnotowe nabycie towarów)");
+        var vat = Rules.VatImpact(DepolBefore(), DepolAfter(), "WNT (Wewnątrzwspólnotowe nabycie towarów)", Today);
         Assert.Contains(vat.Notes, n => n.StartsWith("The trade transaction is WNT", StringComparison.Ordinal));
-        Assert.DoesNotContain(Rules.VatImpact(DepolBefore(), DepolAfter(), "Krajowa").Notes,
+        Assert.DoesNotContain(Rules.VatImpact(DepolBefore(), DepolAfter(), "Krajowa", Today).Notes,
             n => n.StartsWith("The trade transaction", StringComparison.Ordinal));
     }
 
@@ -583,6 +587,141 @@ public sealed class DocumentDatesRulesTests
 
         Assert.Equal("document 113535 was saved, but reading it back failed (timeout); check it with GET /api/documents/113535.",
             Rules.ReadBackFailed(113535, "timeout"));
+    }
+
+    // ---------------------------------------------------------------- review fixes
+
+    [Fact]
+    public void AStatedNumberIsReservedOnlyOnceNexoMovedTheInvoiceToAnotherCounter()
+    {
+        var request = DepolFix();
+        request.Number = 31;
+        var before = DepolBefore() with { Counter = 7 };
+
+        Assert.Null(Rules.CheckBeforeReserve(request, Rules.EntryField, before, DepolAfter() with { Counter = 12 }));
+        Assert.Null(Rules.CheckBeforeReserve(request, Rules.EntryField, DepolBefore(), DepolAfter()));
+        Assert.Null(Rules.CheckBeforeReserve(DepolFix(), Rules.EntryField, before, before));
+
+        var kept = Rules.CheckBeforeReserve(request, Rules.EntryField, before, DepolAfter("FZ 2924/11/1", 1) with { Counter = 7 });
+        Assert.Equal("number 31: after the corrected entryDate Nexo still shows FZ 2924/11/1 (counter 7), not a number of 2024-11; " +
+                     "nothing was reserved.", kept);
+
+        var sameCounter = Rules.CheckBeforeReserve(request, Rules.EntryField, before, DepolAfter() with { Counter = 7 });
+        Assert.StartsWith("number 31: after the corrected entryDate Nexo still shows FZ 2024/11/57 (counter 7)", sameCounter, StringComparison.Ordinal);
+
+        var behapex = BehapexFix();
+        behapex.Number = 70;
+        var behapexBefore = Rules.Of(Behapex());
+        Assert.Equal("number 70: the corrected dates keep the invoice in its numbering period (2024-04); its number FZ 2024/04/62 " +
+                     "stays. Nothing was reserved.",
+            Rules.CheckBeforeReserve(behapex, Rules.EntryField, behapexBefore, behapexBefore with { IssueDate = new DateTime(2024, 4, 23) }));
+    }
+
+    [Fact]
+    public void AnotherActiveInvoiceWithTheSameSupplierNumberIsADuplicate()
+    {
+        var facts = Behapex() with { ExternalNumber = "F/000189/04/24", SupplierId = 501 };
+        var others = new[]
+        {
+            new Rules.SupplierInvoice(115622, "FZ 2024/04/62", "F/000189/04/24", false),
+            new Rules.SupplierInvoice(98001, "FZ 2023/04/40", "f/000189/04/24 ", false),
+            new Rules.SupplierInvoice(98002, "FZ 2023/04/41", "F/000189/04/23", false),
+            new Rules.SupplierInvoice(98003, "FZ 2023/05/2", "F / 000189/04/24", true),
+        };
+
+        var duplicates = Rules.Duplicates(facts, others);
+
+        Assert.Equal(new[] { 98001 }, duplicates.Select(d => d.Id).ToArray());
+        Assert.Equal(new[] { 98001, 98003 }, Rules.SameSupplierNumber(facts, others).Select(d => d.Id).ToArray());
+        Assert.Equal("externalNumber: documentId 115622 (FZ 2024/04/62) has supplier invoice number \"F/000189/04/24\", and the " +
+                     "supplier already has FZ 2023/04/40 (id 98001) with it; settle which one is the real invoice before correcting " +
+                     "its dates. Nothing was changed.", Rules.DuplicateMessage(facts, duplicates));
+        Assert.Equal(new[] { "externalNumber: the supplier's cancelled FZ 2023/05/2 (id 98003) has the same invoice number \"F / 000189/04/24\"." },
+            Rules.CancelledDuplicates(facts, others));
+        Assert.Empty(Rules.Duplicates(Behapex(), others));
+    }
+
+    [Fact]
+    public void ALeftoverDueDateOf2924IsAWarning()
+    {
+        var after = DepolAfter() with { DueDate = new DateTime(2924, 11, 22), SettlementDueDate = new DateTime(2924, 11, 22) };
+
+        var future = Rules.FutureDates(after, Today);
+        Assert.Contains("dueDate is still 2924-11-22, more than 365 days after today; send dueDate if it carries the same typo.", future);
+        Assert.Contains(future, w => w.StartsWith("settlementDueDate is still 2924-11-22", StringComparison.Ordinal)
+                                     && w.Contains("Nexo rebuilds the settlement from the payment on save", StringComparison.Ordinal));
+
+        var distant = Rules.DistantDates(DepolFix(), after);
+        Assert.Contains("dueDate is 2924-11-22, more than 365 days from issueDate 2024-11-05; send dueDate if it carries the same typo.", distant);
+        Assert.Contains(distant, w => w.StartsWith("settlementDueDate is 2924-11-22", StringComparison.Ordinal));
+
+        // Requested, or a normal term: no warning.
+        var withDue = DepolFix();
+        withDue.DueDate = new DateTime(2024, 11, 22);
+        Assert.DoesNotContain(Rules.DistantDates(withDue, after), w => w.StartsWith("dueDate", StringComparison.Ordinal));
+        Assert.Empty(Rules.FutureDates(DepolAfter(), Today));
+        Assert.Empty(Rules.DistantDates(DepolFix(), DepolAfter()));
+    }
+
+    [Fact]
+    public void AVatFlagNexoChangesNeedsAnAcknowledgement()
+    {
+        var before = Rules.Of(Behapex()) with { VatDeductible = true, SplitPayment = false };
+        var after = before with { IssueDate = new DateTime(2024, 4, 23), DueDate = new DateTime(2024, 5, 7), VatDeductible = false };
+
+        Assert.Contains("vatDeductible: with the corrected dates Nexo would change VatPodlegaOdliczeniu from true to false; send " +
+                        "acceptVatFlagChanges: true to accept it. Nothing was saved.",
+            Rules.CheckPlanned(BehapexFix(), Rules.EntryField, before, after, Array.Empty<Rules.LinkedDocument>()));
+
+        var accepted = BehapexFix();
+        accepted.AcceptVatFlagChanges = true;
+        Assert.Empty(Rules.CheckPlanned(accepted, Rules.EntryField, before, after, Array.Empty<Rules.LinkedDocument>()));
+    }
+
+    [Fact]
+    public void AChangedVatExemptionReasonIsReported()
+    {
+        var before = Rules.Of(Behapex()) with { VatExemption = null };
+        var after = before with { IssueDate = new DateTime(2024, 4, 23), VatExemption = "art. 113 ust. 1" };
+
+        var change = Assert.Single(Rules.Changes(new DocumentDatesRequest { IssueDate = new DateTime(2024, 4, 23) }, before, after),
+            c => c.Field == "vatExemptionReason");
+        Assert.Equal((null, "art. 113 ust. 1", false, "PrzyczynaZwolnieniaVAT"), (change.Before, change.After, change.Requested, change.NexoField));
+    }
+
+    [Fact]
+    public void AnUnreadablePeriodLockRefusesAndTheAccountingLockWarns()
+    {
+        var unreadable = Depol() with { LockUnreadable = true };
+        Assert.Contains(Rules.CheckDocument(unreadable, DepolFix(), NoBranches),
+            e => e.Contains("period lock (BlokadaOkresowObrachunkowych) could not be read", StringComparison.Ordinal));
+
+        var accounting = Depol() with { AccountingLockDate = new DateTime(2025, 12, 31) };
+        Assert.Empty(Rules.CheckDocument(accounting, DepolFix(), NoBranches));
+        Assert.Equal(new[] { "entryDate: 2024-11-08 is on or before the accounting lock (2025-12-31, BlokadaOkresowObrachunkowych.Do); tell the accountant before saving." },
+            Rules.Warnings(accounting, DepolFix()));
+    }
+
+    [Fact]
+    public void TheVatNoteStillOffersTheDeductionInsideTheWindow()
+    {
+        var note = Assert.Single(Rules.VatImpact(DepolBefore(), DepolAfter(), "Krajowa", new DateTime(2025, 1, 10)).Notes);
+        Assert.Contains("may be deducted in JPK_V7 for 2024-11 or one of the next three periods (2024-12 to 2025-02, art. 86 ust. 11)",
+            note, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AReplayWhoseNumberKeptTheOldPeriodWarns()
+    {
+        var stale = Depol() with { EntryDate = new DateTime(2024, 11, 8) };
+        Assert.Equal(new[] { "number: the dates are already as requested, but FZ 2924/11/1 carries another period than the receipt " +
+                             "date 2024-11-08; Nexo did not renumber it. Check it in Subiekt." },
+            Rules.AlreadyAppliedWarnings(DepolFix(), stale));
+
+        Assert.Empty(Rules.AlreadyAppliedWarnings(DepolFix(), stale with { Number = "FZ 2024/11/57" }));
+        Assert.Empty(Rules.AlreadyAppliedWarnings(new DocumentDatesRequest { DueDate = new DateTime(2024, 11, 22) }, stale));
+        Assert.True(Rules.CarriesAnyPeriod("FZ 2924/11/1"));
+        Assert.False(Rules.CarriesAnyPeriod("FZ 62"));
     }
 
     // ---------------------------------------------------------------- writer source
@@ -604,6 +743,10 @@ public sealed class DocumentDatesRulesTests
         }
 
         Assert.Single(lines, line => line.Contains(".Zapisz()", StringComparison.Ordinal));
+        Assert.True(code.IndexOf("Rules.CheckBeforeReserve(", StringComparison.Ordinal) < code.IndexOf("Reserve(numbered, stated", StringComparison.Ordinal),
+            "a stated number is reserved only after CheckBeforeReserve");
+        Assert.True(code.IndexOf("ApplyDates(document", StringComparison.Ordinal) < code.IndexOf("Rules.CheckBeforeReserve(", StringComparison.Ordinal),
+            "the dates are set before the reservation is considered");
         Assert.Single(lines, line => line.Contains(".ZwolnijNumer()", StringComparison.Ordinal));
         Assert.Single(lines, line => line.Contains(".ZarezerwujNumer(", StringComparison.Ordinal));
     }

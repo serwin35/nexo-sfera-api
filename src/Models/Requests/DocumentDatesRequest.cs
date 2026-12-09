@@ -38,6 +38,12 @@ public class DocumentDatesRequest
     /// </summary>
     public string? ExpectedNumber { get; set; }
 
+    /// <summary>
+    /// Accept that Nexo re-evaluates <c>VatPodlegaOdliczeniu</c> or <c>WymagaPodzielonejPlatnosci</c> with the corrected
+    /// dates. Without it such a change is refused (400) and nothing is saved; <c>validateOnly</c> shows it first.
+    /// </summary>
+    public bool AcceptVatFlagChanges { get; set; }
+
     /// <summary>Check everything, report what would change (with the new number), and save nothing.</summary>
     public bool ValidateOnly { get; set; }
 

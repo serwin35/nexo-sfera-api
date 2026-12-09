@@ -32,6 +32,13 @@ namespace NexoSferaApi.Helpers;
 /// is not: the bridge cannot tell whether the save went through, and a number given back under a saved invoice could be
 /// taken twice.
 /// </para>
+/// <para>
+/// Order: SQL facts and checks (period lock read or refused, duplicate supplier invoice number → 409), then the dates,
+/// then a stated number only when Nexo already moved the invoice to another counter (<see cref="Rules.CheckBeforeReserve"/>),
+/// then the due date. So <c>ZarezerwujNumer(int)</c>, which releases the reservation held before it, can only release
+/// Nexo's new reservation, never the saved number. After the save, changes and warnings are recomputed from the
+/// read-back, not from the plan.
+/// </para>
 /// <para>Must run on the SDK thread.</para>
 /// </remarks>
 public static class DocumentDatesWriter
@@ -50,6 +57,9 @@ public static class DocumentDatesWriter
 
         /// <summary>The invoice's number is not <c>expectedNumber</c> (409), nothing saved.</summary>
         NotAsExpected,
+
+        /// <summary>Another active invoice of the supplier has the same supplier invoice number (409), nothing saved.</summary>
+        Duplicate,
 
         /// <summary><c>Zapisz()</c> threw: the outcome is unknown to the bridge (500).</summary>
         SaveFailed,
@@ -111,8 +121,9 @@ public static class DocumentDatesWriter
         {
             result.Changed = false;
             result.Number = facts.Number;
-            result.After = Map(before, null);
-            result.Vat = Rules.VatImpact(before, before, facts.Transaction);
+            result.After = Map(before);
+            result.Vat = Rules.VatImpact(before, before, facts.Transaction, DateTime.Today);
+            result.Warnings.AddRange(Rules.AlreadyAppliedWarnings(request, facts));
             return new Outcome { Status = Status.Ok, Message = $"{name} already has these values; nothing was changed", Result = result };
         }
 
@@ -121,6 +132,27 @@ public static class DocumentDatesWriter
             var outcome = new Outcome { Status = Status.NotAsExpected, Message = $"{name} does not have the expected number; nothing was changed", Result = result };
             outcome.Errors.Add(conflict);
             return outcome;
+        }
+
+        // A year typo is where a second copy of the same supplier invoice hides: checked before anything is opened.
+        if (string.IsNullOrWhiteSpace(facts.ExternalNumber))
+        {
+            result.Warnings.Add($"{name} has no supplier invoice number (NumerZewnetrzny); duplicates were not checked.");
+        }
+        else
+        {
+            var supplierInvoices = SupplierInvoices(sfera, facts.SupplierId, id);
+            var duplicates = Rules.Duplicates(facts, supplierInvoices);
+            result.DuplicateInvoices = Rules.SameSupplierNumber(facts, supplierInvoices)
+                .Select(i => new SupplierInvoiceDto { Id = i.Id, Number = i.Number, ExternalNumber = i.ExternalNumber, Canceled = i.Canceled })
+                .ToList();
+            result.Warnings.AddRange(Rules.CancelledDuplicates(facts, supplierInvoices));
+            if (duplicates.Count > 0)
+            {
+                var duplicate = new Outcome { Status = Status.Duplicate, Message = $"{name} has a duplicate supplier invoice number; nothing was changed", Result = result };
+                duplicate.Errors.Add(Rules.DuplicateMessage(facts, duplicates));
+                return duplicate;
+            }
         }
 
         var errors = Rules.CheckDocument(facts, request, grantedBranches);
@@ -166,7 +198,7 @@ public static class DocumentDatesWriter
 
             // From here the business object's own copy is the "before" (it also holds the VAT flags the SQL facts do not).
             before = opened;
-            result.Before = Map(before, null);
+            result.Before = Map(before);
 
             // Whatever ends this block without a save gives back a number Nexo reserved for the change; a save that threw
             // does not (see the class remarks).
@@ -181,20 +213,38 @@ public static class DocumentDatesWriter
                     SdkMember.Read<bool?>(() => source?.CzyDataNadaniaNumeru(nameof(Dokument.DataWydaniaWystawienia)), null));
                 result.NumberingDate = numberingDate;
 
-                Apply(document, request, errors);
+                // Dates first: Nexo moves the invoice to another counter (or not) as they change. A stated number is
+                // reserved only once the invoice is already in another counter, so ZarezerwujNumer can only release Nexo's
+                // new reservation, never the saved number.
+                ApplyDates(document, request, errors);
+                if (request.Number is int stated && errors.Count == 0)
+                {
+                    if (Rules.CheckBeforeReserve(request, numberingDate, before, Read(document)) is { } notReserved)
+                    {
+                        errors.Add(notReserved);
+                    }
+                    else
+                    {
+                        Reserve(numbered, stated, errors);
+                    }
+                }
+
+                ApplyDueDate(document, request, errors);
 
                 planned = Read(document);
-                result.After = Map(planned, null);
+                if (planned.DueDate?.Date != before.DueDate?.Date)
+                {
+                    // Nexo rebuilds the settlement from the payment only on save; its due date is known after it.
+                    planned = planned with { SettlementDueDate = null };
+                }
+
+                result.After = Map(planned);
                 result.Number = planned.Number;
                 result.NumberChanges = !Rules.SameNumber(before.Number, planned.Number);
                 result.Changes = Rules.Changes(request, before, planned);
                 result.Changed = result.Changes.Count > 0;
-                result.Vat = Rules.VatImpact(before, planned, facts.Transaction);
-                // A date after today is reported once, by FutureDates; DistantDates adds the past ones far from the issue date.
-                var future = Rules.FutureDates(planned, DateTime.Today);
-                result.Warnings.AddRange(future);
-                result.Warnings.AddRange(Rules.DistantDates(request, planned)
-                    .Where(w => !future.Any(f => f.Split(' ')[0] == w.Split(' ')[0])));
+                result.Vat = Rules.VatImpact(before, planned, facts.Transaction, DateTime.Today);
+                result.Warnings.AddRange(DateWarnings(request, planned));
 
                 var preview = SdkMember.Text(() => numbered.PodajPodgladNumeru()?.ToString());
                 if (preview != null && !Rules.SameNumber(preview, planned.Number))
@@ -284,26 +334,25 @@ public static class DocumentDatesWriter
             "[DocumentDates] Document {Id}: {Before} -> {After}; changes {Changes}",
             id, before.Number, planned.Number,
             string.Join("; ", result.Changes.Select(c => $"{c.Field} {c.Before} -> {c.After}")));
-        return Saved(sfera, id, request, planned, result, name, logger);
+        return Saved(sfera, id, request, before, planned, result, name, logger);
     }
 
     /// <summary>
-    /// Sets the requested dates on the business object's copy (receipt date first: Nexo renumbers on it), then a stated
-    /// number, then the due date (after the dates: Nexo may move a due date that follows them). A value Nexo rejects is a
-    /// refusal in <paramref name="errors"/>.
+    /// Sets the requested dates on the business object's copy, receipt date first (Nexo renumbers on it). A value Nexo
+    /// rejects is a refusal in <paramref name="errors"/>.
     /// </summary>
-    private static void Apply(IDokumentZakupu document, DocumentDatesRequest request, List<string> errors)
+    private static void ApplyDates(IDokumentZakupu document, DocumentDatesRequest request, List<string> errors)
     {
         var data = document.Dane;
         Set(errors, Rules.EntryField, request.EntryDate, () => data.DataWprowadzenia, d => data.DataWprowadzenia = d);
         Set(errors, Rules.IssueField, request.IssueDate, () => data.DataWydaniaWystawienia, d => data.DataWydaniaWystawienia = d);
         Set(errors, Rules.SaleField, request.SaleDate, () => data.DataSprzedazy, d => data.DataSprzedazy = d);
+    }
 
-        if (request.Number is int stated && errors.Count == 0)
-        {
-            Reserve((IObiektNumerowany)document, stated, errors);
-        }
-
+    /// <summary>The due date of the single payment, set after the dates: Nexo may move a due date that follows them.</summary>
+    private static void ApplyDueDate(IDokumentZakupu document, DocumentDatesRequest request, List<string> errors)
+    {
+        var data = document.Dane;
         if (request.DueDate is DateTime due && errors.Count == 0)
         {
             var payments = data.PlatnosciDokumentow.ToList();
@@ -433,16 +482,16 @@ public static class DocumentDatesWriter
         Uchwyt sfera,
         int id,
         DocumentDatesRequest request,
+        Rules.Snapshot before,
         Rules.Snapshot planned,
         DocumentDatesDto result,
         string name,
         ILogger logger)
     {
         Rules.Snapshot saved;
-        DateTime? settlementDue;
         try
         {
-            (saved, settlementDue) = ReadSaved(sfera, id);
+            saved = ReadSaved(sfera, id);
         }
         catch (Exception ex)
         {
@@ -453,10 +502,19 @@ public static class DocumentDatesWriter
             return unread;
         }
 
-        result.After = Map(saved, settlementDue);
+        // What the save left, not what was planned: changes, VAT periods and warnings are recomputed from the read-back.
+        result.After = Map(saved);
         result.Number = saved.Number;
+        result.NumberChanges = !Rules.SameNumber(before.Number, saved.Number);
+        result.Changes = Rules.Changes(request, before, saved);
+        result.Changed = result.Changes.Count > 0;
+        result.Vat = Rules.VatImpact(before, saved, result.Transaction, DateTime.Today);
+        var plannedWarnings = DateWarnings(request, planned);
+        result.Warnings.RemoveAll(plannedWarnings.Contains);
+        result.Warnings.AddRange(DateWarnings(request, saved).Where(w => !result.Warnings.Contains(w)));
+
         result.NotKept.AddRange(Rules.NotKept(id, request, planned, saved));
-        if (request.DueDate is DateTime due && settlementDue.HasValue && settlementDue.Value.Date != due.Date)
+        if (request.DueDate is DateTime due && saved.SettlementDueDate is DateTime settlementDue && settlementDue.Date != due.Date)
         {
             result.Warnings.Add($"The settlement's due date (Rozrachunek.TerminPlatnosci) is {Rules.Day(settlementDue)}, the payment's {Rules.Day(due)}.");
         }
@@ -508,6 +566,9 @@ public static class DocumentDatesWriter
                 BookingSendStatus = d.DokumentDoKsiegowania == null ? (byte?)null : d.DokumentDoKsiegowania.StatusWysylki,
                 TransactionSymbol = d.TransakcjaHandlowa == null ? null : d.TransakcjaHandlowa.Symbol,
                 TransactionName = d.TransakcjaHandlowa == null ? null : d.TransakcjaHandlowa.Nazwa,
+                SettlementDueDate = d.Rozrachunek == null ? (DateTime?)null : d.Rozrachunek.TerminPlatnosci,
+                ExternalNumber = d.NumerZewnetrzny,
+                SupplierId = d.PodmiotId,
             })
             .FirstOrDefault();
         if (row == null) return null;
@@ -536,7 +597,18 @@ public static class DocumentDatesWriter
                 .Select(l => new Rules.LinkedDocument(l.Id, l.Symbol, l.Number, l.RelationType ?? DocumentLinks.Related, l.Date))
                 .ToList();
         var ksefStatus = entity == null ? null : SdkMember.Read<string?>(() => KSeFExtensions.StatusKSeF(entity).ToString(), null);
-        var periodLock = SdkMember.Read(() => sfera.BlokadyOkresowObrachunkowych().Dane.Znajdz(), null);
+        // A lock that cannot be read refuses the change (Rules.CheckDocument); no record means no lock.
+        BlokadaOkresowObrachunkowych? periodLock = null;
+        var lockUnreadable = false;
+        try
+        {
+            periodLock = sfera.BlokadyOkresowObrachunkowych().Dane.Znajdz();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            lockUnreadable = true;
+        }
+
 
         var transaction = row.TransactionSymbol == null
             ? null
@@ -548,11 +620,49 @@ public static class DocumentDatesWriter
             string.IsNullOrWhiteSpace(row.KsefNumber) ? null : row.KsefNumber, ksefStatus,
             row.SettlementId, row.SettlementAmount, row.SettlementRemaining, row.SettlementEntries, payments, row.Corrections,
             row.BookingStatus, row.BookingResultType, row.BookingSendStatus, transaction,
-            SdkMember.Read(() => periodLock?.DoSubiekt, null), linked, SdkMember.Read(() => periodLock?.Do, null));
+            periodLock?.DoSubiekt, linked, periodLock?.Do, lockUnreadable, row.SettlementDueDate,
+            string.IsNullOrWhiteSpace(row.ExternalNumber) ? null : row.ExternalNumber.Trim(), row.SupplierId);
+    }
+
+    /// <summary>
+    /// Date warnings of a snapshot: a date after today is reported once, by <see cref="Rules.FutureDates"/>;
+    /// <see cref="Rules.DistantDates"/> adds the past ones far from the issue date.
+    /// </summary>
+    private static List<string> DateWarnings(DocumentDatesRequest request, Rules.Snapshot snapshot)
+    {
+        var future = Rules.FutureDates(snapshot, DateTime.Today);
+        return future
+            .Concat(Rules.DistantDates(request, snapshot).Where(w => !future.Any(f => f.Split(' ')[0] == w.Split(' ')[0])))
+            .ToList();
+    }
+
+    /// <summary>
+    /// The supplier's other purchase invoices (<c>FZ*</c>, any year, cancelled ones flagged) that have a supplier invoice
+    /// number, read in SQL as <c>purchase-invoice/from-receipts</c> does; compared normalised in memory.
+    /// </summary>
+    private static List<Rules.SupplierInvoice> SupplierInvoices(Uchwyt sfera, int? supplierId, int id)
+    {
+        if (supplierId is not int supplier)
+        {
+            return new List<Rules.SupplierInvoice>();
+        }
+
+        return sfera.Dokumenty().Dane.Wszystkie()
+            .Where(d => d.PodmiotId == supplier && d.Id != id && d.Symbol.StartsWith("FZ") && d.NumerZewnetrzny != null)
+            .Select(d => new
+            {
+                d.Id,
+                Number = d.NumerWewnetrzny.PelnaSygnatura,
+                d.NumerZewnetrzny,
+                Canceled = d.StatusDokumentu != null && d.StatusDokumentu.Uniewazniony,
+            })
+            .ToList()
+            .Select(d => new Rules.SupplierInvoice(d.Id, d.Number, d.NumerZewnetrzny, d.Canceled))
+            .ToList();
     }
 
     /// <summary>Number, dates, the single payment's due date and the settlement's due date, read back in SQL after the save.</summary>
-    private static (Rules.Snapshot Saved, DateTime? SettlementDue) ReadSaved(Uchwyt sfera, int id)
+    private static Rules.Snapshot ReadSaved(Uchwyt sfera, int id)
     {
         var row = sfera.DokumentyZakupu().Dane.Wszystkie()
             .Where(d => d.Id == id)
@@ -566,6 +676,8 @@ public static class DocumentDatesWriter
                 d.DataMagazynowa,
                 d.VatPodlegaOdliczeniu,
                 d.WymagaPodzielonejPlatnosci,
+                Counter = d.NumerWewnetrzny.IdLicznika,
+                Exemption = d.PrzyczynaZwolnieniaVAT == null ? null : d.PrzyczynaZwolnieniaVAT.Nazwa,
                 SettlementDue = d.Rozrachunek == null ? (DateTime?)null : d.Rozrachunek.TerminPlatnosci,
                 Payments = d.PlatnosciDokumentow.Select(p => new { p.Termin, p.TerminDni }),
             })
@@ -573,9 +685,9 @@ public static class DocumentDatesWriter
 
         var payments = row.Payments.ToList();
         var single = payments.Count == 1 ? payments[0] : null;
-        return (new Rules.Snapshot(row.Number, row.Sequence, row.DataWydaniaWystawienia, row.DataWprowadzenia, row.DataSprzedazy,
-            row.DataMagazynowa, single?.Termin, single?.TerminDni, row.VatPodlegaOdliczeniu, row.WymagaPodzielonejPlatnosci),
-            row.SettlementDue);
+        return new Rules.Snapshot(row.Number, row.Sequence, row.DataWydaniaWystawienia, row.DataWprowadzenia, row.DataSprzedazy,
+            row.DataMagazynowa, single?.Termin, single?.TerminDni, row.VatPodlegaOdliczeniu, row.WymagaPodzielonejPlatnosci,
+            row.Counter, row.SettlementDue, row.Exemption);
     }
 
     /// <summary>The invoice as its business object holds it now (number, dates, the single payment's due date).</summary>
@@ -597,7 +709,10 @@ public static class DocumentDatesWriter
             single?.Termin,
             single?.TerminDni,
             SdkMember.Read(() => data.VatPodlegaOdliczeniu, null),
-            SdkMember.Read<bool?>(() => data.WymagaPodzielonejPlatnosci, null));
+            SdkMember.Read<bool?>(() => data.WymagaPodzielonejPlatnosci, null),
+            SdkMember.Read(() => data.NumerWewnetrzny.IdLicznika, null),
+            SdkMember.Read(() => data.Rozrachunek == null ? null : data.Rozrachunek.TerminPlatnosci, null),
+            SdkMember.Text(() => data.PrzyczynaZwolnieniaVAT == null ? null : data.PrzyczynaZwolnieniaVAT.Nazwa));
     }
 
     private static DocumentDatesDto NewResult(Rules.DocumentFacts facts, DocumentDatesRequest request, Rules.Snapshot before)
@@ -609,7 +724,7 @@ public static class DocumentDatesWriter
             NumberBefore = facts.Number,
             Number = facts.Number,
             ValidateOnly = request.ValidateOnly,
-            Before = Map(before, null),
+            Before = Map(before),
             Transaction = facts.Transaction,
             Booking = facts.BookingStatus == null && facts.BookingResultType == null && facts.BookingSendStatus == null
                 ? null
@@ -621,11 +736,11 @@ public static class DocumentDatesWriter
                 .Select(l => new RelatedDocumentDto { Id = l.Id, Symbol = l.Symbol, Number = l.Number, RelationType = l.Relation, Date = l.Date })
                 .ToList(),
         };
-        result.Warnings.AddRange(Rules.Warnings(facts));
+        result.Warnings.AddRange(Rules.Warnings(facts, request));
         return result;
     }
 
-    private static DocumentDatesSnapshotDto Map(Rules.Snapshot snapshot, DateTime? settlementDue) => new()
+    private static DocumentDatesSnapshotDto Map(Rules.Snapshot snapshot) => new()
     {
         Number = snapshot.Number,
         IssueDate = snapshot.IssueDate,
@@ -636,7 +751,8 @@ public static class DocumentDatesWriter
         DueDays = snapshot.DueDays,
         VatDeductible = snapshot.VatDeductible,
         SplitPaymentRequired = snapshot.SplitPayment,
-        SettlementDueDate = settlementDue,
+        VatExemptionReason = snapshot.VatExemption,
+        SettlementDueDate = snapshot.SettlementDueDate,
     };
 
     /// <summary>The facts of a document that is not an FZ: enough for <see cref="Rules.CheckDocument"/> to name and refuse it.</summary>
@@ -678,6 +794,9 @@ public static class DocumentDatesWriter
         public byte? BookingSendStatus { get; set; }
         public string? TransactionSymbol { get; set; }
         public string? TransactionName { get; set; }
+        public DateTime? SettlementDueDate { get; set; }
+        public string? ExternalNumber { get; set; }
+        public int? SupplierId { get; set; }
     }
 
     private sealed class PaymentRow
