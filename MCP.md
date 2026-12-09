@@ -99,7 +99,7 @@ Wpisz URL: `http://localhost:5000/mcp` - zobaczysz listę 18 dostępnych narzęd
 |-----------|------|-----------|
 | `SearchDocuments` | Szukaj dokumentów z filtrami | `type?` (FS/FZ/PA/ZK/ZD), `customerName?`, `dateFrom?`, `dateTo?`, `unpaidOnly?`, `limit` (domyślnie 20) |
 | `GetDocumentDetails` | Pełne dane dokumentu z pozycjami i płatnościami | `documentId` (wymagany), `type?` |
-| `CreateSalesInvoice` | Wystaw fakturę sprzedaży (FS); nabywca jak w REST: po `customerId`, inaczej po NIP-ie po normalizacji; brak, kilka kartotek albo odmowa nexo → błąd, nic nie zapisane | `customerId` lub `customerNip`, `items` (JSON), `paymentMethod?`, `notes?` |
+| `CreateSalesInvoice` | Wystaw fakturę sprzedaży (FS); nabywca jak w REST: po `customerId`, inaczej po NIP-ie po normalizacji; oba naraz muszą wskazywać tę samą kartotekę; brak, kilka kartotek albo odmowa nexo → błąd, nic nie zapisane | `customerId` lub `customerNip`, `items` (JSON), `paymentMethod?`, `notes?` |
 | `CreateReceipt` | Wystaw paragon (PA) | `items` (JSON), `paymentMethod?` |
 | `CreateCustomerOrder` | Utwórz zamówienie od klienta (ZK); klient tą samą regułą co `CreateSalesInvoice` | `customerId` lub `customerNip`, `items` (JSON), `notes?` |
 

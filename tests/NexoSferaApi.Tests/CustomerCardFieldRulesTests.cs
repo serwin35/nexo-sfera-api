@@ -77,7 +77,7 @@ public class CustomerCardFieldRulesTests
     }
 
     [Theory]
-    [InlineData("""{"euTaxId":"  "}""", "euTaxId: must not be blank; omit it to keep the current VATIN.")]
+    [InlineData("""{"euTaxId":"  "}""", "euTaxId: must not be blank; omit it when there is no VATIN to set.")]
     [InlineData("""{"euTaxId":"123456789"}""", "euTaxId: a VATIN starts with the two letters of its country (\"123456789\").")]
     [InlineData("""{"euTaxId":"DE/123"}""", "euTaxId: only letters, digits, spaces, '-' and '.' are allowed (\"DE/123\").")]
     [InlineData("""{"euTaxId":"DE123456789012345678901"}""", "euTaxId: at most 20 letters and digits.")]
@@ -146,19 +146,36 @@ public class CustomerCardFieldRulesTests
     [Fact]
     public void CreateValidatesTheCardFieldsAgainstTheRequest()
     {
-        var errors = CustomerCreator.Validate(Create("""
-            {"shortName":"ABC","alwaysUseEuVat":true,"displayMessage":true,"bankAccount":"123"}
-            """));
-
+        Assert.Equal(
+            "bankAccount: 3 digits is not a Polish account number (NRB: 26 digits); send an IBAN for a foreign account.",
+            Assert.Single(CustomerCreator.Validate(Create("""
+                {"shortName":"ABC","alwaysUseEuVat":true,"displayMessage":true,"bankAccount":"123"}
+                """))));
         Assert.Equal(new[]
         {
-            "bankAccount: 3 digits is not a Polish account number (NRB: 26 digits); send an IBAN for a foreign account.",
             "alwaysUseEuVat: the card has no VATIN to use (Podmiot.NIPUE); send euTaxId too.",
             "displayMessage: the card has no message text (Podmiot.TekstKomunikatu); send messageText too.",
-        }, errors);
+        }, CustomerCreator.Validate(Create("""{"shortName":"ABC","alwaysUseEuVat":true,"displayMessage":true}""")));
         Assert.Empty(CustomerCreator.Validate(Create("""
             {"shortName":"ABC","euTaxId":"DE123456789","alwaysUseEuVat":true,"displayMessage":true,"messageText":"Uwaga"}
             """)));
+    }
+
+    [Fact]
+    public void CreateGivesOneMessageForABlankMessageText()
+    {
+        Assert.Equal("messageText: must not be blank; omit it to keep the current value.",
+            Assert.Single(CustomerCreator.Validate(Create("""{"shortName":"ABC","displayMessage":true,"messageText":"  "}"""))));
+        Assert.Equal("euTaxId: must not be blank; omit it when there is no VATIN to set.",
+            Assert.Single(CustomerCreator.Validate(Create("""{"shortName":"ABC","alwaysUseEuVat":true,"euTaxId":" "}"""))));
+    }
+
+    [Fact]
+    public void CreateChecksTheVatinAsUpdateDoes()
+    {
+        Assert.Equal("euTaxId: a VATIN starts with the two letters of its country (\"123456789\").",
+            Assert.Single(CustomerCreator.Validate(Create("""{"shortName":"ABC","euTaxId":"123456789"}"""))));
+        Assert.Empty(CustomerCreator.Validate(Create("""{"shortName":"ABC","euTaxId":"de 123 456 789"}""")));
     }
 
     [Fact]
@@ -255,6 +272,35 @@ public class CustomerCardFieldRulesTests
     }
 
     [Fact]
+    public void ASecondAccountIsRefusedWhenTheOnlyOneIsNotMain()
+    {
+        // Nexo's RachunekOfWlascicielAdded reads RachunekPodstawowy.Aktywny when the card reaches two accounts.
+        var plan = CustomerCardFieldRules.PlanBankAccount(Nrb, new[] { new Account("10 1050 0099 7603 1234 5678 9123", Active: true, Main: false) });
+
+        Assert.Equal(Action.Add, plan.Action);
+        Assert.Equal(
+            "bankAccount: the card's only bank account (10105000997603123456789123) is not its main account, and Nexo fails " +
+            "when a second account is added to such a card (RachunekBankowyPart.RachunekOfWlascicielAdded). Send that " +
+            "account's number first to make it the main one, or set the main account in Subiekt; nothing was saved.",
+            plan.Refusal);
+    }
+
+    [Fact]
+    public void OtherCardsWithoutAMainAccountAreNotRefused()
+    {
+        // Promoting the only account is what the refusal suggests.
+        Assert.Null(CustomerCardFieldRules.PlanBankAccount(Nrb, new[] { new Account(Nrb, Active: true, Main: false) }).Refusal);
+        // A first account becomes main in Nexo itself; from the third on Nexo does not read the main account.
+        Assert.Null(CustomerCardFieldRules.PlanBankAccount(Nrb, Array.Empty<Account>()).Refusal);
+        Assert.Null(CustomerCardFieldRules.PlanBankAccount(Nrb, new[]
+        {
+            new Account("10105000997603123456789123", Active: true, Main: false),
+            new Account("PL10105000997603123456789124", Active: true, Main: false),
+        }).Refusal);
+        Assert.Null(CustomerCardFieldRules.PlanBankAccount(Nrb, new[] { new Account("10105000997603123456789123", Active: false, Main: true) }).Refusal);
+    }
+
+    [Fact]
     public void AccountsWithoutANumberNeverMatch()
     {
         var plan = CustomerCardFieldRules.PlanBankAccount(Nrb, new[] { new Account(null, Active: true, Main: true) });
@@ -329,6 +375,18 @@ public class CustomerCardFieldRulesTests
             new CustomerUpdateRules.Mismatch("notes", "\"Z ILUO\"", "\"inna\""),
             new CustomerUpdateRules.Mismatch("loyaltyProgramParticipant", "true", "false"),
         }, CustomerCardFieldRules.Mismatches(expected, held));
+    }
+
+    [Fact]
+    public void LineEndsDoNotMakeAMismatch()
+    {
+        var expected = new CustomerCardFieldRules.CardFields { MessageText = "Tylko przedpłata\nod 2027", Notes = "a\r\nb" };
+        var held = new CustomerCardFieldRules.CardFields { MessageText = "Tylko przedpłata\r\nod 2027\r\n", Notes = "a\rb" };
+
+        Assert.Empty(CustomerCardFieldRules.Mismatches(expected, held));
+        Assert.Equal("a\nb", CustomerCardFieldRules.ComparableText(" a\r\nb\r "));
+        Assert.Single(CustomerCardFieldRules.Mismatches(expected,
+            new CustomerCardFieldRules.CardFields { MessageText = "Tylko przedpłata od 2027", Notes = "a\nb" }));
     }
 
     [Fact]

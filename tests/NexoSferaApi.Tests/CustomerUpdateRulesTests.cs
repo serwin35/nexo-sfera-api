@@ -72,6 +72,29 @@ public class CustomerUpdateRulesTests
     }
 
     [Fact]
+    public void UnknownFieldsAreRefusedNotDropped()
+    {
+        var request = Parse("""{"shortName":"ABC","validate_only":true,"bankName2":"x","address":{"city":"Łódź","zip":"90-001"}}""");
+
+        Assert.Equal(new[] { "validate_only", "bankName2", "address.zip" }, CustomerUpdateRules.UnknownFields(request));
+        var errors = CustomerUpdateRules.Validate(request);
+        Assert.Equal(3, errors.Count);
+        Assert.StartsWith("validate_only: unknown field; PUT /api/customers/{id} takes shortName, ", errors[0]);
+        Assert.Contains("loyaltyProgramParticipant, validateOnly (and refuses sun, contractorType, bankName, documentBlock).", errors[0]);
+        Assert.Equal("address.zip: unknown field; the address takes street, buildingNumber, apartmentNumber, city, postalCode, " +
+                     "postOffice, country.", errors[2]);
+    }
+
+    [Fact]
+    public void KnownFieldsBindInAnyLetterCase()
+    {
+        var request = Parse("""{"ValidateOnly":true,"NIP":"1234567890","Address":{"City":"Łódź"}}""");
+
+        Assert.True(request.ValidateOnly);
+        Assert.Empty(CustomerUpdateRules.UnknownFields(request));
+    }
+
+    [Fact]
     public void ValidateOnlyDefaultsToFalse()
     {
         Assert.False(Parse("""{"shortName":"ABC"}""").ValidateOnly);

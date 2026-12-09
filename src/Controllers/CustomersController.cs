@@ -1186,7 +1186,7 @@ public class CustomersController : ControllerBase
         var validationErrors = CustomerCreator.Validate(request);
         if (validationErrors.Count > 0)
         {
-            return BadRequest(ApiResponse<CustomerDto>.Error("Invalid customer; nothing was saved", validationErrors));
+            return BadRequest(WithSaved(ApiResponse<CustomerDto>.Error("Invalid customer; nothing was saved", validationErrors), false));
         }
 
         try
@@ -1264,6 +1264,7 @@ public class CustomersController : ControllerBase
                     Data = card,
                     Message = "Customer saved, but not as requested",
                     Errors = problems,
+                    Saved = true,
                 });
             }
 
@@ -1271,7 +1272,7 @@ public class CustomersController : ControllerBase
             {
                 _logger.LogInformation("Created customer {Id} ({Symbol})", created.CustomerId, card?.Symbol);
                 return CreatedAtAction(nameof(GetCustomer), new { id = created.CustomerId.Value },
-                    ApiResponse<CustomerDto>.Ok(card!, "Customer created successfully"));
+                    WithSaved(ApiResponse<CustomerDto>.Ok(card!, "Customer created successfully"), true));
             }
 
             if (created.ExistingCustomerId.HasValue)
@@ -1282,15 +1283,19 @@ public class CustomersController : ControllerBase
                     Data = card,
                     Message = "Customer already exists; nothing was saved",
                     Errors = created.Errors,
+                    Saved = false,
                 });
             }
 
-            return BadRequest(ApiResponse<CustomerDto>.Error("Failed to create customer; nothing was saved", created.Errors));
+            return BadRequest(WithSaved(ApiResponse<CustomerDto>.Error("Failed to create customer; nothing was saved", created.Errors), false));
         }
         catch (Exception ex)
         {
+            // Unexpected: whether the card was saved is not known here, so "saved" stays absent.
             _logger.LogError(ex, "Error creating customer");
-            return StatusCode(500, ApiResponse<CustomerDto>.Error("Error creating customer", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<CustomerDto>.Error(
+                "Error creating customer; whether it was saved is unknown: look it up (by-nip or search) before sending it again",
+                new List<string> { ex.Message }));
         }
     }
 
@@ -1312,8 +1317,13 @@ public class CustomersController : ControllerBase
     /// documentBlock are rejected with 400, with the reason, and nothing is saved.
     /// <para>
     /// <c>validateOnly: true</c> applies and checks everything as for a save, asks Nexo whether it would save
-    /// (<c>MoznaZapisac</c>; false gives 400 with Nexo's messages) and saves nothing: 200 with the card as it would be
-    /// saved in <c>data</c>.
+    /// (<c>MoznaZapisac</c>; false gives 400 with Nexo's messages, no verdict gives 500) and saves nothing: 200 with the
+    /// card as it would be saved in <c>data</c>. A JSON property the request model does not have is refused with 400, so
+    /// a misspelt <c>validateOnly</c> never saves (capabilities: <c>customerUpdateValidateOnly</c>).
+    /// </para>
+    /// <para>
+    /// <c>saved</c> in the response: false = nothing was saved (every 400, 404, 409, <c>validateOnly</c>); true = saved
+    /// (200, or 500 "saved, but not as requested"); absent after an unexpected 500 = unknown, check with GET.
     /// </para>
     /// <para>
     /// The NIP is stored normalised (<see cref="CustomerNipRules.Normalize"/>) and written only when it changes; a NIP that
@@ -1333,7 +1343,7 @@ public class CustomersController : ControllerBase
         var invalid = CustomerUpdateRules.Validate(request);
         if (invalid.Count > 0)
         {
-            return BadRequest(ApiResponse<CustomerDto>.Error("Invalid customer update; nothing was saved", invalid));
+            return BadRequest(WithSaved(ApiResponse<CustomerDto>.Error("Invalid customer update; nothing was saved", invalid), false));
         }
 
         try
@@ -1411,7 +1421,7 @@ public class CustomersController : ControllerBase
             switch (updated.StatusCode)
             {
                 case StatusCodes.Status404NotFound:
-                    return NotFound(ApiResponse<CustomerDto>.Error(updated.Message));
+                    return NotFound(WithSaved(ApiResponse<CustomerDto>.Error(updated.Message), false));
                 case StatusCodes.Status409Conflict:
                     return Conflict(new ApiResponse<List<CustomerNipOwnerDto>>
                     {
@@ -1419,9 +1429,13 @@ public class CustomersController : ControllerBase
                         Data = updated.NipOwners,
                         Message = updated.Message,
                         Errors = updated.Errors,
+                        Saved = false,
                     });
                 case StatusCodes.Status400BadRequest:
-                    return BadRequest(ApiResponse<CustomerDto>.Error(updated.Message, updated.Errors));
+                    return BadRequest(WithSaved(ApiResponse<CustomerDto>.Error(updated.Message, updated.Errors), false));
+                case StatusCodes.Status500InternalServerError:
+                    // validateOnly without Nexo's verdict: nothing was saved, and it is not a yes.
+                    return StatusCode(500, WithSaved(ApiResponse<CustomerDto>.Error(updated.Message, updated.Errors), false));
             }
 
             var card = updated.Card ?? new CustomerDto { Id = id };
@@ -1430,7 +1444,7 @@ public class CustomersController : ControllerBase
                 var message = updated.NexoMessages.Count == 0
                     ? updated.Message
                     : $"{updated.Message}. Nexo: {string.Join(" | ", updated.NexoMessages)}";
-                return Ok(ApiResponse<CustomerDto>.Ok(card, message));
+                return Ok(WithSaved(ApiResponse<CustomerDto>.Ok(card, message), false));
             }
 
             if (problems.Count > 0)
@@ -1442,16 +1456,27 @@ public class CustomersController : ControllerBase
                     Data = card,
                     Message = "Customer saved, but not as requested",
                     Errors = problems,
+                    Saved = true,
                 });
             }
 
-            return Ok(ApiResponse<CustomerDto>.Ok(card, updated.Message));
+            return Ok(WithSaved(ApiResponse<CustomerDto>.Ok(card, updated.Message), true));
         }
         catch (Exception ex)
         {
+            // Unexpected: whether the card was saved is not known here, so "saved" stays absent.
             _logger.LogError(ex, "Error updating customer {Id}", id);
-            return StatusCode(500, ApiResponse<CustomerDto>.Error("Error updating customer", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<CustomerDto>.Error(
+                $"Error updating customer; whether it was saved is unknown: check with GET /api/customers/{id}",
+                new List<string> { ex.Message }));
         }
+    }
+
+    /// <summary>States in the response whether Nexo saved what the request writes (<see cref="ApiResponse{T}.Saved"/>).</summary>
+    private static ApiResponse<T> WithSaved<T>(ApiResponse<T> response, bool saved)
+    {
+        response.Saved = saved;
+        return response;
     }
 
     /// <summary>

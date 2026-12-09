@@ -1,3 +1,4 @@
+using InsERT.Moria.Klienci;
 using InsERT.Moria.ModelDanych;
 using InsERT.Moria.Sfera;
 using InsERT.Moria.Waluty;
@@ -17,37 +18,36 @@ namespace NexoSferaApi.Helpers;
 /// become one message per field.
 /// </para>
 /// <para>
-/// The main bank account follows Nexo's own code (SDK 62.0.0.9537, read from IL): a new account is added the way
-/// <c>PodmiotBO.DodajRachunekBankowy</c> adds one (a new <c>RachunekBankowy</c> added to <c>Podmiot.Rachunki</c>, then
-/// <c>Aktywny</c> true, <c>Numer</c>, <c>Waluta</c> the system currency, <c>IParametryWalut.WalutaSystemowa</c>), and becomes
-/// the main one through <c>Podmiot.RachunekPodstawowy</c>, which Nexo sets the same way for a card's first account
-/// (<c>RachunekBankowyPart.RachunekOfWlascicielAdded</c>). Nexo makes a new main account active itself
-/// (<c>WlascicielPodstawowegoOfRachunekBankowySetting</c>). <c>DodajRachunekBankowy</c> also names the account after the bank
-/// from InsERT's bank directory (<c>IDaneBankowJORG</c>, internal to the SDK); the bridge leaves the name empty, which Nexo
-/// allows on a contractor's account (<c>WalidujNazweRachunku</c> requires it only for the own company). No account is
-/// removed or deactivated: the previous main account stays on the card. Nexo checks whether another contractor holds the
-/// number on an active account (<c>PodmiotPart.WalidujIstnienieRachunkuBankowegoUInnegoKlienta</c>,
-/// <c>IstniejeRachunekOTymSamymNumerzeBlad</c>, naming those contractors); whether that blocks the save is not verified
-/// against a database. If it does, Nexo's message is the 400; <c>validateOnly</c> lists Nexo's messages without saving.
+/// A new bank account is added by Nexo's own <c>PodmiotBO.DodajRachunekBankowy(numer, null)</c> (SDK 62.0.0.9537, read from
+/// IL; public on the business object class, not on <c>IPodmiot</c>): <c>Rachunki.Add</c>, <c>Aktywny</c>, <c>Numer</c>, the
+/// system currency from the card's own unit of work (<c>IParametryWalutPrivate.GetWalutaSystemowa(UnitOfWork)</c>), and
+/// the bank branch's name from InsERT's bank directory (<c>IDaneBankowJORG</c>) when no other account has it. The account
+/// then becomes the main one through <c>Podmiot.RachunekPodstawowy</c>; Nexo makes a main account active itself
+/// (<c>WlascicielPodstawowegoOfRachunekBankowySetting</c>). When the card reaches two accounts, Nexo's
+/// <c>RachunekBankowyPart.RachunekOfWlascicielAdded</c> reactivates an inactive main account, and it reads the main account
+/// without a null check: a card with one account and no main one is refused before (<see
+/// cref="CustomerCardFieldRules.PlanBankAccount"/>). No account is removed or deactivated. Nexo checks whether another
+/// contractor holds the number on an active account (<c>PodmiotPart.WalidujIstnienieRachunkuBankowegoUInnegoKlienta</c>,
+/// <c>IstniejeRachunekOTymSamymNumerzeBlad</c>); whether that blocks the save is not verified against a database. If it
+/// does, Nexo's message is the 400; <c>validateOnly</c> lists Nexo's messages without saving.
+/// </para>
+/// <para>
+/// The credit limits' currency, set when a limit above 0 meets a card without one, is the system currency: its id from
+/// <c>IParametryWalut.WalutaSystemowa</c>, the entity loaded through <c>sfera.Waluty().Dane</c>, as the bridge loads the
+/// <c>Panstwo</c> and <c>Magazyn</c> it assigns to cards and documents. Nexo's own code reads it from the business
+/// object's unit of work, which is internal; whether the loaded entity is accepted on the card is [unverified]. Any
+/// failure there is a 400 naming the field, never a generic 500.
 /// </para>
 /// </remarks>
 public static class CustomerCardFieldWriter
 {
     /// <summary>
-    /// Writes <paramref name="fields"/> onto <paramref name="dane"/>. Returns the symbol of the credit-limit currency the
-    /// bridge set (a limit above 0 on a card without <c>WalutaLimitow</c> gets the system currency), else null.
+    /// Writes <paramref name="fields"/> onto the card of <paramref name="podmiot"/>. Returns the symbol of the credit-limit
+    /// currency the bridge set (a limit above 0 on a card without <c>WalutaLimitow</c> gets the system currency), else null.
     /// </summary>
-    public static string? Apply(Uchwyt sfera, Podmiot dane, CustomerCardFieldRules.CardFields fields, List<string> errors)
+    public static string? Apply(Uchwyt sfera, IPodmiot podmiot, CustomerCardFieldRules.CardFields fields, List<string> errors)
     {
-        Waluta? systemCurrency = null;
-        var systemCurrencyRead = false;
-        Waluta? SystemCurrency()
-        {
-            if (systemCurrencyRead) return systemCurrency;
-            systemCurrencyRead = true;
-            systemCurrency = SdkMember.Read(() => sfera.PodajObiektTypu<IParametryWalut>().WalutaSystemowa, null);
-            return systemCurrency;
-        }
+        var dane = podmiot.Dane;
 
         // The VATIN first, with the EU taxpayer flag it needs (as POST /api/customers writes it).
         if (fields.EuTaxId is { } vatin && CustomerCardFieldRules.NormalizeVatin(dane.NIPUE) != vatin)
@@ -77,16 +77,25 @@ public static class CustomerCardFieldWriter
             // A limit above 0 needs the limits' currency (PodmiotPart.WalutaLimitowOfPodmiotValidating).
             if (limit > 0 && SdkMember.Read(() => dane.WalutaLimitow, null) == null)
             {
-                var currency = SystemCurrency();
+                var currency = SystemCurrency(sfera);
                 if (currency == null)
                 {
                     errors.Add("tradeCreditLimit: the card has no currency for its credit limits and the system currency " +
-                               "(IParametryWalut.WalutaSystemowa) is not available in Nexo.");
+                               "(IParametryWalut.WalutaSystemowa) could not be read from Nexo; set the limits' currency in " +
+                               "Subiekt. Nothing was saved.");
                 }
                 else
                 {
-                    Set(errors, "tradeCreditLimit", () => dane.WalutaLimitow = currency);
-                    currencySet = currency.Symbol;
+                    try
+                    {
+                        dane.WalutaLimitow = currency;
+                        currencySet = currency.Symbol;
+                    }
+                    catch (Exception ex) when (ex is not OutOfMemoryException)
+                    {
+                        errors.Add("tradeCreditLimit: Nexo did not take the system currency as the card's limits currency " +
+                                   $"({ex.Message}); set it in Subiekt. Nothing was saved.");
+                    }
                 }
             }
 
@@ -103,7 +112,7 @@ public static class CustomerCardFieldWriter
             Set(errors, "loyaltyProgramParticipant", () => dane.UczestnikProgramuLojalnosciowego = loyalty);
         }
 
-        if (fields.BankAccount is { } number) ApplyBankAccount(dane, number, SystemCurrency, errors);
+        if (fields.BankAccount is { } number) ApplyBankAccount(podmiot, number, errors);
 
         return currencySet;
     }
@@ -188,10 +197,11 @@ public static class CustomerCardFieldWriter
 
     /// <summary>
     /// Makes <paramref name="number"/> the card's main account (<see cref="CustomerCardFieldRules.PlanBankAccount"/>): the
-    /// account that has it, made active when it is not, or a new one added as <c>PodmiotBO.DodajRachunekBankowy</c> does.
+    /// account that has it, made active when it is not, or a new one added by Nexo's <c>PodmiotBO.DodajRachunekBankowy</c>.
     /// </summary>
-    private static void ApplyBankAccount(Podmiot dane, string number, Func<Waluta?> systemCurrency, List<string> errors)
+    private static void ApplyBankAccount(IPodmiot podmiot, string number, List<string> errors)
     {
+        var dane = podmiot.Dane;
         var accounts = SdkMember.Read(() => dane.Rachunki.Where(r => r != null).ToList(), null);
         if (accounts == null)
         {
@@ -204,27 +214,31 @@ public static class CustomerCardFieldWriter
             .Select(a => new CustomerCardFieldRules.CardAccount(
                 SdkMember.Read(() => a.Numer, null), SdkMember.Read(() => a.Aktywny, false), ReferenceEquals(a, main)))
             .ToList());
+        if (plan.Refusal != null)
+        {
+            errors.Add(plan.Refusal);
+            return;
+        }
 
-        RachunekBankowy? target = null;
+        RachunekBankowy? target;
         if (plan.Action == CustomerCardFieldRules.BankAccountAction.Add)
         {
-            var currency = systemCurrency();
-            if (currency == null)
+            if (podmiot is not PodmiotBO businessObject)
             {
-                errors.Add("bankAccount: the system currency (IParametryWalut.WalutaSystemowa), which a new account gets, is not " +
-                           "available in Nexo.");
+                errors.Add("bankAccount: Nexo's card object is not the one that adds bank accounts " +
+                           "(PodmiotBO.DodajRachunekBankowy); nothing was saved.");
                 return;
             }
 
-            Set(errors, "bankAccount", () =>
+            try
             {
-                var account = new RachunekBankowy();
-                dane.Rachunki.Add(account);
-                account.Aktywny = true;
-                account.Numer = number;
-                account.Waluta = currency;
-                target = account;
-            });
+                target = businessObject.DodajRachunekBankowy(number, null);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                errors.Add($"bankAccount: Nexo could not add the account ({ex.Message}); nothing was saved.");
+                return;
+            }
         }
         else
         {
@@ -235,7 +249,7 @@ public static class CustomerCardFieldWriter
 
         if (target == null)
         {
-            if (errors.Count == 0) errors.Add("bankAccount: Nexo did not add the account.");
+            if (errors.Count == 0) errors.Add("bankAccount: Nexo did not add the account; nothing was saved.");
             return;
         }
 
@@ -244,6 +258,17 @@ public static class CustomerCardFieldWriter
         {
             Set(errors, "bankAccount", () => dane.RachunekPodstawowy = chosen);
         }
+    }
+
+    /// <summary>
+    /// The system currency for the credit limits: its id from <c>IParametryWalut.WalutaSystemowa</c>, the entity from
+    /// <c>sfera.Waluty().Dane</c> (as the bridge loads the lookups it assigns). Null when either cannot be read.
+    /// </summary>
+    private static Waluta? SystemCurrency(Uchwyt sfera)
+    {
+        var id = SdkMember.Read<Guid?>(() => sfera.PodajObiektTypu<IParametryWalut>().WalutaSystemowa?.Id, null);
+        if (id is not { } currencyId) return null;
+        return SdkMember.Read(() => sfera.Waluty().Dane.Wszystkie().FirstOrDefault(w => w.Id == currencyId), null);
     }
 
     /// <summary>An exception from a setter that is Nexo refusing the value: a bad argument, a rule, a missing right.</summary>

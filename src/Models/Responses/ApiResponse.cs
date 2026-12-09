@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace NexoSferaApi.Models.Responses;
 
 public class ApiResponse<T>
@@ -6,6 +8,15 @@ public class ApiResponse<T>
     public T? Data { get; set; }
     public string? Message { get; set; }
     public List<string>? Errors { get; set; }
+
+    /// <summary>
+    /// Whether Nexo saved what the request writes, on the endpoints that say so (<c>POST /api/customers</c>,
+    /// <c>PUT /api/customers/{id}</c>): true = saved (with 500: saved, but not as requested; fix the card in Subiekt),
+    /// false = nothing was saved (also every 400, 404, 409 and <c>validateOnly</c>). Absent: not stated; after an
+    /// unexpected 500 it is unknown, so check the record with a GET.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Saved { get; set; }
 
     public static ApiResponse<T> Ok(T data, string? message = null)
     {

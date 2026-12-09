@@ -25,6 +25,7 @@ public sealed class CustomerUpdateContractTests(NexoApiFactory factory) : IClass
         using var document = JsonDocument.Parse(json);
         var data = document.RootElement.GetProperty("data");
         Assert.Equal(CustomerUpdateRules.WritableFields, Strings(data.GetProperty("customerUpdateFields")));
+        Assert.True(data.GetProperty("customerUpdateValidateOnly").GetBoolean());
         Assert.Equal(CustomerNipRules.NormalizedOperations, Strings(data.GetProperty("customerNipNormalized")));
     }
 
@@ -45,6 +46,18 @@ public sealed class CustomerUpdateContractTests(NexoApiFactory factory) : IClass
         {
             Assert.DoesNotContain($"{field}: not supported", json);
         }
+    }
+
+    [Fact]
+    public async Task AMisspeltValidateOnlyIsRefusedNotSaved()
+    {
+        var response = await Send(HttpMethod.Put, "/api/customers/77", "{\"notes\":\"Z ILUO\",\"validate_only\":true}");
+        var json = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("validate_only: unknown field; PUT /api/customers/{id} takes", json);
+        using var document = JsonDocument.Parse(json);
+        Assert.False(document.RootElement.GetProperty("saved").GetBoolean());
     }
 
     [Fact]

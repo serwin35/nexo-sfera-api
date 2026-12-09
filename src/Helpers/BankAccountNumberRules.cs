@@ -87,7 +87,7 @@ public static class BankAccountNumberRules
 
         if (compact.StartsWith("PL", StringComparison.Ordinal))
         {
-            return Refused($"{field}: a Polish IBAN has {NrbLength + 2} characters, PL and {NrbLength} digits (\"{compact}\").");
+            return Refused($"{field}: a Polish IBAN is PL followed by {NrbLength} digits and nothing else (\"{compact}\").");
         }
 
         return IsValidIban(compact)

@@ -40,7 +40,7 @@ public static class CustomerUpdater
     {
         /// <summary>
         /// 200 saved (or, with <see cref="ValidatedOnly"/>, would be saved); 400 refused, nothing saved; 404 no such card;
-        /// 409 the NIP belongs to other cards.
+        /// 409 the NIP belongs to other cards; 500 <c>validateOnly</c> without Nexo's verdict, nothing saved.
         /// </summary>
         public int StatusCode { get; set; } = 200;
 
@@ -187,7 +187,7 @@ public static class CustomerUpdater
         {
             errors.AddRange(CustomerCardFieldRules.CardStateRefusals(cardFields,
                 SdkMember.Read(() => dane.NIPUE, null), SdkMember.Read(() => dane.TekstKomunikatu, null)));
-            if (CustomerCardFieldWriter.Apply(sfera, dane, cardFields, errors) is { } limitsCurrency)
+            if (CustomerCardFieldWriter.Apply(sfera, podmiot, cardFields, errors) is { } limitsCurrency)
             {
                 cardFields.CreditLimitCurrency = limitsCurrency;
             }
@@ -231,7 +231,8 @@ public static class CustomerUpdater
 
     /// <summary>
     /// <c>validateOnly</c>, after every check passed: Nexo's own verdict (<c>MoznaZapisac</c>; false refuses with its
-    /// messages), then the card as it would be saved. The caller disposes the business object, which discards the changes.
+    /// messages, no verdict is a 500), then the card as it would be saved. The caller disposes the business object, which
+    /// discards the changes.
     /// </summary>
     private static UpdateOutcome ValidateOnly(UpdateOutcome outcome, IPodmiot podmiot, Podmiot dane, Func<Podmiot, CustomerDto> mapSaved)
     {
@@ -245,11 +246,19 @@ public static class CustomerUpdater
             return outcome;
         }
 
+        if (canSave != true)
+        {
+            // No verdict is not a yes: a client must not take it for one.
+            outcome.Errors.AddRange(messages);
+            outcome.StatusCode = 500;
+            outcome.Message = "Validate only: Nexo gave no verdict (IObiektBiznesowy.MoznaZapisac could not be read); " +
+                              "nothing was saved";
+            return outcome;
+        }
+
         outcome.ValidatedOnly = true;
         outcome.NexoMessages.AddRange(messages);
-        outcome.Message = canSave == true
-            ? "Validate only: the update passes every check and Nexo would save it; nothing was saved"
-            : "Validate only: the update passes every check (Nexo's MoznaZapisac could not be read); nothing was saved";
+        outcome.Message = "Validate only: the update passes every check and Nexo would save it; nothing was saved";
 
         try
         {

@@ -86,7 +86,8 @@ public static class CustomerCreator
         var nip = NormalizeNip(r.NIP);
         if (r.NIP != null && nip == null) errors.Add("nip: must not be blank.");
         if (InvalidPolishNip(nip) is { } invalidNip) errors.Add(invalidNip);
-        if (r.EuTaxId != null && string.IsNullOrWhiteSpace(r.EuTaxId)) errors.Add("euTaxId: must not be blank.");
+        // The VATIN as PUT takes it: letters and digits, upper case, the country letters in front.
+        var vatin = CustomerCardFieldRules.ParseVatin(errors, r.EuTaxId);
 
         CheckText(errors, "email", r.Email, MaxContactLength);
         CheckText(errors, "phone", r.Phone, MaxContactLength);
@@ -117,9 +118,10 @@ public static class CustomerCreator
             errors.Add($"{field}: not supported by POST /api/customers{reason}; set it in Subiekt after creating the contractor.");
         }
 
-        // Bank account, terms, credit limit, VAT settings, message, loyalty flag: the rules PUT applies.
+        // Bank account, terms, credit limit, VAT settings, message, loyalty flag: the rules PUT applies. The checks across
+        // fields only once every value is valid, as on PUT: one problem, one message.
         var cardFields = CustomerCardFieldRules.FromCreate(r, errors);
-        errors.AddRange(CustomerCardFieldRules.CardStateRefusals(cardFields, r.EuTaxId, r.MessageText));
+        if (errors.Count == 0) errors.AddRange(CustomerCardFieldRules.CardStateRefusals(cardFields, vatin, r.MessageText));
 
         return errors;
     }
@@ -222,10 +224,11 @@ public static class CustomerCreator
         if (request.EuTaxId != null)
         {
             // Nexo accepts a VATIN only on an EU taxpayer (Podmiot.NIPUE requires PodatnikUE).
+            var vatin = CustomerCardFieldRules.NormalizeVatin(request.EuTaxId);
             Set(errors, "euTaxId", () =>
             {
                 dane.PodatnikUE = true;
-                dane.NIPUE = request.EuTaxId.Trim();
+                dane.NIPUE = vatin;
             });
         }
         else if (request.IsEuTaxpayer)
@@ -243,7 +246,7 @@ public static class CustomerCreator
 
         // Validate() checked the values.
         var cardFields = CustomerCardFieldRules.FromCreate(request, new List<string>());
-        if (cardFields.Writes && CustomerCardFieldWriter.Apply(sfera, dane, cardFields, errors) is { } limitsCurrency)
+        if (cardFields.Writes && CustomerCardFieldWriter.Apply(sfera, podmiot, cardFields, errors) is { } limitsCurrency)
         {
             cardFields.CreditLimitCurrency = limitsCurrency;
         }

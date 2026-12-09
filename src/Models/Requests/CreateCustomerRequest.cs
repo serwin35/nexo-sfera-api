@@ -1,4 +1,6 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using NexoSferaApi.Models.Dto;
 
 namespace NexoSferaApi.Models.Requests;
@@ -35,9 +37,10 @@ public class CreateCustomerRequest
     public string? NIP { get; set; }
 
     /// <summary>
-    /// EU VAT number
+    /// EU VAT number (<c>Podmiot.NIPUE</c>), stored as letters and digits in upper case (at most 20); separators are
+    /// removed first.
     /// </summary>
-    [MaxLength(20)]
+    [MaxLength(32)]
     public string? EuTaxId { get; set; }
 
     [MaxLength(14)]
@@ -194,10 +197,10 @@ public class UpdateCustomerRequest
     public string? NIP { get; set; }
 
     /// <summary>
-    /// EU VAT number (<c>Podmiot.NIPUE</c>), stored as letters and digits in upper case; makes the card an EU taxpayer
-    /// (<c>PodatnikUE</c>), as <c>POST</c> does.
+    /// EU VAT number (<c>Podmiot.NIPUE</c>), stored as letters and digits in upper case (at most 20; separators are removed
+    /// first); makes the card an EU taxpayer (<c>PodatnikUE</c>), as <c>POST</c> does.
     /// </summary>
-    [MaxLength(20)]
+    [MaxLength(32)]
     public string? EuTaxId { get; set; }
 
     [MaxLength(14)]
@@ -310,9 +313,16 @@ public class UpdateCustomerRequest
     /// Apply every field on the card, check it as before the save, ask Nexo whether it would save
     /// (<c>MoznaZapisac</c>), and save nothing. The response is the card as it would be saved. Default false. An older
     /// bridge ignores this field and saves: check first that <c>customerUpdateFields</c> in
-    /// <c>GET /api/documents/capabilities</c> lists <c>bankAccount</c>, which came with it.
+    /// <c>GET /api/documents/capabilities</c> has <c>customerUpdateValidateOnly: true</c>.
     /// </summary>
     public bool ValidateOnly { get; set; }
+
+    /// <summary>
+    /// JSON properties this model does not have. Refused with 400 (<c>CustomerUpdateRules.UnknownFields</c>): a misspelt
+    /// field, <c>validateOnly</c> above all, must not be dropped while the rest is saved.
+    /// </summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? UnknownFields { get; set; }
 }
 
 public class CustomerQueryRequest
@@ -395,4 +405,8 @@ public class UpdateAddressRequest
     /// <summary>Country name as Nexo lists it (<c>Panstwo.Nazwa</c>, e.g. Polska, Niemcy).</summary>
     [MaxLength(50)]
     public string? Country { get; set; }
+
+    /// <summary>JSON properties this model does not have; refused with 400 like those of the request.</summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? UnknownFields { get; set; }
 }

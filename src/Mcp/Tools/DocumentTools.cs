@@ -474,12 +474,20 @@ public class DocumentTools(ISferaService sferaService, ILogger<DocumentTools> lo
     /// <summary>
     /// The customer of an MCP document, resolved before the document is created, as the REST endpoints resolve it
     /// (<see cref="CustomerReader.ContractorByIdOrNip"/>): by id, else by NIP normalised on both sides; several cards with
-    /// the NIP give the active one, else a refusal naming them. Null with <paramref name="error"/> when there is none.
+    /// the NIP give the active one, else a refusal naming them. With both, the id's card must hold that NIP. Null with
+    /// <paramref name="error"/> when there is none.
     /// </summary>
     private Podmiot? ResolveCustomer(int? customerId, string? customerNip, out string error)
     {
         var errors = new List<string>();
         var customer = CustomerReader.ContractorByIdOrNip(sferaService.GetSfera(), customerId, customerNip, "customerId", "customerNip", errors);
+        if (customer != null && customerId.HasValue
+            && CustomerNipRules.IdNipMismatchMessage("customerNip", customer.Id, customer.NIP, customerNip) is { } mismatch)
+        {
+            errors.Add(mismatch);
+            customer = null;
+        }
+
         error = errors.Count > 0 ? string.Join("; ", errors) : "Provide either customerId or customerNip";
         return customer;
     }

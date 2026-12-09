@@ -100,7 +100,7 @@ public static class CustomerCardFieldRules
             PaymentTermPurchase = Days(errors, "paymentTermPurchase", r.PaymentTermPurchase),
             TradeCreditLimit = CreditLimit(errors, r.TradeCreditLimit),
             MaxCreditPaymentTerm = Days(errors, "maxCreditPaymentTerm", r.MaxCreditPaymentTerm),
-            EuTaxId = EuTaxId(errors, r.EuTaxId),
+            EuTaxId = ParseVatin(errors, r.EuTaxId),
             IsEuTaxpayer = r.IsEuTaxpayer,
             AlwaysUseEuVat = r.AlwaysUseEuVat,
             VatDeductible = r.VatDeductible,
@@ -196,15 +196,19 @@ public static class CustomerCardFieldRules
 
     /// <summary>
     /// The plan for the requested main account. <see cref="Index"/>: the account in the list given (-1 for
-    /// <see cref="BankAccountAction.Add"/>); <see cref="Reactivate"/>: that account is inactive and is made active.
+    /// <see cref="BankAccountAction.Add"/>); <see cref="Reactivate"/>: that account is inactive and is made active;
+    /// <see cref="Refusal"/>: why the account cannot be added (nothing may be written), else null.
     /// </summary>
-    public sealed record BankAccountPlan(BankAccountAction Action, int Index, bool Reactivate);
+    public sealed record BankAccountPlan(BankAccountAction Action, int Index, bool Reactivate, string? Refusal = null);
 
     /// <summary>
     /// How the requested number becomes the card's main account, without deleting or deactivating anything: the main
     /// account when it has the number, else an active account with it, else an inactive one (made active), else a new
     /// account. Numbers compare by <see cref="BankAccountNumberRules.Key"/>. Nexo refuses two active accounts with one
     /// number on a card (<c>BrakUnikalnosciNumeruRachunkuBlad</c>), so an existing account is never added again.
+    /// Refused: adding a second account to a card whose only account is not the main one. Nexo's
+    /// <c>RachunekBankowyPart.RachunekOfWlascicielAdded</c> (SDK 62.0.0.9537, IL) reads the main account's <c>Aktywny</c>
+    /// when a card reaches two accounts, without a null check.
     /// </summary>
     public static BankAccountPlan PlanBankAccount(string number, IReadOnlyList<CardAccount> accounts)
     {
@@ -223,9 +227,18 @@ public static class CustomerCardFieldRules
             return new BankAccountPlan(BankAccountAction.MakeMain, i, false);
         }
 
-        return matches.Count > 0
-            ? new BankAccountPlan(BankAccountAction.MakeMain, matches[0], true)
-            : new BankAccountPlan(BankAccountAction.Add, -1, false);
+        if (matches.Count > 0) return new BankAccountPlan(BankAccountAction.MakeMain, matches[0], true);
+
+        if (accounts.Count == 1 && !accounts[0].Main)
+        {
+            var only = BankAccountNumberRules.Key(accounts[0].Number) ?? "without a number";
+            return new BankAccountPlan(BankAccountAction.Add, -1, false,
+                $"bankAccount: the card's only bank account ({only}) is not its main account, and Nexo fails when a second " +
+                "account is added to such a card (RachunekBankowyPart.RachunekOfWlascicielAdded). Send that account's number " +
+                "first to make it the main one, or set the main account in Subiekt; nothing was saved.");
+        }
+
+        return new BankAccountPlan(BankAccountAction.Add, -1, false);
     }
 
     /// <summary>
@@ -248,10 +261,11 @@ public static class CustomerCardFieldRules
         void Text(string field, string? want, string? have, StringComparison comparison = StringComparison.Ordinal)
         {
             if (want == null) return;
-            var current = string.IsNullOrWhiteSpace(have) ? null : have.Trim();
-            if (!string.Equals(want.Trim(), current, comparison))
+            var wanted = ComparableText(want);
+            var current = string.IsNullOrWhiteSpace(have) ? null : ComparableText(have);
+            if (!string.Equals(wanted, current, comparison))
             {
-                mismatches.Add(new CustomerUpdateRules.Mismatch(field, Quote(want.Trim()), current == null ? "no value" : Quote(current)));
+                mismatches.Add(new CustomerUpdateRules.Mismatch(field, Quote(wanted), current == null ? "no value" : Quote(current)));
             }
         }
 
@@ -274,6 +288,12 @@ public static class CustomerCardFieldRules
 
         return mismatches;
     }
+
+    /// <summary>
+    /// Text as the read-back compares it: trimmed, with Windows ("\r\n") and old Mac ("\r") line ends as "\n". Nexo's
+    /// multi-line fields (<c>TekstKomunikatu</c>, <c>Uwagi</c>) may come back with other line ends than were sent.
+    /// </summary>
+    public static string ComparableText(string text) => text.Replace("\r\n", "\n").Replace('\r', '\n').Trim();
 
     /// <summary>
     /// A VATIN as the card gets it and as it is compared: letters and digits only, upper case ("de 123 456 789" →
@@ -323,14 +343,19 @@ public static class CustomerCardFieldRules
         return value;
     }
 
-    private static string? EuTaxId(List<string> errors, string? raw)
+    /// <summary>
+    /// The VATIN of <c>euTaxId</c> as the card gets it (<see cref="NormalizeVatin"/>), or null with the refusal in
+    /// <paramref name="errors"/>: blank, other characters than letters, digits, spaces, '-' and '.', no country letters in
+    /// front, more than <see cref="MaxEuTaxIdLength"/> letters and digits. Shared by <c>PUT</c> and <c>POST</c>.
+    /// </summary>
+    public static string? ParseVatin(List<string> errors, string? raw)
     {
         if (raw == null) return null;
 
         var trimmed = raw.Trim();
         if (trimmed.Length == 0)
         {
-            errors.Add("euTaxId: must not be blank; omit it to keep the current VATIN.");
+            errors.Add("euTaxId: must not be blank; omit it when there is no VATIN to set.");
             return null;
         }
 

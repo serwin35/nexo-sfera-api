@@ -255,9 +255,9 @@ assembly metadata [meta]; the rules around them from the compiled code [IL] and 
 
 | Field | Member | Rules |
 |---|---|---|
-| `bankAccount` | `Rachunki` (add), `RachunekPodstawowy` (set) [meta] | New account as `PodmiotBO.DodajRachunekBankowy` adds it: `Rachunki.Add`, `Aktywny`, `Numer`, `Waluta` = `IParametryWalut.WalutaSystemowa` [IL]. An existing account with the number is promoted (reactivated if inactive); nothing is deleted. Nexo makes a new main account active (`WlascicielPodstawowegoOfRachunekBankowySetting`) and checks the number: NRB or IBAN (`WalidujNumerRachunku`), unique on the card (`BrakUnikalnosciNumeruRachunkuBlad`), and against other contractors (`IstniejeRachunekOTymSamymNumerzeBlad`) [IL]. The bridge checks NRB/IBAN check digits first (`BankAccountNumberRules`). |
+| `bankAccount` | `PodmiotBO.DodajRachunekBankowy(numer, null)` (public on the business object class, not on `IPodmiot`) [meta], `RachunekPodstawowy` (set) [meta] | A new account is added by Nexo's own method: `Rachunki.Add`, `Aktywny`, `Numer`, `Waluta` = the system currency from the card's own unit of work (`IParametryWalutPrivate.GetWalutaSystemowa(UnitOfWork)`), the bank branch's name from the JORG directory [IL]. An existing account with the number is promoted (reactivated if inactive); nothing is deleted. Nexo makes a new main account active (`WlascicielPodstawowegoOfRachunekBankowySetting`); when a card reaches two accounts it reactivates an inactive main account and reads the main account without a null check (`RachunekOfWlascicielAdded`), so a card whose only account is not main is refused with a reason [IL]. Nexo checks the number: NRB or IBAN (`WalidujNumerRachunku`), unique on the card (`BrakUnikalnosciNumeruRachunkuBlad`), and against other contractors (`IstniejeRachunekOTymSamymNumerzeBlad`) [IL]. The bridge checks NRB/IBAN check digits first (`BankAccountNumberRules`). |
 | `paymentTermSales`, `paymentTermPurchase` | `TerminPlatnosciSprzedaz`, `TerminPlatnosciZakup` (int?) [meta] | Days: `FunkcjaWyznaczaniaTerminuPlatnosci.WyznaczTerminPlatnosciWDniach` reads them for sales / purchase documents [IL]. Bridge: 0–999. |
-| `tradeCreditLimit` | `LimitKredytuKupieckiego` (decimal?) [meta] | Rights `KlienciCheckPoints` on change; < 0 refused; above 0 needs `WalutaLimitow` (`BrakWalutyLimituKredytowegoBlad`) [IL]: the bridge sets the system currency when the card has none. Two decimals. |
+| `tradeCreditLimit` | `LimitKredytuKupieckiego` (decimal?) [meta] | In the card's `WalutaLimitow`, which may be EUR: the bridge does not change it. Rights `KlienciCheckPoints` on change; < 0 refused; above 0 needs `WalutaLimitow` (`BrakWalutyLimituKredytowegoBlad`) [IL]: only on a card without one the bridge sets the system currency (id from `IParametryWalut.WalutaSystemowa`, entity from `sfera.Waluty().Dane` like the `Panstwo`/`Magazyn` lookups; accepted on the card [unverified]; any failure a 400). Two decimals. |
 | `maxCreditPaymentTerm` | `MaksymalnyTerminPlatnosciKredytu` (int?) [meta] | < 0 refused [IL]. New request field. |
 | `euTaxId`, `isEuTaxpayer` | `NIPUE`, `PodatnikUE` [meta] | An EU taxpayer needs a VATIN (`JestPodatnikiemUEWPowiazaniuZNIPUEBlad`) [IL]. The bridge sets `PodatnikUE` with the VATIN (as `POST`), refuses `false` while the card holds a VATIN. |
 | `alwaysUseEuVat`, `vatDeductible`, `agriculturalProducer` | `ZawszeStosujNIPUE`, `VatPodlegaOdliczeniu`, `ProducentRolny` [meta] | `ProducentRolny`: `VersionRuleBlad` in a product without the feature [IL]. |
@@ -272,17 +272,24 @@ Refused, with the reason in the 400:
 |---|---|
 | `sun` | `Podmiot.SUN` throws "Pole jest tylko do odczytu" unless InsERT's own synchronisation sets it (`IPodmiot.SynchronizujSUN`) [IL]. |
 | `contractorType` | `RodzajKontrahenta` is "pole nieużywane" [doc]. Company ↔ person is `IPodmiot.PrzeksztalcFirmeNaOsobe` / `PrzeksztalcOsobeNaFirme` [meta], a different operation, not exposed. |
-| `bankName` | The bank of an account is a bank's card (`RachunekBankowy.PodmiotBankowy`) [meta]; choosing it by name [unverified]. Subiekt names new accounts from InsERT's bank directory (`IDaneBankowJORG`, internal) [IL]; the bridge leaves the name empty, which Nexo allows for a contractor (`WalidujNazweRachunku`) [IL]. |
+| `bankName` | The bank of an account is a bank's card (`RachunekBankowy.PodmiotBankowy`) [meta]; choosing it by name [unverified]. A new account's name comes from InsERT's bank directory through `DodajRachunekBankowy` [IL]. |
 | `documentBlock` | `BlokadaWystawianiaDokumentow` "nie jest używane" [doc]. Nexo's sales block after the credit limit is `BlokadaObslugiKlienta` (byte?, enum `InsERT.Moria.Klienci.BlokadaObslugiKlienta`) [meta]; its values [unverified]. |
 
 `validateOnly: true` (default false) applies and checks every field, asks `MoznaZapisac` and returns the card as it
-would be saved, without saving; false gives 400 with `Bledy`. An older bridge ignores it and saves: check that
-`customerUpdateFields` lists `bankAccount` first.
+would be saved, without saving; false gives 400 with `Bledy`, no verdict gives 500. `PUT` refuses JSON properties its
+model does not have (a misspelt `validateOnly` would otherwise save). An older bridge ignores both: check
+`customerUpdateValidateOnly: true` in `GET /api/documents/capabilities` first.
 
-**First use on production** (nothing of this ran against a Nexo database): one card, `GET /api/customers/{id}` first;
-then `PUT` with `validateOnly: true` and every field you mean to send; then the same `PUT` without it, **one field per
-call**, `bankAccount` and `tradeCreditLimit` first (the two with Nexo-side rules); `GET` after each and compare. Stop at
-the first 400/500 and read its message. A 500 means saved but not as requested: fix the card in Subiekt.
+Every `PUT`/`POST /api/customers` response carries `saved`: `false` = nothing was saved (every 400, 404, 409 and
+`validateOnly`), `true` = saved (200/201, or 500 "saved, but not as requested"); absent after an unexpected 500 =
+unknown.
+
+**First use on production** (nothing of this ran against a Nexo database): check `customerUpdateValidateOnly: true`;
+one card, `GET /api/customers/{id}` first (note the limits currency when sending `tradeCreditLimit`); then `PUT` with
+`validateOnly: true` and every field you mean to send; then the same `PUT` without it, **one field per call**,
+`bankAccount` and `tradeCreditLimit` first (the two with Nexo-side rules); `GET` after each and compare. Stop at the first
+answer other than 200 and read `saved`: `false` means nothing changed (fix the request); `true` means saved, but not as
+requested (fix the card in Subiekt); absent means unknown (check the card with `GET`).
 
 ### 3.4 Deleting and cancelling documents
 
@@ -445,8 +452,9 @@ Whether Nexo's JPK generator takes exactly `DataWprowadzenia` was not read from 
 - That `ZwolnijNumer()` on a saved document never frees the original number is read from compiled code only
   (`ObslugaNumeracji.ZwolnijNumer()` = `ZwolnijNumer(false, false, true)`), **unverified at runtime**.
 - Contractor card fields (3.3), compiled only: that EF6 translates the read-back projection
-  (`RachunekPodstawowy.Numer`, `WalutaLimitow.Symbol`); that `Rachunki.Add` + `RachunekPodstawowy` on the data side
-  runs Nexo's account handlers as `DodajRachunekBankowy` does; that `MoznaZapisac` on `IPodmiot` answers before a save;
+  (`RachunekPodstawowy.Numer`, `WalutaLimitow.Symbol`); that the card from `IPodmioty.Znajdz` is a `PodmiotBO` (else
+  a new account is refused with 400); that a `Waluta` loaded through `sfera.Waluty().Dane` is accepted as the card's
+  `WalutaLimitow`; that `MoznaZapisac` on `IPodmiot` answers before a save;
   whether `IstniejeRachunekOTymSamymNumerzeBlad` (another contractor's number) blocks the save or only warns; whether a
   VATIN on a card that is not an EU taxpayer is refused (the docs say `NIPUE` needs `PodatnikUE`, the validator only
   checks the reverse; the bridge always sets both).

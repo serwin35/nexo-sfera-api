@@ -66,7 +66,8 @@ public class BankAccountNumberRulesTests
 
     [Theory]
     [InlineData("1090101400000712198128", "bankAccount: 22 digits is not a Polish account number (NRB: 26 digits); send an IBAN for a foreign account.")]
-    [InlineData("PL6110901014000007121981287", "bankAccount: a Polish IBAN has 28 characters, PL and 26 digits (\"PL6110901014000007121981287\").")]
+    [InlineData("PL6110901014000007121981287", "bankAccount: a Polish IBAN is PL followed by 26 digits and nothing else (\"PL6110901014000007121981287\").")]
+    [InlineData("PL611090101400000712198128A", "bankAccount: a Polish IBAN is PL followed by 26 digits and nothing else (\"PL611090101400000712198128A\").")]
     [InlineData("61/1090/1014", "bankAccount: only digits, letters, spaces and '-' are allowed (\"61/1090/1014\").")]
     [InlineData("konto firmowe", "bankAccount: \"konto firmowe\" is neither a Polish account number (NRB: 26 digits) nor an IBAN (two letters of the country, two check digits, then the account).")]
     public void WhatIsNeitherAnNrbNorAnIbanIsRefused(string raw, string error)

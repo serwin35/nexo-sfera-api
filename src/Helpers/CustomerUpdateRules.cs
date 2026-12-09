@@ -55,6 +55,32 @@ public static class CustomerUpdateRules
         ["documentBlock"] = "Podmiot.BlokadaWystawianiaDokumentow is unused in Nexo (\"nie jest używane\")",
     };
 
+    /// <summary>The fields of the main address (<see cref="UpdateAddressRequest"/>), JSON names.</summary>
+    public static readonly IReadOnlyList<string> AddressFields = new[]
+    {
+        "street", "buildingNumber", "apartmentNumber", "city", "postalCode", "postOffice", "country",
+    };
+
+    /// <summary>
+    /// The JSON properties of the body that <see cref="UpdateCustomerRequest"/> does not have, as sent; those inside
+    /// <c>address</c> as <c>address.name</c>. Model binding would drop them while the rest is saved: a misspelt
+    /// <c>validateOnly</c> would save. <c>GET /api/documents/capabilities</c> → <c>customerUpdateValidateOnly</c> announces
+    /// this check together with <c>validateOnly</c>.
+    /// </summary>
+    public static List<string> UnknownFields(UpdateCustomerRequest r)
+    {
+        var fields = (r.UnknownFields?.Keys ?? Enumerable.Empty<string>()).ToList();
+        if (r.Address?.UnknownFields is { } addressFields) fields.AddRange(addressFields.Keys.Select(name => $"address.{name}"));
+        return fields;
+    }
+
+    /// <summary>The refusal of a property <see cref="UpdateCustomerRequest"/> does not have.</summary>
+    public static string UnknownField(string field) =>
+        field.StartsWith("address.", StringComparison.Ordinal)
+            ? $"{field}: unknown field; the address takes {string.Join(", ", AddressFields)}."
+            : $"{field}: unknown field; PUT /api/customers/{{id}} takes {string.Join(", ", WritableFields)}, validateOnly " +
+              "(and refuses sun, contractorType, bankName, documentBlock).";
+
     /// <summary>JSON names of the <see cref="UpdateCustomerRequest"/> fields <c>PUT</c> does not write and that were sent.</summary>
     public static List<string> UnsupportedFields(UpdateCustomerRequest r)
     {
@@ -76,14 +102,15 @@ public static class CustomerUpdateRules
         $" (writable: {string.Join(", ", WritableFields)})";
 
     /// <summary>
-    /// Every refusal that needs no SDK access, one message per problem: unsupported fields, blank or too long contacts,
+    /// Every refusal that needs no SDK access, one message per problem: unknown and unsupported fields, blank or too long contacts,
     /// an empty or blank address, a NIP with nothing left after normalising, and the checks of
     /// <see cref="CustomerCardFieldRules.FromUpdate"/> (bank account number, days, credit limit, VATIN, text). Empty when
     /// the request may go to Nexo.
     /// </summary>
     public static List<string> Validate(UpdateCustomerRequest r)
     {
-        var errors = UnsupportedFields(r).Select(UnsupportedField).ToList();
+        var errors = UnknownFields(r).Select(UnknownField).ToList();
+        errors.AddRange(UnsupportedFields(r).Select(UnsupportedField));
         CustomerCardFieldRules.FromUpdate(r, errors);
 
         if (!string.IsNullOrEmpty(r.NIP) && CustomerNipRules.Normalize(r.NIP) == null)
