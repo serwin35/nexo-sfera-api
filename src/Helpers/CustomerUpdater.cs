@@ -25,7 +25,12 @@ namespace NexoSferaApi.Helpers;
 /// (<c>PodmiotPart.AktualizujTelefon</c>). Setting address details regenerates the address lines
 /// (<c>AdresPart.WygenerujLinieZeSzczegolow</c>). <c>IPodmiot.DodajAdres(TypAdresu)</c> adds an address with details and
 /// makes the first main one <c>AdresPodstawowy</c>. Changing <c>Podmiot.Aktywny</c> on a saved card needs the right
-/// <c>KlienciCheckPoints.AktywacjaIDezaktywacja</c> (<c>PodmiotBO.AktywnyOfPodmiotChanging</c>).
+/// <c>KlienciCheckPoints.AktywacjaIDezaktywacja</c> (<c>PodmiotBO.AktywnyOfPodmiotChanging</c>). The bank account, terms,
+/// credit limit, VAT settings, message, notes and flags are written by <see cref="CustomerCardFieldWriter"/>.
+/// </para>
+/// <para>
+/// <c>validateOnly</c>: every field is applied and checked as for a save, then Nexo is asked whether it would save
+/// (<c>IObiektBiznesowy.MoznaZapisac</c>, with its messages), and the business object is disposed unsaved.
 /// </para>
 /// </remarks>
 public static class CustomerUpdater
@@ -33,7 +38,10 @@ public static class CustomerUpdater
     /// <summary>Result of <see cref="Update"/>.</summary>
     public sealed class UpdateOutcome
     {
-        /// <summary>200 saved; 400 refused, nothing saved; 404 no such card; 409 the NIP belongs to other cards.</summary>
+        /// <summary>
+        /// 200 saved (or, with <see cref="ValidatedOnly"/>, would be saved); 400 refused, nothing saved; 404 no such card;
+        /// 409 the NIP belongs to other cards.
+        /// </summary>
         public int StatusCode { get; set; } = 200;
 
         public string Message { get; set; } = "Customer updated successfully";
@@ -49,13 +57,24 @@ public static class CustomerUpdater
         /// <summary>Ids of the contact kinds the request wrote, for the read-back.</summary>
         public CustomerReader.ContactKinds Kinds { get; set; } = new();
 
+        /// <summary>The <see cref="CustomerCardFieldRules"/> values the request wrote, for the read-back after the save.</summary>
+        public CustomerCardFieldRules.CardFields CardFields { get; set; } = new();
+
+        /// <summary>
+        /// <c>validateOnly</c>: everything passed and nothing was saved; <see cref="Card"/> is the card as it would be saved.
+        /// </summary>
+        public bool ValidatedOnly { get; set; }
+
+        /// <summary>Nexo's messages when it would save (<c>validateOnly</c>): notes and warnings, not errors.</summary>
+        public List<string> NexoMessages { get; } = new();
+
         /// <summary>The saved card, mapped before the business object is disposed; null when the mapping failed.</summary>
         public CustomerDto? Card { get; set; }
 
         /// <summary>Why the saved card could not be mapped.</summary>
         public string? MapError { get; set; }
 
-        public bool Saved => StatusCode == 200;
+        public bool Saved => StatusCode == 200 && !ValidatedOnly;
     }
 
     /// <summary>
@@ -162,13 +181,31 @@ public static class CustomerUpdater
             }
         }
 
+        // Bank account, terms, credit limit, VAT settings, message, notes and flags. Validate() checked the values.
+        var cardFields = CustomerCardFieldRules.FromUpdate(request, new List<string>());
+        if (cardFields.Writes)
+        {
+            errors.AddRange(CustomerCardFieldRules.CardStateRefusals(cardFields,
+                SdkMember.Read(() => dane.NIPUE, null), SdkMember.Read(() => dane.TekstKomunikatu, null)));
+            if (CustomerCardFieldWriter.Apply(sfera, dane, cardFields, errors) is { } limitsCurrency)
+            {
+                cardFields.CreditLimitCurrency = limitsCurrency;
+            }
+        }
+
+        outcome.CardFields = cardFields;
+
         if (errors.Count > 0) return Refused(outcome);
 
         // Every written value as the card holds it after all changes, last before the save.
         outcome.Expected = CustomerUpdateRules.Expected(request, addressBefore);
         errors.AddRange(CustomerUpdateRules.Mismatches(outcome.Expected, HeldBeforeSave(dane, outcome.Kinds))
             .Select(CustomerUpdateRules.NotHeldBeforeSave));
+        errors.AddRange(CustomerCardFieldRules.Mismatches(outcome.CardFields, CustomerCardFieldWriter.Held(dane))
+            .Select(CustomerUpdateRules.NotHeldBeforeSave));
         if (errors.Count > 0) return Refused(outcome);
+
+        if (request.ValidateOnly) return ValidateOnly(outcome, podmiot, dane, mapSaved);
 
         if (!podmiot.Zapisz())
         {
@@ -186,6 +223,40 @@ public static class CustomerUpdater
         catch (Exception mapEx) when (mapEx is not OutOfMemoryException)
         {
             // The card is saved; a mapping failure must not turn that into an error the client retries blindly.
+            outcome.MapError = mapEx.Message;
+        }
+
+        return outcome;
+    }
+
+    /// <summary>
+    /// <c>validateOnly</c>, after every check passed: Nexo's own verdict (<c>MoznaZapisac</c>; false refuses with its
+    /// messages), then the card as it would be saved. The caller disposes the business object, which discards the changes.
+    /// </summary>
+    private static UpdateOutcome ValidateOnly(UpdateOutcome outcome, IPodmiot podmiot, Podmiot dane, Func<Podmiot, CustomerDto> mapSaved)
+    {
+        var canSave = SdkMember.Read<bool?>(() => podmiot.MoznaZapisac, null);
+        var messages = SdkErrors.Of(podmiot);
+        if (canSave == false)
+        {
+            outcome.Errors.AddRange(messages.Count > 0 ? messages : new List<string> { "Nexo says the contractor cannot be saved without naming a reason." });
+            outcome.StatusCode = 400;
+            outcome.Message = "Validate only: Nexo would refuse the update; nothing was saved";
+            return outcome;
+        }
+
+        outcome.ValidatedOnly = true;
+        outcome.NexoMessages.AddRange(messages);
+        outcome.Message = canSave == true
+            ? "Validate only: the update passes every check and Nexo would save it; nothing was saved"
+            : "Validate only: the update passes every check (Nexo's MoznaZapisac could not be read); nothing was saved";
+
+        try
+        {
+            outcome.Card = mapSaved(dane);
+        }
+        catch (Exception mapEx) when (mapEx is not OutOfMemoryException)
+        {
             outcome.MapError = mapEx.Message;
         }
 

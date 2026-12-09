@@ -83,28 +83,33 @@ public class CreateCustomerRequest
 
     public CreateAddressRequest? Address { get; set; }
 
-    [MaxLength(34)]
+    /// <summary>
+    /// The card's main bank account: a Polish account number (NRB, 26 digits, with or without "PL") or an IBAN; spaces
+    /// and '-' between groups are accepted. Checked by its check digits (<c>BankAccountNumberRules</c>).
+    /// </summary>
+    [MaxLength(42)]
     public string? BankAccount { get; set; }
 
+    /// <summary>Refused: the bank of an account is a bank's own card in Nexo (<c>RachunekBankowy.PodmiotBankowy</c>).</summary>
     [MaxLength(100)]
     public string? BankName { get; set; }
 
     // Payment terms
-    /// <summary>
-    /// Payment term in days for sales
-    /// </summary>
+    /// <summary>Default payment term of sales documents in days (<c>Podmiot.TerminPlatnosciSprzedaz</c>), 0-999.</summary>
     public int? PaymentTermSales { get; set; }
 
-    /// <summary>
-    /// Payment term in days for purchases
-    /// </summary>
+    /// <summary>Default payment term of purchase documents in days (<c>Podmiot.TerminPlatnosciZakup</c>), 0-999.</summary>
     public int? PaymentTermPurchase { get; set; }
 
     // Credit limits
     /// <summary>
-    /// Trade credit limit
+    /// Merchant credit limit (<c>Podmiot.LimitKredytuKupieckiego</c>), at least 0, two decimal places. Above 0 on a card
+    /// without a limits currency, the system currency is set as <c>WalutaLimitow</c>.
     /// </summary>
     public decimal? TradeCreditLimit { get; set; }
+
+    /// <summary>Longest payment term of merchant credit in days (<c>Podmiot.MaksymalnyTerminPlatnosciKredytu</c>), 0-999.</summary>
+    public int? MaxCreditPaymentTerm { get; set; }
 
     /// <summary>
     /// Merchant credit (Podmiot.ZezwalajNaKredytKupiecki): true allows deferred payments for this buyer; false or no field
@@ -118,19 +123,13 @@ public class CreateCustomerRequest
     /// </summary>
     public bool IsEuTaxpayer { get; set; } = false;
 
-    /// <summary>
-    /// Always use EU VAT number
-    /// </summary>
+    /// <summary>Always use the VATIN on documents (<c>Podmiot.ZawszeStosujNIPUE</c>); true is written and needs euTaxId.</summary>
     public bool AlwaysUseEuVat { get; set; } = false;
 
-    /// <summary>
-    /// VAT deductible status
-    /// </summary>
+    /// <summary>VAT on purchases is deductible (<c>Podmiot.VatPodlegaOdliczeniu</c>); false is written.</summary>
     public bool VatDeductible { get; set; } = true;
 
-    /// <summary>
-    /// Agricultural producer (rolnik ryczałtowy)
-    /// </summary>
+    /// <summary>Agricultural producer (<c>Podmiot.ProducentRolny</c>); true is written.</summary>
     public bool AgriculturalProducer { get; set; } = false;
 
     // Blocking & Messages
@@ -139,14 +138,10 @@ public class CreateCustomerRequest
     /// </summary>
     public bool DocumentBlock { get; set; } = false;
 
-    /// <summary>
-    /// Display warning message when selecting this customer
-    /// </summary>
+    /// <summary>Show the message on documents (<c>Podmiot.WyswietlajKomunikat</c>); true is written and needs messageText.</summary>
     public bool DisplayMessage { get; set; } = false;
 
-    /// <summary>
-    /// Warning message text
-    /// </summary>
+    /// <summary>The message shown on documents (<c>Podmiot.TekstKomunikatu</c>).</summary>
     [MaxLength(2000)]
     public string? MessageText { get; set; }
 
@@ -158,7 +153,8 @@ public class CreateCustomerRequest
 
     // Programs
     /// <summary>
-    /// Participant of loyalty program
+    /// Loyalty programme participant (<c>Podmiot.UczestnikProgramuLojalnosciowego</c>); true is written, and Nexo adds the
+    /// default loyalty programme.
     /// </summary>
     public bool LoyaltyProgramParticipant { get; set; } = false;
 }
@@ -197,12 +193,17 @@ public class UpdateCustomerRequest
     [MaxLength(13)]
     public string? NIP { get; set; }
 
+    /// <summary>
+    /// EU VAT number (<c>Podmiot.NIPUE</c>), stored as letters and digits in upper case; makes the card an EU taxpayer
+    /// (<c>PodatnikUE</c>), as <c>POST</c> does.
+    /// </summary>
     [MaxLength(20)]
     public string? EuTaxId { get; set; }
 
     [MaxLength(14)]
     public string? REGON { get; set; }
 
+    /// <summary>Refused: Nexo keeps <c>Podmiot.SUN</c> read-only.</summary>
     [MaxLength(64)]
     public string? SUN { get; set; }
 
@@ -222,50 +223,96 @@ public class UpdateCustomerRequest
     [MaxLength(200)]
     public string? Website { get; set; }
 
+    /// <summary>Refused: <c>Podmiot.RodzajKontrahenta</c> is unused in Nexo.</summary>
     public ContractorType? ContractorType { get; set; }
 
     /// <summary>Active card (<c>Podmiot.Aktywny</c>); no field leaves it as it is.</summary>
     public bool? IsActive { get; set; }
 
+    /// <summary>One-time contractor (<c>Podmiot.Jednorazowy</c>).</summary>
     public bool? IsOneTime { get; set; }
 
     /// <summary>The main address; only the fields sent change. No field leaves the address as it is.</summary>
     public UpdateAddressRequest? Address { get; set; }
 
-    [MaxLength(34)]
+    /// <summary>
+    /// Becomes the card's main bank account (<c>Podmiot.RachunekPodstawowy</c>): the card's account with this number, or a
+    /// new active account in the system currency. The previous main account stays on the card; nothing is deleted. A
+    /// Polish account number (NRB, 26 digits, with or without "PL") or an IBAN, checked by its check digits.
+    /// </summary>
+    [MaxLength(42)]
     public string? BankAccount { get; set; }
 
+    /// <summary>Refused: the bank of an account is a bank's own card in Nexo (<c>RachunekBankowy.PodmiotBankowy</c>).</summary>
     [MaxLength(100)]
     public string? BankName { get; set; }
 
     // Payment terms
+    /// <summary>Default payment term of sales documents in days (<c>Podmiot.TerminPlatnosciSprzedaz</c>), 0-999.</summary>
     public int? PaymentTermSales { get; set; }
+
+    /// <summary>Default payment term of purchase documents in days (<c>Podmiot.TerminPlatnosciZakup</c>), 0-999.</summary>
     public int? PaymentTermPurchase { get; set; }
 
     // Credit limits
+    /// <summary>
+    /// Merchant credit limit (<c>Podmiot.LimitKredytuKupieckiego</c>), at least 0, two decimal places. Above 0 on a card
+    /// without a limits currency, the system currency is set as <c>WalutaLimitow</c>. Nexo may require the right to grant
+    /// credit limits.
+    /// </summary>
     public decimal? TradeCreditLimit { get; set; }
+
+    /// <summary>Longest payment term of merchant credit in days (<c>Podmiot.MaksymalnyTerminPlatnosciKredytu</c>), 0-999.</summary>
+    public int? MaxCreditPaymentTerm { get; set; }
 
     /// <summary>Merchant credit (Podmiot.ZezwalajNaKredytKupiecki), true or false; no field leaves it as it is.</summary>
     public bool? AllowTradeCredit { get; set; }
 
     // VAT & Tax
+    /// <summary>
+    /// EU taxpayer (<c>Podmiot.PodatnikUE</c>). True needs a VATIN (sent as <c>euTaxId</c> or on the card); false is
+    /// refused while the card holds a VATIN.
+    /// </summary>
     public bool? IsEuTaxpayer { get; set; }
+
+    /// <summary>Always use the VATIN on documents (<c>Podmiot.ZawszeStosujNIPUE</c>); true needs a VATIN.</summary>
     public bool? AlwaysUseEuVat { get; set; }
+
+    /// <summary>VAT on purchases from this contractor is deductible (<c>Podmiot.VatPodlegaOdliczeniu</c>).</summary>
     public bool? VatDeductible { get; set; }
+
+    /// <summary>Agricultural producer (<c>Podmiot.ProducentRolny</c>); Nexo refuses it in a product without the feature.</summary>
     public bool? AgriculturalProducer { get; set; }
 
     // Blocking & Messages
+    /// <summary>Refused: <c>Podmiot.BlokadaWystawianiaDokumentow</c> is unused in Nexo.</summary>
     public bool? DocumentBlock { get; set; }
+
+    /// <summary>Show the message when the contractor is put on a document (<c>Podmiot.WyswietlajKomunikat</c>); true needs a text.</summary>
     public bool? DisplayMessage { get; set; }
 
+    /// <summary>The message shown on documents (<c>Podmiot.TekstKomunikatu</c>); blank is refused.</summary>
     [MaxLength(2000)]
     public string? MessageText { get; set; }
 
+    /// <summary>Notes (<c>Podmiot.Uwagi</c>, 256 characters); blank is refused.</summary>
     [MaxLength(256)]
     public string? Notes { get; set; }
 
     // Programs
+    /// <summary>
+    /// Loyalty programme participant (<c>Podmiot.UczestnikProgramuLojalnosciowego</c>); true makes Nexo add the default
+    /// loyalty programme when the card is in none.
+    /// </summary>
     public bool? LoyaltyProgramParticipant { get; set; }
+
+    /// <summary>
+    /// Apply every field on the card, check it as before the save, ask Nexo whether it would save
+    /// (<c>MoznaZapisac</c>), and save nothing. The response is the card as it would be saved. Default false. An older
+    /// bridge ignores this field and saves: check first that <c>customerUpdateFields</c> in
+    /// <c>GET /api/documents/capabilities</c> lists <c>bankAccount</c>, which came with it.
+    /// </summary>
+    public bool ValidateOnly { get; set; }
 }
 
 public class CustomerQueryRequest

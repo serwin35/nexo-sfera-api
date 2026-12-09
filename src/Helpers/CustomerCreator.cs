@@ -11,7 +11,9 @@ namespace NexoSferaApi.Helpers;
 /// <c>OperacjeSferyczne/ImportEksportPracownikow</c>: <c>IPodmioty.UtworzFirme()</c> / <c>UtworzOsobe()</c>, the card
 /// fields, the primary address (<c>IPodmiot.DodajAdres(TypyAdresu.DaneDomyslne.Glowny)</c> → <c>Szczegoly</c>), contacts
 /// (<c>Podmiot.Kontakty.Add</c> with the default contact kinds), groups (<c>Podmiot.Grupy</c>), merchant credit
-/// (<c>Podmiot.ZezwalajNaKredytKupiecki</c>, <see cref="CustomerTradeCreditRules"/>), one <c>Zapisz()</c>.
+/// (<c>Podmiot.ZezwalajNaKredytKupiecki</c>, <see cref="CustomerTradeCreditRules"/>), the bank account, terms, credit limit,
+/// VAT settings, message and loyalty flag shared with <c>PUT</c> (<see cref="CustomerCardFieldWriter"/>), one
+/// <c>Zapisz()</c>.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -43,6 +45,9 @@ public static class CustomerCreator
 
         /// <summary>Id of the contractor that already has the requested symbol or NIP (nothing was saved).</summary>
         public int? ExistingCustomerId { get; set; }
+
+        /// <summary>The <see cref="CustomerCardFieldRules"/> values the request wrote, for the read-back after the save.</summary>
+        public CustomerCardFieldRules.CardFields CardFields { get; set; } = new();
 
         public List<string> Errors { get; } = new();
     }
@@ -108,8 +113,13 @@ public static class CustomerCreator
 
         foreach (var field in UnsupportedFields(r))
         {
-            errors.Add($"{field}: not supported by POST /api/customers; set it in Subiekt after creating the contractor.");
+            var reason = CustomerUpdateRules.RefusedFieldReasons.TryGetValue(field, out var why) ? $" ({why})" : string.Empty;
+            errors.Add($"{field}: not supported by POST /api/customers{reason}; set it in Subiekt after creating the contractor.");
         }
+
+        // Bank account, terms, credit limit, VAT settings, message, loyalty flag: the rules PUT applies.
+        var cardFields = CustomerCardFieldRules.FromCreate(r, errors);
+        errors.AddRange(CustomerCardFieldRules.CardStateRefusals(cardFields, r.EuTaxId, r.MessageText));
 
         return errors;
     }
@@ -231,6 +241,15 @@ public static class CustomerCreator
         var allowTradeCredit = CustomerTradeCreditRules.ValueToCreate(request);
         if (allowTradeCredit.HasValue) Set(errors, "allowTradeCredit", () => dane.ZezwalajNaKredytKupiecki = allowTradeCredit.Value);
 
+        // Validate() checked the values.
+        var cardFields = CustomerCardFieldRules.FromCreate(request, new List<string>());
+        if (cardFields.Writes && CustomerCardFieldWriter.Apply(sfera, dane, cardFields, errors) is { } limitsCurrency)
+        {
+            cardFields.CreditLimitCurrency = limitsCurrency;
+        }
+
+        outcome.CardFields = cardFields;
+
         if (request.Address != null) ApplyAddress(podmiot, request.Address, mainAddressType!, country!, errors);
 
         if (emailKind != null) AddContact(errors, "email", dane, emailKind, request.Email!.Trim());
@@ -247,6 +266,12 @@ public static class CustomerCreator
             && CustomerTradeCreditRules.NotHeldBeforeSave(allowTradeCredit.Value, dane.ZezwalajNaKredytKupiecki) is { } creditError)
         {
             errors.Add(creditError);
+        }
+
+        if (errors.Count == 0 && cardFields.Writes)
+        {
+            errors.AddRange(CustomerCardFieldRules.Mismatches(cardFields, CustomerCardFieldWriter.Held(dane))
+                .Select(CustomerUpdateRules.NotHeldBeforeSave));
         }
 
         if (errors.Count > 0) return outcome;
@@ -294,23 +319,15 @@ public static class CustomerCreator
         return check != 10 && check == nip[9] - '0';
     }
 
-    /// <summary>JSON names of the request fields this endpoint does not write and that carry a non-default value.</summary>
+    /// <summary>
+    /// JSON names of the request fields this endpoint does not write and that carry a non-default value; the reasons are
+    /// <see cref="CustomerUpdateRules.RefusedFieldReasons"/>.
+    /// </summary>
     private static IEnumerable<string> UnsupportedFields(CreateCustomerRequest r)
     {
         if (r.SUN != null) yield return "sun";
-        // Podmiot.RodzajKontrahenta is marked "pole nieużywane" in the SDK.
         if (r.ContractorType != ContractorType.Customer) yield return "contractorType";
-        if (r.BankAccount != null) yield return "bankAccount";
         if (r.BankName != null) yield return "bankName";
-        if (r.PaymentTermSales.HasValue) yield return "paymentTermSales";
-        if (r.PaymentTermPurchase.HasValue) yield return "paymentTermPurchase";
-        if (r.TradeCreditLimit.HasValue) yield return "tradeCreditLimit";
-        if (r.AlwaysUseEuVat) yield return "alwaysUseEuVat";
-        if (!r.VatDeductible) yield return "vatDeductible";
-        if (r.AgriculturalProducer) yield return "agriculturalProducer";
-        if (r.DisplayMessage) yield return "displayMessage";
-        if (r.MessageText != null) yield return "messageText";
-        if (r.LoyaltyProgramParticipant) yield return "loyaltyProgramParticipant";
     }
 
     private static void CheckText(List<string> errors, string field, string? value, int maxLength)

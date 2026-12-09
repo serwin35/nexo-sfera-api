@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (2026-12-09) - `PUT /api/customers/{id}` writes bank account, terms, credit limit, VAT settings, message, notes; `validateOnly`; MCP NIP lookup
+- `PUT /api/customers/{id}` writes `bankAccount` (becomes the main account, `Podmiot.RachunekPodstawowy`: the card's
+  account with that number, reactivated if needed, or a new active one in the system currency added as
+  `PodmiotBO.DodajRachunekBankowy` does; nothing is deleted or deactivated), `paymentTermSales` / `paymentTermPurchase`
+  (`TerminPlatnosciSprzedaz` / `Zakup`, days 0-999), `tradeCreditLimit` (`LimitKredytuKupieckiego`, >= 0, two decimals;
+  above 0 on a card without `WalutaLimitow` sets the system currency), the new `maxCreditPaymentTerm`
+  (`MaksymalnyTerminPlatnosciKredytu`), `euTaxId` (`NIPUE`, letters and digits upper case, with `PodatnikUE`),
+  `isEuTaxpayer`, `alwaysUseEuVat`, `vatDeductible`, `agriculturalProducer`, `displayMessage`, `messageText`, `notes`,
+  `isOneTime` and `loyaltyProgramParticipant`. Same pattern as #111/#113: typed through the card's business object,
+  compared on the card before `Zapisz()` (400, nothing saved), read back in SQL after it (500 with the card when Nexo did
+  not keep a value). Blank text is refused, not cleared.
+- The account number is checked before Nexo (`BankAccountNumberRules`): NRB (26 digits, "PL" optional) or IBAN, ISO
+  13616 check digits; stored compact, a Polish IBAN as its NRB. `bankAccount` takes up to 42 characters (was 34) so a
+  spaced IBAN fits.
+- Cross-field checks against the card: an EU taxpayer needs a VATIN, `isEuTaxpayer: false` is refused while the card
+  holds one, `alwaysUseEuVat: true` needs a VATIN, `displayMessage: true` needs a text.
+- Still refused (400), now with the reason: `sun` (read-only in Nexo), `contractorType` (unused field), `bankName` (the
+  bank is a bank's card, `RachunekBankowy.PodmiotBankowy`), `documentBlock` (unused field).
+- `validateOnly` (default false) on `PUT`: applies and checks everything, asks Nexo `MoznaZapisac` (false: 400 with its
+  messages), saves nothing, returns the card as it would be saved. An older bridge ignores the field and saves: check that
+  `customerUpdateFields` lists `bankAccount` first.
+- `POST /api/customers` writes the same new fields when they differ from a new card's defaults (before: 400) and reads
+  them back after the save; `sun`, `contractorType` other than Customer and `bankName` stay refused.
+- `customerUpdateFields` in `GET /api/documents/capabilities` lists the new fields.
+- MCP: `CreateCustomer` goes through `CustomerCreator` (normalised and checked NIP, duplicate NIP or symbol refused with
+  the card's id, all or nothing; new `firstName` / `lastName` for a person; an address needs city and postal code).
+  `GetCustomerDetails` by `nip`, and the buyer of `CreateSalesInvoice` / `CreateCustomerOrder`, use
+  `CustomerReader.ContractorByNip` / `ContractorByIdOrNip`, so a NIP with separators or "PL" finds the card. A missing,
+  ambiguous or refused customer is now an error before anything is saved (before, the failure was only logged and the
+  save went ahead without a customer). `GetCustomerDetails` reads the payment term and credit limit from `TerminPlatnosciSprzedaz` and
+  `LimitKredytuKupieckiego` (the old member names do not exist, so they were always null).
+
 ### Changed (2026-12-09) - `PUT /api/documents/{id}/dates`, third review
 - Settlement: with `dueDate`, a saved settlement due date (`Rozrachunek.TerminPlatnosci`) that differs from the saved
   payment's goes into `notKept` (500). Before the save, `after.settlementDueDate` keeps the old value with

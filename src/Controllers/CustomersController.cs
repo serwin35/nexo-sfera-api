@@ -1169,9 +1169,12 @@ public class CustomersController : ControllerBase
     /// 400: invalid fields or a refused save, with one message per problem; nothing is saved. 409: the symbol or NIP
     /// already belongs to a contractor (NIPs compared by <see cref="CustomerNipRules.Normalize"/>, active cards or not; the
     /// card gets the normalised NIP); nothing is saved, <c>data</c> is that contractor (of several: the only active one,
-    /// else the lowest id) and <c>errors</c> names every card with the NIP. Fields this endpoint does not
-    /// write (bank account, payment terms, the credit limit, SUN, ...) are refused with 400 when set. 500 with
-    /// <c>data</c>: the card was saved but Nexo did not keep <c>allowTradeCredit</c>.
+    /// else the lowest id) and <c>errors</c> names every card with the NIP. bankAccount, paymentTermSales,
+    /// paymentTermPurchase, tradeCreditLimit, maxCreditPaymentTerm, alwaysUseEuVat (true), vatDeductible (false),
+    /// agriculturalProducer, displayMessage, messageText and loyaltyProgramParticipant (true) are written as by
+    /// <c>PUT</c> (<see cref="CustomerCardFieldWriter"/>) and read back; sun, contractorType other than Customer and bankName
+    /// are refused with 400. 500 with <c>data</c>: the card was saved but Nexo did not keep <c>allowTradeCredit</c> or one
+    /// of those fields.
     /// </para>
     /// </remarks>
     [HttpPost]
@@ -1212,35 +1215,55 @@ public class CustomersController : ControllerBase
                 }
 
                 // Merchant credit as saved, read in SQL: the response says what Nexo keeps, not what was sent.
-                string? creditNotKept = null;
+                var notKept = new List<string>();
                 if (outcome.CustomerId is { } savedId && CustomerTradeCreditRules.ValueToCreate(request) is { } requestedCredit)
                 {
                     try
                     {
                         var saved = CustomerCreator.SavedTradeCredit(sfera, savedId);
-                        creditNotKept = CustomerTradeCreditRules.NotKeptAfterSave(savedId, requestedCredit, saved);
+                        if (CustomerTradeCreditRules.NotKeptAfterSave(savedId, requestedCredit, saved) is { } creditNotKept)
+                        {
+                            notKept.Add(creditNotKept);
+                        }
+
                         if (dto != null && saved.HasValue) dto.AllowTradeCredit = saved.Value;
                     }
                     catch (Exception readEx) when (readEx is not OutOfMemoryException)
                     {
                         _logger.LogWarning(readEx, "Customer {Id}: reading ZezwalajNaKredytKupiecki back failed", savedId);
-                        creditNotKept = CustomerTradeCreditRules.ReadBackFailed(savedId, readEx.Message);
+                        notKept.Add(CustomerTradeCreditRules.ReadBackFailed(savedId, readEx.Message));
                     }
                 }
 
-                return (outcome, dto, creditNotKept);
+                // Bank account, terms, credit limit, VAT settings, message and flags as saved, read in SQL.
+                if (outcome.CustomerId is { } createdId && outcome.CardFields.Writes)
+                {
+                    try
+                    {
+                        var saved = CustomerCardFieldWriter.Saved(sfera, createdId);
+                        notKept.AddRange(CustomerCardFieldRules.Mismatches(outcome.CardFields, saved)
+                            .Select(mismatch => CustomerUpdateRules.NotKeptAfterSave(createdId, mismatch)));
+                    }
+                    catch (Exception readEx) when (readEx is not OutOfMemoryException)
+                    {
+                        _logger.LogWarning(readEx, "Customer {Id}: reading the card fields back failed", createdId);
+                        notKept.Add(CustomerUpdateRules.ReadBackFailed(createdId, readEx.Message));
+                    }
+                }
+
+                return (outcome, dto, notKept);
             });
 
-            var (created, card, creditNotKept) = result;
-            if (created.CustomerId.HasValue && creditNotKept != null)
+            var (created, card, problems) = result;
+            if (created.CustomerId.HasValue && problems.Count > 0)
             {
-                _logger.LogWarning("Created customer {Id}, but {Problem}", created.CustomerId, creditNotKept);
+                _logger.LogWarning("Created customer {Id}, but {Problems}", created.CustomerId, string.Join(" | ", problems));
                 return StatusCode(500, new ApiResponse<CustomerDto>
                 {
                     Success = false,
                     Data = card,
                     Message = "Customer saved, but not as requested",
-                    Errors = new List<string> { creditNotKept },
+                    Errors = problems,
                 });
             }
 
@@ -1281,8 +1304,17 @@ public class CustomersController : ControllerBase
     /// email, phone, website (the card's primary contact of the kind; a different previous primary contact stays as a
     /// secondary one; a phone held only in <c>Podmiot.Telefon</c> is kept as a secondary contact), address (the main
     /// address, only the fields sent; a card without one gets a new main address and then needs city and postalCode; an
-    /// address held as lines is replaced only whole) and isActive (<c>Podmiot.Aktywny</c>). Every other field is rejected
-    /// with 400 and nothing is saved.
+    /// address held as lines is replaced only whole), isActive (<c>Podmiot.Aktywny</c>), and through
+    /// <see cref="CustomerCardFieldWriter"/>: bankAccount (becomes the main account; an existing account with the number or
+    /// a new one; nothing is deleted), paymentTermSales, paymentTermPurchase, tradeCreditLimit, maxCreditPaymentTerm,
+    /// euTaxId, isEuTaxpayer, alwaysUseEuVat, vatDeductible, agriculturalProducer, displayMessage, messageText, notes,
+    /// isOneTime, loyaltyProgramParticipant (<see cref="CustomerCardFieldRules"/>). sun, contractorType, bankName and
+    /// documentBlock are rejected with 400, with the reason, and nothing is saved.
+    /// <para>
+    /// <c>validateOnly: true</c> applies and checks everything as for a save, asks Nexo whether it would save
+    /// (<c>MoznaZapisac</c>; false gives 400 with Nexo's messages) and saves nothing: 200 with the card as it would be
+    /// saved in <c>data</c>.
+    /// </para>
     /// <para>
     /// The NIP is stored normalised (<see cref="CustomerNipRules.Normalize"/>) and written only when it changes; a NIP that
     /// other cards already hold is refused with 409 and <c>data</c> listing them. Every written field is checked on the card
@@ -1356,6 +1388,22 @@ public class CustomersController : ControllerBase
                     }
                 }
 
+                // Bank account, terms, credit limit, VAT settings, message, notes and flags as saved, read in SQL.
+                if (outcome.CardFields.Writes)
+                {
+                    try
+                    {
+                        var saved = CustomerCardFieldWriter.Saved(sfera, id);
+                        notKept.AddRange(CustomerCardFieldRules.Mismatches(outcome.CardFields, saved)
+                            .Select(mismatch => CustomerUpdateRules.NotKeptAfterSave(id, mismatch)));
+                    }
+                    catch (Exception readEx) when (readEx is not OutOfMemoryException)
+                    {
+                        _logger.LogWarning(readEx, "Customer {Id}: reading the card fields back failed", id);
+                        notKept.Add(CustomerUpdateRules.ReadBackFailed(id, readEx.Message));
+                    }
+                }
+
                 return (Outcome: outcome, NotKept: notKept);
             });
 
@@ -1377,6 +1425,14 @@ public class CustomersController : ControllerBase
             }
 
             var card = updated.Card ?? new CustomerDto { Id = id };
+            if (updated.ValidatedOnly)
+            {
+                var message = updated.NexoMessages.Count == 0
+                    ? updated.Message
+                    : $"{updated.Message}. Nexo: {string.Join(" | ", updated.NexoMessages)}";
+                return Ok(ApiResponse<CustomerDto>.Ok(card, message));
+            }
+
             if (problems.Count > 0)
             {
                 _logger.LogWarning("Updated customer {Id}, but {Problems}", id, string.Join(" | ", problems));
