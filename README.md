@@ -414,6 +414,45 @@ curl -X PUT http://localhost:5000/api/customers/77 \
   w nexo uprawnienia „Przyznawanie limitu kredytowego” dla operatora mostu.
 - Limit kredytu (`tradeCreditLimit`) nadal nie jest obsługiwany (`400`).
 
+### Kontrahent po NIP i duplikaty kartotek
+
+NIP porównywany jest po normalizacji po obu stronach: tylko litery i cyfry (bez spacji, `-`, `.`, `/`), wielkość liter bez
+znaczenia, prefiks `PL` przed dziesięcioma cyframi pomijany (`PL 123-456-78-90` = `1234567890`; inne numery UE zostają z prefiksem kraju). Tak samo
+porównują `GET /api/customers/by-nip/{nip}`, kontrola duplikatu w `POST` i `PUT /api/customers`, klient zamówienia po
+`customerNIP` i kontrahent płatności po `contractorNIP` (`GET /api/documents/capabilities` → `customerNipNormalized`).
+
+- `by-nip`: `200` z jedyną kartoteką o tym NIP albo, gdy jest ich kilka, z jedyną aktywną (`message` wymienia pominięte
+  nieaktywne). `409`, gdy kilka kartotek ma ten NIP i nie dokładnie jedna jest aktywna: `data` to lista wszystkich
+  (`id`, `symbol`, `shortName`, zapisany `nip`, `isActive`), most żadnej nie wybiera. Pusty NIP: `400`.
+- `POST`: NIP, który ma już jakakolwiek kartoteka (także nieaktywna), daje `409`; kartoteka dostaje NIP po normalizacji.
+
+**Edycja kartoteki (`PUT /api/customers/{id}`)** — zapisuje tylko wysłane pola (`customerUpdateFields`): `shortName`,
+`fullName`, `nip`, `regon`, `allowTradeCredit`, `email`, `phone`, `website`, `address`, `isActive`.
+
+```bash
+curl -X PUT http://localhost:5000/api/customers/102480 \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer your-api-key" \
+  -d '{
+    "email": "biuro@firma.pl",
+    "phone": "+48 600 100 200",
+    "address": { "street": "Polna", "buildingNumber": "1", "city": "Łódź", "postalCode": "90-001" }
+  }'
+```
+
+- `email`, `phone`, `website` stają się podstawowym kontaktem danego rodzaju; poprzedni podstawowy (inny) zostaje na
+  kartotece jako dodatkowy, nic nie jest kasowane. Pusta wartość: `400` (most nie czyści kontaktów).
+- `address`: główny adres, zmieniane są tylko wysłane pola. Kartoteka bez adresu głównego (albo z adresem zapisanym
+  tylko liniami) wymaga `city` i `postalCode`; nowy adres dostaje kraj Polska, chyba że wysłano `country`.
+- `isActive: false` dezaktywuje kartotekę (w nexo wymaga uprawnienia „Aktywacja i dezaktywacja” klientów).
+- `nip`: zapisywany po normalizacji i tylko wtedy, gdy się zmienia; NIP innej kartoteki daje `409` z listą w `data`.
+- Każde zapisane pole most sprawdza na kartotece tuż przed `Zapisz()` (`400`, nic nie zapisane) i odczytuje z bazy po
+  zapisie: gdy nexo go nie zachowa, odpowiedź to `500` z kartoteką w `data` i polem w `errors`.
+
+Scalanie duplikatu z dokumentami: skopiuj brakujące dane na kartotekę, którą zostawiasz (`PUT`), a duplikat
+dezaktywuj (`PUT` z `isActive: false`); `by-nip` zwraca wtedy aktywną kartotekę. SDK 62 ma „Połącz klientów”
+(`IPodmioty.Dolacz`), ale łączenie usuwa dołączane kartoteki, a nexo nie usuwa kartoteki użytej na dokumentach.
+
 ### Utworzenie faktury sprzedaży
 
 ```bash

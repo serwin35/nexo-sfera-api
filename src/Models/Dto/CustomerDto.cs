@@ -214,3 +214,22 @@ public enum ContractorType
     Supplier = 1,
     Both = 2
 }
+
+/// <summary>
+/// A contractor card that holds a NIP, as the NIP lookups list it: <c>GET /api/customers/by-nip/{nip}</c> (409 when
+/// several cards hold the NIP) and the 409 of <c>PUT /api/customers/{id}</c>.
+/// </summary>
+public class CustomerNipOwnerDto
+{
+    public int Id { get; set; }
+
+    /// <summary>Contractor symbol (<c>Podmiot.Sygnatura</c>).</summary>
+    public string? Symbol { get; set; }
+
+    public string? ShortName { get; set; }
+
+    /// <summary>The NIP as the card stores it (<c>Podmiot.NIP</c>), before normalisation.</summary>
+    public string? NIP { get; set; }
+
+    public bool IsActive { get; set; }
+}

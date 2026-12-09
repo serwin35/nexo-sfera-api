@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (2026-12-09) - NIPs compared normalised; `PUT /api/customers/{id}` writes contacts, address, active flag
+- One NIP comparison (`CustomerNipRules.Normalize`): letters and digits only (whitespace, '-', '.', '_', '/' removed),
+  upper case, a "PL" prefix before ten digits dropped; other EU VAT numbers keep their prefix. Applied to the requested and the stored NIP in
+  `GET /api/customers/by-nip/{nip}`, the duplicate check of `POST /api/customers`, the NIP change of `PUT`, and the
+  `customerNIP` / `contractorNIP` lookups of customer orders and bank payments. One SQL query of five columns
+  (`CustomerReader.NipOwners`: a `LIKE` per distinct digit, then the exact key in memory) instead of loading every card.
+  SDK 62: Nexo itself only strips ' ', '-' and '_' when the NIP is set (`Nip.UsunZnakiSpecjalne`), so a "PL" prefix,
+  dots or lower case could make the same NIP look different.
+- `by-nip` no longer returns the first of several cards: the only card, or of several the only active one (`message`
+  names the inactive ones passed over); otherwise 409 with every card in `data` (id, symbol, short name, stored NIP,
+  active). A blank NIP is 400. Customer orders and bank payments use the same rule: an inactive duplicate no longer blocks
+  them, several active cards are still refused.
+- `POST /api/customers` stores the normalised NIP and refuses it (409) when any card, active or not, holds it; `data`
+  is the only active card, else the lowest id, and `errors` names every card.
+- `PUT /api/customers/{id}` writes `email`, `phone`, `website` (made the primary contact of the kind; a different
+  previous primary contact stays as a secondary one), `address` (the main address, only the fields sent; a card without
+  one gets a new main address and needs city and postalCode, country Polska by default) and `isActive`, typed through
+  the card's business object (`CustomerUpdater`). Partial update stays: a field not sent is not touched. Blank values
+  are refused (400) instead of clearing. The NIP is written normalised and only when it changes; a NIP another card holds
+  is 409 with those cards in `data`. A whitespace-only NIP is now refused (it used to clear the NIP).
+- Every written field is compared with the card right before `Zapisz()` (400, nothing saved) and read back in SQL after
+  it (`CustomerUpdater.SavedValues`; the phone as `GET` reports it, `Podmiot.Telefon`); a value Nexo did not keep gives
+  500 with the card in `data`, as `allowTradeCredit` already did.
+- The PUT field list moved from `CustomerTradeCreditRules` to `CustomerUpdateRules`; `euTaxId`, `isOneTime`, bank,
+  terms, credit limit, VAT flags, notes and messages stay refused (400). `GET /api/documents/capabilities` adds
+  `customerUpdateFields` and `customerNipNormalized`.
+- Not changed: the MCP tools `CreateCustomer` / `GetCustomerDetails` (dynamic, raw NIP equality).
+
 ### Added (2026-12-09) - purchase invoice (FZ) realizing saved PZ
 - `POST /api/documents/purchase-invoice/from-receipts` creates an FZ that realizes saved PZ of one supplier, as
   Subiekt's "Faktura zakupu do PZ": the lines and prices come from the PZ and no stock moves. For the ILUO migration,

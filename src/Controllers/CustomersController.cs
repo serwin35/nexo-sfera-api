@@ -1093,50 +1093,61 @@ public class CustomersController : ControllerBase
     /// <summary>
     /// Get customer by NIP
     /// </summary>
+    /// <remarks>
+    /// The requested and the stored NIP are compared by <see cref="CustomerNipRules.Normalize"/> (letters and digits only;
+    /// case and a "PL" prefix before ten digits ignored), in one SQL query (<see cref="CustomerReader.NipOwners"/>).
+    /// <para>
+    /// 200: the only card with the NIP, or, of several, the only active one; <c>message</c> then names the inactive cards
+    /// passed over. 409: several cards hold the NIP and not exactly one of them is active; nothing is chosen and
+    /// <c>data</c> lists every card (id, symbol, short name, stored NIP, active). 404: no card. 400: a blank NIP.
+    /// </para>
+    /// </remarks>
     [HttpGet("by-nip/{nip}")]
+    [ProducesResponseType(typeof(ApiResponse<CustomerDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<CustomerDto>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<List<CustomerNipOwnerDto>>), StatusCodes.Status409Conflict)]
     public async Task<ActionResult<ApiResponse<CustomerDto>>> GetCustomerByNip(string nip)
     {
+        var key = CustomerNipRules.Normalize(nip);
+        if (key == null)
+        {
+            return BadRequest(ApiResponse<CustomerDto>.Error("nip: must not be blank"));
+        }
+
         try
         {
             var result = await _sferaService.ExecuteWithLockAsync(() =>
             {
-                var podmioty = _sferaService.GetManager("Podmioty");
-                if (podmioty == null)
+                var sfera = _sferaService.GetSfera();
+                var resolution = CustomerNipRules.Resolve(CustomerReader.NipOwners(sfera, key));
+
+                CustomerDto? dto = null;
+                if (resolution.Customer is { } owner)
                 {
-                    return (Found: false, ManagerMissing: true, Dto: (CustomerDto?)null);
+                    var entity = sfera.Podmioty().Dane.Wszystkie().FirstOrDefault(p => p.Id == owner.Id);
+                    if (entity != null) dto = MapToDto(entity);
                 }
 
-                var cleanNip = nip.Replace("-", "").Replace(" ", "");
-                dynamic? podmiot = null;
-                foreach (var p in DynamicPropertyHelper.SafeGetAll((object)podmioty))
-                {
-                    var podmiotNip = DynamicPropertyHelper.GetString(p, "NIP") ?? "";
-                    if (podmiotNip == cleanNip || podmiotNip == nip)
-                    {
-                        podmiot = p;
-                        break;
-                    }
-                }
-
-                if (podmiot == null)
-                {
-                    return (Found: false, ManagerMissing: false, Dto: (CustomerDto?)null);
-                }
-
-                return (Found: true, ManagerMissing: false, Dto: (CustomerDto?)MapToDto(podmiot));
+                return (Resolution: resolution, Dto: dto);
             });
 
-            if (result.ManagerMissing)
+            if (result.Resolution.Ambiguous)
             {
-                return StatusCode(500, ApiResponse<CustomerDto>.Error("Failed to get Podmioty manager"));
+                return Conflict(new ApiResponse<List<CustomerNipOwnerDto>>
+                {
+                    Success = false,
+                    Data = result.Resolution.Owners.ToList(),
+                    Message = $"Several customers have NIP {nip.Trim()}; none was chosen",
+                    Errors = new List<string> { CustomerNipRules.AmbiguousMessage("nip", nip, result.Resolution.Owners) },
+                });
             }
 
-            if (!result.Found)
+            if (result.Dto == null)
             {
                 return NotFound(ApiResponse<CustomerDto>.Error($"Customer with NIP {nip} not found"));
             }
 
-            return Ok(ApiResponse<CustomerDto>.Ok(result.Dto!));
+            return Ok(ApiResponse<CustomerDto>.Ok(result.Dto, CustomerNipRules.IgnoredInactiveMessage(result.Resolution)));
         }
         catch (Exception ex)
         {
@@ -1156,7 +1167,9 @@ public class CustomersController : ControllerBase
     /// checked before the save and read back in SQL after it; <c>false</c> or no field writes nothing, as before.
     /// <para>
     /// 400: invalid fields or a refused save, with one message per problem; nothing is saved. 409: the symbol or NIP
-    /// already belongs to a contractor; nothing is saved and <c>data</c> is that contractor. Fields this endpoint does not
+    /// already belongs to a contractor (NIPs compared by <see cref="CustomerNipRules.Normalize"/>, active cards or not; the
+    /// card gets the normalised NIP); nothing is saved, <c>data</c> is that contractor (of several: the only active one,
+    /// else the lowest id) and <c>errors</c> names every card with the NIP. Fields this endpoint does not
     /// write (bank account, payment terms, the credit limit, SUN, ...) are refused with 400 when set. 500 with
     /// <c>data</c>: the card was saved but Nexo did not keep <c>allowTradeCredit</c>.
     /// </para>
@@ -1262,160 +1275,120 @@ public class CustomersController : ControllerBase
     /// Update an existing customer
     /// </summary>
     /// <remarks>
-    /// Writable: shortName, fullName (companies: Firma.Nazwa), nip, regon (companies: Firma.REGON), allowTradeCredit
-    /// (<c>Podmiot.ZezwalajNaKredytKupiecki</c>, true or false, <see cref="CustomerTradeCreditRules"/>). Every other field of
-    /// the request is rejected with 400 and nothing is saved (it used to be accepted and ignored). fullName/regon on a
-    /// person are rejected with 400. Nexo refuses <c>allowTradeCredit: false</c> on a card with a deferred default payment
-    /// form (400 with Nexo's error). The saved allowTradeCredit is read back in SQL; 500 with <c>data</c> when Nexo did not
-    /// keep it.
+    /// Typed (<see cref="CustomerUpdater"/>), partial: a field that is not sent is not touched. Writable
+    /// (<see cref="CustomerUpdateRules.WritableFields"/>): shortName, fullName (companies: Firma.Nazwa), nip, regon
+    /// (companies: Firma.REGON), allowTradeCredit (<c>Podmiot.ZezwalajNaKredytKupiecki</c>, <see cref="CustomerTradeCreditRules"/>),
+    /// email, phone, website (the card's primary contact of the kind; a different previous primary contact stays as a
+    /// secondary one), address (the main address, only the fields sent; a card without one gets a new main address and
+    /// then needs city and postalCode) and isActive (<c>Podmiot.Aktywny</c>). Every other field is rejected with 400 and
+    /// nothing is saved.
+    /// <para>
+    /// The NIP is stored normalised (<see cref="CustomerNipRules.Normalize"/>) and written only when it changes; a NIP that
+    /// other cards already hold is refused with 409 and <c>data</c> listing them. Every written field is checked on the card
+    /// right before <c>Zapisz()</c> (400, nothing saved) and read back in SQL after it: 500 with the card in <c>data</c>
+    /// when Nexo did not keep a value. fullName/regon on a person, blank values and a refused save give 400.
+    /// </para>
     /// </remarks>
     [HttpPut("{id}")]
     [ProducesResponseType(typeof(ApiResponse<CustomerDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<CustomerDto>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<CustomerDto>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<List<CustomerNipOwnerDto>>), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ApiResponse<CustomerDto>), StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<ApiResponse<CustomerDto>>> UpdateCustomer(int id, [FromBody] UpdateCustomerRequest request)
     {
-        var unsupported = CustomerTradeCreditRules.UnsupportedUpdateFields(request);
-        if (unsupported.Count > 0)
+        var invalid = CustomerUpdateRules.Validate(request);
+        if (invalid.Count > 0)
         {
-            return BadRequest(ApiResponse<CustomerDto>.Error(
-                "Invalid customer update; nothing was saved",
-                unsupported.Select(CustomerTradeCreditRules.UnsupportedUpdateField).ToList()));
+            return BadRequest(ApiResponse<CustomerDto>.Error("Invalid customer update; nothing was saved", invalid));
         }
 
         try
         {
             // Execute all SDK operations on the dedicated STA thread for EF6 thread-safety
-            var result = await _sferaService.ExecuteWithLockAsync<(bool Success, CustomerDto? Data, string Message, List<string> Errors, int StatusCode)>(() =>
+            var result = await _sferaService.ExecuteWithLockAsync(() =>
             {
-                var podmioty = _sferaService.GetManager("Podmioty");
-                if (podmioty == null)
+                var sfera = _sferaService.GetSfera();
+                var outcome = CustomerUpdater.Update(sfera, id, request, card => MapToDtoAs<CustomerDto>(card));
+                var notKept = new List<string>();
+                if (!outcome.Saved) return (Outcome: outcome, NotKept: notKept);
+
+                _logger.LogInformation("Updated customer {Id}", id);
+                if (outcome.MapError != null)
                 {
-                    return (false, null, "Failed to get Podmioty manager", new List<string>(), 500);
+                    _logger.LogWarning("Customer {Id} could not be mapped after update: {Error}", id, outcome.MapError);
                 }
 
-                dynamic? podmiot = DynamicPropertyHelper.FindById(podmioty, id);
-
-                if (podmiot == null)
+                // Merchant credit as saved, read in SQL: the response says what Nexo keeps, not what was sent.
+                if (request.AllowTradeCredit is { } requestedCredit)
                 {
-                    return (false, null, $"Customer with ID {id} not found", new List<string>(), 404);
+                    try
+                    {
+                        var saved = CustomerCreator.SavedTradeCredit(sfera, id);
+                        if (CustomerTradeCreditRules.NotKeptAfterSave(id, requestedCredit, saved) is { } creditNotKept)
+                        {
+                            notKept.Add(creditNotKept);
+                        }
+
+                        if (outcome.Card != null && saved.HasValue) outcome.Card.AllowTradeCredit = saved.Value;
+                    }
+                    catch (Exception readEx) when (readEx is not OutOfMemoryException)
+                    {
+                        _logger.LogWarning(readEx, "Customer {Id}: reading ZezwalajNaKredytKupiecki back failed", id);
+                        notKept.Add(CustomerTradeCreditRules.ReadBackFailed(id, readEx.Message));
+                    }
                 }
 
-                using (var edytowanyPodmiot = podmioty.Znajdz(podmiot))
+                // Every other written field as saved, read in SQL.
+                if (outcome.Expected.Writes)
                 {
-                    if (edytowanyPodmiot == null)
+                    try
                     {
-                        return (false, null, $"Customer with ID {id} not found", new List<string>(), 404);
+                        var saved = CustomerUpdater.SavedValues(sfera, id, outcome.Kinds);
+                        notKept.AddRange(CustomerUpdateRules.Mismatches(outcome.Expected, saved)
+                            .Select(mismatch => CustomerUpdateRules.NotKeptAfterSave(id, mismatch)));
                     }
-
-                    dynamic dane = edytowanyPodmiot.Dane;
-
-                    if (!string.IsNullOrEmpty(request.ShortName))
+                    catch (Exception readEx) when (readEx is not OutOfMemoryException)
                     {
-                        dane.NazwaSkrocona = request.ShortName;
-                    }
-
-                    // Full name and REGON live on Firma (Podmiot has no NazwaPelna/REGON: assigning them threw
-                    // RuntimeBinderException → 500).
-                    var firma = ((Podmiot)edytowanyPodmiot.Dane).Firma;
-                    var fieldErrors = new List<string>();
-
-                    if (!string.IsNullOrEmpty(request.FullName))
-                    {
-                        if (firma != null) firma.Nazwa = request.FullName;
-                        else fieldErrors.Add("fullName: only companies have a full name in Nexo; for a person change the first/last name in Subiekt");
-                    }
-
-                    if (!string.IsNullOrEmpty(request.NIP))
-                    {
-                        dane.NIP = request.NIP.Replace("-", "").Replace(" ", "");
-                    }
-
-                    if (!string.IsNullOrEmpty(request.REGON))
-                    {
-                        if (firma != null) firma.REGON = request.REGON;
-                        else fieldErrors.Add("regon: only companies have a REGON in Nexo");
-                    }
-
-                    // Merchant credit, typed: set and checked as the card holds it before the save.
-                    var card = (Podmiot)edytowanyPodmiot.Dane;
-                    if (request.AllowTradeCredit is { } allowTradeCredit)
-                    {
-                        try
-                        {
-                            card.ZezwalajNaKredytKupiecki = allowTradeCredit;
-                            if (CustomerTradeCreditRules.NotHeldBeforeSave(allowTradeCredit, card.ZezwalajNaKredytKupiecki) is { } held)
-                            {
-                                fieldErrors.Add(held);
-                            }
-                        }
-                        catch (Exception creditEx) when (creditEx is ArgumentException or InvalidOperationException)
-                        {
-                            fieldErrors.Add(CustomerTradeCreditRules.Rejected(creditEx.Message));
-                        }
-                    }
-
-                    if (fieldErrors.Count > 0)
-                    {
-                        // Not saved: disposing the business object discards the changes.
-                        return (false, null, "Invalid customer update; nothing was saved", fieldErrors, 400);
-                    }
-
-                    if ((bool)edytowanyPodmiot.Zapisz())
-                    {
-                        _logger.LogInformation("Updated customer {Id}", id);
-                        var updated = MapToDto(dane);
-                        if (request.AllowTradeCredit is { } requestedCredit)
-                        {
-                            string? creditNotKept;
-                            try
-                            {
-                                var saved = CustomerCreator.SavedTradeCredit(_sferaService.GetSfera(), id);
-                                creditNotKept = CustomerTradeCreditRules.NotKeptAfterSave(id, requestedCredit, saved);
-                                if (saved.HasValue) updated.AllowTradeCredit = saved.Value;
-                            }
-                            catch (Exception readEx) when (readEx is not OutOfMemoryException)
-                            {
-                                _logger.LogWarning(readEx, "Customer {Id}: reading ZezwalajNaKredytKupiecki back failed", id);
-                                creditNotKept = CustomerTradeCreditRules.ReadBackFailed(id, readEx.Message);
-                            }
-
-                            if (creditNotKept != null)
-                            {
-                                _logger.LogWarning("Updated customer {Id}, but {Problem}", id, creditNotKept);
-                                return (false, updated, "Customer saved, but not as requested", new List<string> { creditNotKept }, 500);
-                            }
-                        }
-
-                        return (true, updated, "Customer updated successfully", new List<string>(), 200);
-                    }
-                    else
-                    {
-                        var errors = GetBusinessObjectErrors(edytowanyPodmiot);
-                        return (false, null, "Failed to update customer", errors, 400);
+                        _logger.LogWarning(readEx, "Customer {Id}: reading the updated fields back failed", id);
+                        notKept.Add(CustomerUpdateRules.ReadBackFailed(id, readEx.Message));
                     }
                 }
+
+                return (Outcome: outcome, NotKept: notKept);
             });
 
-            if (result.Success && result.Data != null)
+            var (updated, problems) = result;
+            switch (updated.StatusCode)
             {
-                return Ok(ApiResponse<CustomerDto>.Ok(result.Data, result.Message));
+                case StatusCodes.Status404NotFound:
+                    return NotFound(ApiResponse<CustomerDto>.Error(updated.Message));
+                case StatusCodes.Status409Conflict:
+                    return Conflict(new ApiResponse<List<CustomerNipOwnerDto>>
+                    {
+                        Success = false,
+                        Data = updated.NipOwners,
+                        Message = updated.Message,
+                        Errors = updated.Errors,
+                    });
+                case StatusCodes.Status400BadRequest:
+                    return BadRequest(ApiResponse<CustomerDto>.Error(updated.Message, updated.Errors));
             }
-            else if (result.StatusCode == 404)
+
+            var card = updated.Card ?? new CustomerDto { Id = id };
+            if (problems.Count > 0)
             {
-                return NotFound(ApiResponse<CustomerDto>.Error(result.Message));
+                _logger.LogWarning("Updated customer {Id}, but {Problems}", id, string.Join(" | ", problems));
+                return StatusCode(500, new ApiResponse<CustomerDto>
+                {
+                    Success = false,
+                    Data = card,
+                    Message = "Customer saved, but not as requested",
+                    Errors = problems,
+                });
             }
-            else if (result.StatusCode == 500)
-            {
-                // With data: saved, but Nexo did not keep allowTradeCredit.
-                return StatusCode(500, result.Data == null
-                    ? ApiResponse<CustomerDto>.Error(result.Message)
-                    : new ApiResponse<CustomerDto> { Success = false, Data = result.Data, Message = result.Message, Errors = result.Errors });
-            }
-            else
-            {
-                return BadRequest(ApiResponse<CustomerDto>.Error(result.Message, result.Errors));
-            }
+
+            return Ok(ApiResponse<CustomerDto>.Ok(card, updated.Message));
         }
         catch (Exception ex)
         {

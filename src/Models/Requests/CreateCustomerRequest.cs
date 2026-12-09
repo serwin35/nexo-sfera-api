@@ -206,23 +206,31 @@ public class UpdateCustomerRequest
     [MaxLength(64)]
     public string? SUN { get; set; }
 
+    /// <summary>
+    /// Primary e-mail contact. Becomes the card's primary e-mail; a different previous primary e-mail stays on the card as
+    /// a secondary contact. No field leaves the contacts as they are; a blank value is refused.
+    /// </summary>
     [EmailAddress]
     [MaxLength(100)]
     public string? Email { get; set; }
 
+    /// <summary>Primary phone contact (and <c>Podmiot.Telefon</c>), as <see cref="Email"/>.</summary>
     [MaxLength(50)]
     public string? Phone { get; set; }
 
+    /// <summary>Primary website contact, as <see cref="Email"/>.</summary>
     [MaxLength(200)]
     public string? Website { get; set; }
 
     public ContractorType? ContractorType { get; set; }
 
+    /// <summary>Active card (<c>Podmiot.Aktywny</c>); no field leaves it as it is.</summary>
     public bool? IsActive { get; set; }
 
     public bool? IsOneTime { get; set; }
 
-    public CreateAddressRequest? Address { get; set; }
+    /// <summary>The main address; only the fields sent change. No field leaves the address as it is.</summary>
+    public UpdateAddressRequest? Address { get; set; }
 
     [MaxLength(34)]
     public string? BankAccount { get; set; }
@@ -305,4 +313,31 @@ public class CustomerQueryRequest
 
     public int Page { get; set; } = 1;
     public int PageSize { get; set; } = 50;
+}
+
+/// <summary>
+/// The main address in <c>PUT /api/customers/{id}</c>: every field is optional and only the fields sent change. A card
+/// without a main address, or with an address held as lines only, needs <c>city</c> and <c>postalCode</c>; a new address
+/// gets <c>country</c> Polska unless another one is sent. Blank values are refused.
+/// </summary>
+public class UpdateAddressRequest
+{
+    [MaxLength(100)]
+    public string? Street { get; set; }
+
+    [MaxLength(10)]
+    public string? BuildingNumber { get; set; }
+
+    [MaxLength(10)]
+    public string? ApartmentNumber { get; set; }
+
+    [MaxLength(100)]
+    public string? City { get; set; }
+
+    [MaxLength(10)]
+    public string? PostalCode { get; set; }
+
+    /// <summary>Country name as Nexo lists it (<c>Panstwo.Nazwa</c>, e.g. Polska, Niemcy).</summary>
+    [MaxLength(50)]
+    public string? Country { get; set; }
 }

@@ -640,7 +640,10 @@ public static class BankSettlementWriter
         return account;
     }
 
-    /// <summary>The contractor by id, or the single one with the NIP (raw or without separators); null when neither is sent.</summary>
+    /// <summary>
+    /// The contractor by id, or the one with the NIP (<see cref="CustomerReader.ContractorByNip"/>: compared normalised; the
+    /// only card, or the only active one of several); null when neither is sent.
+    /// </summary>
     private static Podmiot? ResolveContractor(Uchwyt sfera, int? id, string? nip, List<string> errors)
     {
         var podmioty = sfera.Podmioty().Dane.Wszystkie();
@@ -653,15 +656,7 @@ public static class BankSettlementWriter
 
         if (string.IsNullOrWhiteSpace(nip)) return null;
 
-        var raw = nip.Trim();
-        var compact = new string(raw.Where(char.IsLetterOrDigit).ToArray());
-        var matches = podmioty.Where(p => p.NIP == raw || p.NIP == compact).OrderBy(p => p.Id).Take(3).ToList();
-        if (matches.Count == 1) return matches[0];
-
-        errors.Add(matches.Count == 0
-            ? $"contractorNIP: no contractor with NIP {raw}."
-            : $"contractorNIP: NIP {raw} belongs to several contractors ({string.Join(", ", matches.Select(p => p.Id))}); send contractorId.");
-        return null;
+        return CustomerReader.ContractorByNip(sfera, nip, "contractorNIP", "contractorId", errors);
     }
 
     /// <summary>The unsaved operation as Nexo holds it in memory: what <c>POST</c> would create, without an id.</summary>

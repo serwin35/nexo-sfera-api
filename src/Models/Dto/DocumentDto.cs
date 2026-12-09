@@ -568,6 +568,16 @@ public class DocumentCapabilitiesDto
     /// </summary>
     public IReadOnlyList<string> CustomerTradeCredit { get; set; } = Array.Empty<string>();
 
+    /// <summary>Fields <c>PUT /api/customers/{id}</c> writes (JSON names).</summary>
+    public IReadOnlyList<string> CustomerUpdateFields { get; set; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Operations that compare NIPs normalised (letters and digits only, case and "PL" before ten digits ignored) and never
+    /// take one of several cards silently: <c>by-nip</c>, <c>create</c>, <c>update</c>, <c>customer-order</c>,
+    /// <c>bank-payment</c>.
+    /// </summary>
+    public IReadOnlyList<string> CustomerNipNormalized { get; set; } = Array.Empty<string>();
+
     /// <summary>
     /// Endpoints (relative to <c>/api/documents</c>) that create a purchase invoice (FZ) realizing saved external receipts
     /// (PZ): <c>purchase-invoice/from-receipts</c>.

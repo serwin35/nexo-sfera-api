@@ -809,7 +809,11 @@ public class DocumentsController : ControllerBase
     /// <c>paymentMethod</c>, <c>isDeferredPayment</c>, <c>dueDate</c>/<c>dueDays</c>) instead of Nexo's default; a bridge
     /// without the entry gives every document Nexo's default payment.
     /// <c>customerTradeCredit</c> lists the customer operations that write <c>allowTradeCredit</c> (<c>create</c>,
-    /// <c>update</c>); a bridge without the entry refuses the field (400).
+    /// <c>update</c>); a bridge without the entry refuses the field (400). <c>customerUpdateFields</c> lists the fields
+    /// <c>PUT /api/customers/{id}</c> writes (a bridge without the entry writes shortName, fullName, nip, regon and, with
+    /// <c>customerTradeCredit</c>, allowTradeCredit). <c>customerNipNormalized</c> lists the operations that compare NIPs
+    /// normalised and never take one of several cards silently (<c>by-nip</c> answers 409); a bridge without the entry
+    /// compares the raw NIP and <c>by-nip</c> returns the first card.
     /// <c>purchaseInvoiceFromReceipts</c> lists the endpoint that creates a purchase invoice realizing saved PZ, and
     /// <c>purchaseInvoiceFromReceiptsOptions</c> its optional fields; a bridge without them has no such endpoint (404).
     /// </remarks>
@@ -834,6 +838,8 @@ public class DocumentsController : ControllerBase
             DocumentPaymentTerms = DocumentPaymentTermsRules.SupportedSymbols,
             RequestedPayment = RequestedPaymentRules.SupportedEndpoints,
             CustomerTradeCredit = CustomerTradeCreditRules.SupportedOperations,
+            CustomerUpdateFields = CustomerUpdateRules.WritableFields,
+            CustomerNipNormalized = CustomerNipRules.NormalizedOperations,
             PurchaseInvoiceFromReceipts = PurchaseInvoiceFromReceiptsRules.SupportedEndpoints,
             PurchaseInvoiceFromReceiptsOptions = PurchaseInvoiceFromReceiptsRules.SupportedOptions
         }));
