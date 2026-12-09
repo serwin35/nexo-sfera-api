@@ -302,7 +302,10 @@ validation, a stated current number, refusals before anything is opened and a re
 Body: `issueDate`, `entryDate`, `saleDate`, `dueDate`, optional `number`, `expectedNumber` (required to save),
 `acceptVatFlagChanges`, `validateOnly`. Flow (one `ExecuteWithLockAsync`):
 1. SQL facts and checks, including the period lock (refused when it cannot be read) and the supplier's other purchase
-   invoices with the same supplier invoice number (any year; an active one gives 409 and is listed in `duplicateInvoices`).
+   invoices with the same supplier invoice number (any year; an active one gives 409). The invoice's own branch is checked
+   first (404 for a branch the API key was not granted). Matches are named in `duplicateInvoices`, the 409 message and
+   the warnings only in the key's branches; an active match elsewhere still gives 409, saying only that one exists in a
+   branch the key cannot access.
 2. `DokumentyZakupu().Znajdz`, then the receipt, issue and purchase dates on the business object.
 3. A stated `number` only when Nexo already moved the invoice to another counter
    (`DocumentDatesRules.CheckBeforeReserve`: the in-memory number changed, its `IdLicznika` changed and it carries the

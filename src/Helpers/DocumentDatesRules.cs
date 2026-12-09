@@ -104,8 +104,25 @@ public static class DocumentDatesRules
     /// <summary>A due date more than this many days from the issue date is reported (a year typo, e.g. 2924).</summary>
     public const int DistantDueDays = 365;
 
-    /// <summary>Another purchase invoice of the supplier (<c>FZ*</c>) with its number and supplier invoice number.</summary>
-    public sealed record SupplierInvoice(int Id, string? Number, string? ExternalNumber, bool Canceled);
+    /// <summary>
+    /// Another purchase invoice of the supplier (<c>FZ*</c>) with its number, supplier invoice number and branch
+    /// (<c>MiejsceWprowadzenia.Symbol</c>).
+    /// </summary>
+    public sealed record SupplierInvoice(int Id, string? Number, string? ExternalNumber, bool Canceled, string? Branch = null);
+
+    /// <summary>
+    /// The duplicate check as a key granted some branches may see it: the matches in its branches (<see cref="Visible"/>,
+    /// cancelled ones included) and whether an active match sits in a branch it was not granted (<see cref="HiddenActive"/>).
+    /// A hidden match blocks the save like a visible one, but nothing of it is said: not its id, number or count.
+    /// </summary>
+    public sealed record DuplicateCheck(IReadOnlyList<SupplierInvoice> Visible, bool HiddenActive)
+    {
+        /// <summary>Active matches the key may see.</summary>
+        public IReadOnlyList<SupplierInvoice> VisibleActive => Visible.Where(i => !i.Canceled).ToList();
+
+        /// <summary>true when the change is refused with 409.</summary>
+        public bool Blocks => HiddenActive || Visible.Any(i => !i.Canceled);
+    }
 
     /// <summary>One payment of the invoice (<c>PlatnoscDokumentu</c>) and whether a finance document (KP/KW, bank operation) belongs to it.</summary>
     public sealed record Payment(int Id, byte Kind, decimal Amount, DateTime? DueDate, int? DueDays, bool HasFinanceDocument);
@@ -386,26 +403,56 @@ public static class DocumentDatesRules
     }
 
     /// <summary>
-    /// The 409 duplicates: other active purchase invoices (<c>FZ*</c>) of the supplier with the same supplier invoice number
-    /// (<c>NumerZewnetrzny</c>, letter case and every whitespace ignored, any year). Empty when there is none or the
-    /// invoice has no number. A year typo is where a second copy of an invoice hides.
+    /// The duplicate check: other purchase invoices (<c>FZ*</c>) of the supplier with the same supplier invoice number
+    /// (<c>NumerZewnetrzny</c>, letter case and every whitespace ignored, any year), split by what a key granted
+    /// <paramref name="grantedBranches"/> (<see cref="RequestBranch.Granted"/>; empty: no limit) may see
+    /// (<see cref="RequestBranch.Grants"/>; a match without a branch is visible only to an unlimited key). An active match
+    /// refuses the change with 409 (<see cref="DuplicateCheck.Blocks"/>); a cancelled one is a warning. A year typo is
+    /// where a second copy of an invoice hides.
     /// </summary>
-    public static List<SupplierInvoice> Duplicates(DocumentFacts document, IEnumerable<SupplierInvoice> others) =>
-        SameSupplierNumber(document, others).Where(i => !i.Canceled).ToList();
+    public static DuplicateCheck CheckDuplicates(
+        DocumentFacts document,
+        IEnumerable<SupplierInvoice> others,
+        IReadOnlyCollection<string> grantedBranches)
+    {
+        var matches = SameSupplierNumber(document, others).ToList();
+        return new DuplicateCheck(
+            matches.Where(i => RequestBranch.Grants(grantedBranches, i.Branch)).ToList(),
+            matches.Any(i => !i.Canceled && !RequestBranch.Grants(grantedBranches, i.Branch)));
+    }
 
-    /// <summary>Cancelled invoices of the supplier with the same number: a warning each, not a refusal.</summary>
-    public static List<string> CancelledDuplicates(DocumentFacts document, IEnumerable<SupplierInvoice> others) =>
-        SameSupplierNumber(document, others)
+    /// <summary>Visible cancelled invoices of the supplier with the same number: a warning each, not a refusal.</summary>
+    public static List<string> CancelledDuplicates(DuplicateCheck check) =>
+        check.Visible
             .Where(i => i.Canceled)
             .Select(i => $"externalNumber: the supplier's cancelled {i.Number ?? "invoice"} (id {i.Id}) has the same invoice " +
                          $"number \"{i.ExternalNumber?.Trim()}\".")
             .ToList();
 
-    /// <summary>The 409 message naming every duplicate.</summary>
-    public static string DuplicateMessage(DocumentFacts document, IReadOnlyList<SupplierInvoice> duplicates) =>
-        $"externalNumber: {Name(document)} has supplier invoice number \"{document.ExternalNumber?.Trim()}\", and the supplier " +
-        $"already has {string.Join(", ", duplicates.Select(d => $"{d.Number ?? "an invoice"} (id {d.Id})"))} with it; " +
-        "settle which one is the real invoice before correcting its dates. Nothing was changed.";
+    /// <summary>
+    /// The 409 message: the visible active duplicates by number and id, and for a match in a branch the key was not
+    /// granted only that one exists there.
+    /// </summary>
+    public static string DuplicateMessage(DocumentFacts document, DuplicateCheck check)
+    {
+        var visible = check.VisibleActive;
+        var found = new List<string>();
+        if (visible.Count > 0)
+        {
+            found.Add($"the supplier already has {string.Join(", ", visible.Select(d => $"{d.Number ?? "an invoice"} (id {d.Id})"))} with it");
+        }
+
+        if (check.HiddenActive)
+        {
+            found.Add(HiddenDuplicate);
+        }
+
+        return $"externalNumber: {Name(document)} has supplier invoice number \"{document.ExternalNumber?.Trim()}\", and " +
+               $"{string.Join("; ", found)}; settle which one is the real invoice before correcting its dates. Nothing was changed.";
+    }
+
+    /// <summary>What is said of a duplicate in a branch the API key was not granted: that it exists, nothing more.</summary>
+    public const string HiddenDuplicate = "a purchase invoice with this supplier invoice number exists in a branch this API key cannot access";
 
     /// <summary>Supplier invoice numbers compare without letter case and whitespace (as <c>purchase-invoice/from-receipts</c>).</summary>
     public static string NormalizeExternalNumber(string? number) =>

@@ -53,7 +53,8 @@ public class DocumentDatesDto
 
     /// <summary>
     /// The supplier's other purchase invoices with the same supplier invoice number (<c>NumerZewnetrzny</c>, case and
-    /// whitespace ignored, any year). Active ones refuse the change with 409.
+    /// whitespace ignored, any year), only those in branches the API key was granted. Active ones refuse the change with
+    /// 409; so does one in another branch, which is never listed (the 409 message only says that it exists).
     /// </summary>
     public List<SupplierInvoiceDto> DuplicateInvoices { get; set; } = new();
 

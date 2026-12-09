@@ -789,7 +789,9 @@ curl -X PUT http://localhost:5000/api/documents/113535/dates \
   późniejsze niż dziś, `entryDate` nie przed `issueDate`, `dueDate` nie przed `issueDate`. Nieznane pola → `400`.
 - `expectedNumber` (obecny numer, porównanie bez wielkości liter i spacji) jest wymagany do zapisu; inny numer → `409`.
 - Inna aktywna faktura zakupu tego dostawcy z tym samym numerem faktury dostawcy (`NumerZewnetrzny`, bez wielkości liter
-  i spacji, dowolny rok) → `409` z listą w `duplicateInvoices`; anulowana → tylko ostrzeżenie.
+  i spacji, dowolny rok) → `409` z listą w `duplicateInvoices`; anulowana → tylko ostrzeżenie. Pokazywane są tylko faktury
+  z oddziałów nadanych kluczowi API; duplikat w innym oddziale też blokuje zapis (`409`), ale bez id i numerów, tylko
+  z informacją, że istnieje w oddziale niedostępnym dla klucza.
 - `number` jest rezerwowany dopiero wtedy, gdy po zmianie dat nexo już przeniósł fakturę do innego licznika; inaczej odmowa
   i nic nie jest rezerwowane.
 - Zmiana `VatPodlegaOdliczeniu` albo `WymagaPodzielonejPlatnosci`, którą nexo robi sam przy nowych datach → `400`, chyba że

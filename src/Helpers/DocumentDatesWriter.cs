@@ -141,13 +141,13 @@ public static class DocumentDatesWriter
         }
         else
         {
-            var supplierInvoices = SupplierInvoices(sfera, facts.SupplierId, id);
-            var duplicates = Rules.Duplicates(facts, supplierInvoices);
-            result.DuplicateInvoices = Rules.SameSupplierNumber(facts, supplierInvoices)
+            // Scoped to the key's branches: a match in another branch blocks the save but is never named.
+            var duplicates = Rules.CheckDuplicates(facts, SupplierInvoices(sfera, facts.SupplierId, id), grantedBranches);
+            result.DuplicateInvoices = duplicates.Visible
                 .Select(i => new SupplierInvoiceDto { Id = i.Id, Number = i.Number, ExternalNumber = i.ExternalNumber, Canceled = i.Canceled })
                 .ToList();
-            result.Warnings.AddRange(Rules.CancelledDuplicates(facts, supplierInvoices));
-            if (duplicates.Count > 0)
+            result.Warnings.AddRange(Rules.CancelledDuplicates(duplicates));
+            if (duplicates.Blocks)
             {
                 var duplicate = new Outcome { Status = Status.Duplicate, Message = $"{name} has a duplicate supplier invoice number; nothing was changed", Result = result };
                 duplicate.Errors.Add(Rules.DuplicateMessage(facts, duplicates));
@@ -637,8 +637,9 @@ public static class DocumentDatesWriter
     }
 
     /// <summary>
-    /// The supplier's other purchase invoices (<c>FZ*</c>, any year, cancelled ones flagged) that have a supplier invoice
-    /// number, read in SQL as <c>purchase-invoice/from-receipts</c> does; compared normalised in memory.
+    /// The supplier's other purchase invoices (<c>FZ*</c>, any year, every branch, cancelled ones flagged) that have a
+    /// supplier invoice number, with their branch, read in SQL as <c>purchase-invoice/from-receipts</c> does; compared
+    /// normalised in memory and filtered by the key's branches in <see cref="Rules.CheckDuplicates"/>.
     /// </summary>
     private static List<Rules.SupplierInvoice> SupplierInvoices(Uchwyt sfera, int? supplierId, int id)
     {
@@ -655,9 +656,10 @@ public static class DocumentDatesWriter
                 Number = d.NumerWewnetrzny.PelnaSygnatura,
                 d.NumerZewnetrzny,
                 Canceled = d.StatusDokumentu != null && d.StatusDokumentu.Uniewazniony,
+                Branch = d.MiejsceWprowadzenia == null ? null : d.MiejsceWprowadzenia.Symbol,
             })
             .ToList()
-            .Select(d => new Rules.SupplierInvoice(d.Id, d.Number, d.NumerZewnetrzny, d.Canceled))
+            .Select(d => new Rules.SupplierInvoice(d.Id, d.Number, d.NumerZewnetrzny, d.Canceled, OrganizationUnits.Symbol(d.Branch)))
             .ToList();
     }
 

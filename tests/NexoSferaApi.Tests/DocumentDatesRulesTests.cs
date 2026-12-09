@@ -617,28 +617,97 @@ public sealed class DocumentDatesRulesTests
             Rules.CheckBeforeReserve(behapex, Rules.EntryField, behapexBefore, behapexBefore with { IssueDate = new DateTime(2024, 4, 23) }));
     }
 
+    /// <summary>The supplier's invoices around FZ 2024/04/62: its own row, a duplicate, another number, a cancelled duplicate.</summary>
+    private static Rules.SupplierInvoice[] BehapexInvoices(string duplicateBranch = "DMs", string cancelledBranch = "DMs") => new[]
+    {
+        new Rules.SupplierInvoice(115622, "FZ 2024/04/62", "F/000189/04/24", false, "DMs"),
+        new Rules.SupplierInvoice(98001, "FZ 2023/04/40", "f/000189/04/24 ", false, duplicateBranch),
+        new Rules.SupplierInvoice(98002, "FZ 2023/04/41", "F/000189/04/23", false, "DMs"),
+        new Rules.SupplierInvoice(98003, "FZ 2023/05/2", "F / 000189/04/24", true, cancelledBranch),
+    };
+
+    private static Rules.DocumentFacts BehapexWithNumber() => Behapex() with { ExternalNumber = "F/000189/04/24", SupplierId = 501 };
+
     [Fact]
     public void AnotherActiveInvoiceWithTheSameSupplierNumberIsADuplicate()
     {
-        var facts = Behapex() with { ExternalNumber = "F/000189/04/24", SupplierId = 501 };
-        var others = new[]
-        {
-            new Rules.SupplierInvoice(115622, "FZ 2024/04/62", "F/000189/04/24", false),
-            new Rules.SupplierInvoice(98001, "FZ 2023/04/40", "f/000189/04/24 ", false),
-            new Rules.SupplierInvoice(98002, "FZ 2023/04/41", "F/000189/04/23", false),
-            new Rules.SupplierInvoice(98003, "FZ 2023/05/2", "F / 000189/04/24", true),
-        };
+        var facts = BehapexWithNumber();
 
-        var duplicates = Rules.Duplicates(facts, others);
+        var check = Rules.CheckDuplicates(facts, BehapexInvoices(), NoBranches);
 
-        Assert.Equal(new[] { 98001 }, duplicates.Select(d => d.Id).ToArray());
-        Assert.Equal(new[] { 98001, 98003 }, Rules.SameSupplierNumber(facts, others).Select(d => d.Id).ToArray());
+        Assert.True(check.Blocks);
+        Assert.False(check.HiddenActive);
+        Assert.Equal(new[] { 98001, 98003 }, check.Visible.Select(d => d.Id).ToArray());
+        Assert.Equal(new[] { 98001 }, check.VisibleActive.Select(d => d.Id).ToArray());
         Assert.Equal("externalNumber: documentId 115622 (FZ 2024/04/62) has supplier invoice number \"F/000189/04/24\", and the " +
                      "supplier already has FZ 2023/04/40 (id 98001) with it; settle which one is the real invoice before correcting " +
-                     "its dates. Nothing was changed.", Rules.DuplicateMessage(facts, duplicates));
+                     "its dates. Nothing was changed.", Rules.DuplicateMessage(facts, check));
         Assert.Equal(new[] { "externalNumber: the supplier's cancelled FZ 2023/05/2 (id 98003) has the same invoice number \"F / 000189/04/24\"." },
-            Rules.CancelledDuplicates(facts, others));
-        Assert.Empty(Rules.Duplicates(Behapex(), others));
+            Rules.CancelledDuplicates(check));
+
+        var noNumber = Rules.CheckDuplicates(Behapex(), BehapexInvoices(), NoBranches);
+        Assert.False(noNumber.Blocks);
+        Assert.Empty(noNumber.Visible);
+    }
+
+    [Fact]
+    public void ADuplicateInAGrantedBranchIsNamed()
+    {
+        var check = Rules.CheckDuplicates(BehapexWithNumber(), BehapexInvoices(), new[] { "DMs" });
+
+        Assert.True(check.Blocks);
+        Assert.False(check.HiddenActive);
+        Assert.Equal(new[] { 98001, 98003 }, check.Visible.Select(d => d.Id).ToArray());
+        Assert.Contains("FZ 2023/04/40 (id 98001)", Rules.DuplicateMessage(BehapexWithNumber(), check), StringComparison.Ordinal);
+        Assert.DoesNotContain(Rules.HiddenDuplicate, Rules.DuplicateMessage(BehapexWithNumber(), check), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ADuplicateInABranchTheKeyCannotSeeBlocksButIsNeverNamed()
+    {
+        var facts = BehapexWithNumber();
+        var check = Rules.CheckDuplicates(facts, BehapexInvoices(duplicateBranch: "IT", cancelledBranch: "IT"), new[] { "DMs" });
+
+        Assert.True(check.Blocks);
+        Assert.True(check.HiddenActive);
+        Assert.Empty(check.Visible);
+        Assert.Empty(Rules.CancelledDuplicates(check));
+
+        var message = Rules.DuplicateMessage(facts, check);
+        Assert.Equal("externalNumber: documentId 115622 (FZ 2024/04/62) has supplier invoice number \"F/000189/04/24\", and a " +
+                     "purchase invoice with this supplier invoice number exists in a branch this API key cannot access; settle which " +
+                     "one is the real invoice before correcting its dates. Nothing was changed.", message);
+        foreach (var hidden in new[] { "98001", "98003", "FZ 2023/04/40", "FZ 2023/05/2", "IT" })
+        {
+            Assert.DoesNotContain(hidden, message, StringComparison.Ordinal);
+        }
+
+        // A match without a branch is seen only by an unlimited key.
+        var unbranched = new[] { new Rules.SupplierInvoice(98001, "FZ 2023/04/40", "F/000189/04/24", false) };
+        Assert.True(Rules.CheckDuplicates(facts, unbranched, new[] { "DMs" }).HiddenActive);
+        Assert.False(Rules.CheckDuplicates(facts, unbranched, NoBranches).HiddenActive);
+
+        // Only a cancelled match elsewhere: nothing blocks and nothing is said.
+        var cancelledElsewhere = Rules.CheckDuplicates(facts, new[] { new Rules.SupplierInvoice(98003, "FZ 2023/05/2", "F/000189/04/24", true, "IT") }, new[] { "DMs" });
+        Assert.False(cancelledElsewhere.Blocks);
+        Assert.Empty(cancelledElsewhere.Visible);
+    }
+
+    [Fact]
+    public void MixedDuplicatesNameOnlyTheGrantedOnes()
+    {
+        var facts = BehapexWithNumber();
+        var invoices = BehapexInvoices().Append(new Rules.SupplierInvoice(97000, "FZ 2022/04/9", "F/000189/04/24", false, "IT")).ToArray();
+
+        var check = Rules.CheckDuplicates(facts, invoices, new[] { "DMs" });
+
+        Assert.True(check.Blocks);
+        Assert.True(check.HiddenActive);
+        Assert.Equal(new[] { 98001, 98003 }, check.Visible.Select(d => d.Id).ToArray());
+        var message = Rules.DuplicateMessage(facts, check);
+        Assert.Contains("the supplier already has FZ 2023/04/40 (id 98001) with it; " + Rules.HiddenDuplicate, message, StringComparison.Ordinal);
+        Assert.DoesNotContain("97000", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("FZ 2022/04/9", message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -743,6 +812,10 @@ public sealed class DocumentDatesRulesTests
         }
 
         Assert.Single(lines, line => line.Contains(".Zapisz()", StringComparison.Ordinal));
+        // The document's own branch is checked first (404), and the duplicate check gets the key's branches.
+        Assert.True(code.IndexOf("RequestBranch.Grants(grantedBranches", StringComparison.Ordinal) < code.IndexOf("SupplierInvoices(sfera", StringComparison.Ordinal),
+            "the document's branch is checked before the supplier's invoices are read");
+        Assert.Contains("Rules.CheckDuplicates(facts, SupplierInvoices(sfera, facts.SupplierId, id), grantedBranches)", code, StringComparison.Ordinal);
         Assert.True(code.IndexOf("Rules.CheckBeforeReserve(", StringComparison.Ordinal) < code.IndexOf("Reserve(numbered, stated", StringComparison.Ordinal),
             "a stated number is reserved only after CheckBeforeReserve");
         Assert.True(code.IndexOf("ApplyDates(document", StringComparison.Ordinal) < code.IndexOf("Rules.CheckBeforeReserve(", StringComparison.Ordinal),

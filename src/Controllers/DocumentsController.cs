@@ -7497,7 +7497,8 @@ public class DocumentsController : ControllerBase
     /// date, a number Nexo would give outside the corrected period, a warehouse date Nexo would move on an invoice with its
     /// own stock document, a VAT flag Nexo would re-evaluate without <c>acceptVatFlagChanges</c>, Nexo's period lock that
     /// cannot be read, and whatever Nexo refuses. 409: <c>expectedNumber</c> does not match, or another active purchase
-    /// invoice of the supplier has the same supplier invoice number (<c>duplicateInvoices</c>). 200 with
+    /// invoice of the supplier has the same supplier invoice number (<c>duplicateInvoices</c>, only the key's branches; one
+    /// in another branch blocks too and is not named). 200 with
     /// <c>changed: false</c>: the invoice already has every requested value. 404, one message for both: no such document,
     /// or one in a branch the API key was not granted. 500: <c>Zapisz()</c> threw (read the document before retrying), or
     /// the invoice was saved but a requested value was not kept (<c>notKept</c>). The response states the VAT register

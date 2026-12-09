@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security (2026-12-09) - `PUT /api/documents/{id}/dates`: duplicate check scoped to the key's branches
+- The duplicate supplier invoice number check read every branch and named the matches (id, number, supplier number) in
+  `duplicateInvoices`, the 409 message and the warnings, so a key limited to some branches could learn of invoices in
+  branches it cannot see. Each match now carries its branch (`MiejsceWprowadzenia`); only matches in granted branches
+  (`RequestBranch.Grants`) are named. An active match in another branch still refuses the save with 409, saying only
+  "a purchase invoice with this supplier invoice number exists in a branch this API key cannot access"; a cancelled one
+  there is not mentioned. The invoice's own branch was already checked first (404, one message, as other endpoints).
+
 ### Changed (2026-12-09) - `PUT /api/documents/{id}/dates` after review
 - A stated `number` is reserved only after the dates are set and Nexo already moved the invoice to another counter (number,
   `IdLicznika` and period changed); otherwise it is refused and nothing touches the numbering, so `ZarezerwujNumer(int)`
