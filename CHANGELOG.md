@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-09) - correct the dates of a saved purchase invoice, renumbered by Nexo (`PUT /api/documents/{id}/dates`)
+- For year typos such as FZ 2924/11/1 (received "2924-11-08") and FZ 2024/04/62 (issued "2023-04-23"). `issueDate`
+  (`DataWydaniaWystawienia`), `entryDate` (`DataWprowadzenia`, the receipt date the FZ number follows), `saleDate`
+  (`DataSprzedazy`) and `dueDate` (`PlatnoscDokumentu.Termin` of the single deferred payment), typed through
+  `DokumentyZakupu().Znajdz(DokumentDZ)` → `IDokumentZakupu`, one `Zapisz()`.
+- Renumbering is Nexo's own (SDK 62.0.0.9537, IL of `InsERT.Moria.Numeracja.ObslugaNumeracji` and
+  `Dokumenty.Logistyka.DokumentPart`): a saved document's numbering keeps its number as `OryginalnaSygnatura`; a change
+  of a number element (`AnyPropertyChanged` → `ObsluzPoZmianieWartosci`) reserves a number in the counter of the new
+  period, and the save (`ObsluzZapis`, editing mode) releases the old number and approves the new one. The bridge reads
+  the number Nexo shows and refuses one outside the corrected period; `number` reserves a stated one
+  (`IObiektNumerowany.ZarezerwujNumer(int)`, series with manual numbering only). Without a save (validateOnly, a refusal,
+  `Zapisz()` false) the reservation is given back (`ZwolnijNumer`, which never releases the original number); after
+  `Zapisz()` threw it is not.
+- Refused with 400 and nothing saved: not an FZ, cancelled, not PLN, a KSeF number or a sent KSeF status, corrections,
+  settled fully or in part, an immediate payment or a prepayment, `StatusKsiegowy` 3-5, a date (old or new) on or before
+  Nexo's Subiekt period lock, a receipt date before the issue date, a number not in the corrected period, a warehouse
+  date Nexo would move on an invoice with its own stock document, and Nexo's own `MoznaZapisac`. `expectedNumber` is
+  required to save (409 when it differs). An invoice that already has the values: 200 `changed: false`.
+- The response lists every changed field (also those Nexo changed itself), the VAT register period before and after
+  with notes for the accountant (the bridge does not decide on JPK_V7 corrections), free chronological numbers of the new
+  series, linked documents, booking state, period locks and Nexo's own messages. After a save the values are read back
+  in SQL; one Nexo did not keep gives 500 with `notKept` (the `allowTradeCredit` pattern).
+- `GET /api/documents/capabilities` → `documentDates`, `documentDatesFields`. Analysis of every write endpoint and the
+  remaining gaps: `docs/BRIDGE-EDIT-CAPABILITIES.md`.
+
 ### Added (2026-12-09) - purchase invoice (FZ) realizing saved PZ
 - `POST /api/documents/purchase-invoice/from-receipts` creates an FZ that realizes saved PZ of one supplier, as
   Subiekt's "Faktura zakupu do PZ": the lines and prices come from the PZ and no stock moves. For the ILUO migration,

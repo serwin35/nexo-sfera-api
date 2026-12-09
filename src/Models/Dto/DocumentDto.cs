@@ -576,6 +576,15 @@ public class DocumentCapabilitiesDto
 
     /// <summary>The optional fields <c>purchase-invoice/from-receipts</c> applies.</summary>
     public IReadOnlyList<string> PurchaseInvoiceFromReceiptsOptions { get; set; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Document symbols whose issue, receipt, purchase and due dates <c>PUT /api/documents/{id}/dates</c> corrects, with
+    /// Nexo renumbering the document into the period of the corrected date: <c>FZ</c>.
+    /// </summary>
+    public IReadOnlyList<string> DocumentDates { get; set; } = Array.Empty<string>();
+
+    /// <summary>The body fields <c>PUT /api/documents/{id}/dates</c> applies.</summary>
+    public IReadOnlyList<string> DocumentDatesFields { get; set; } = Array.Empty<string>();
 }
 
 /// <summary>Outcome of POST /api/documents/{id}/recalculate-from-gross.</summary>

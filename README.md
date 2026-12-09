@@ -769,6 +769,43 @@ curl -X PUT http://localhost:5000/api/documents/4711/payment-terms \
   `removedFinanceDocument.stillExists` sprawdza, czy KP/KW lub operacja bankowa zniknęły.
 - Klient sprawdza `GET /api/documents/capabilities` → `documentPaymentTerms` (obsługiwane symbole).
 
+### Korekta dat faktury zakupu (`dates`)
+
+`PUT /api/documents/{id}/dates` poprawia daty zapisanej faktury zakupu (FZ): wystawienia (`issueDate`,
+`DataWydaniaWystawienia`), otrzymania (`entryDate`, `DataWprowadzenia`), zakupu (`saleDate`, `DataSprzedazy`) i termin
+jedynej płatności odroczonej (`dueDate`). Gdy data otrzymania przenosi fakturę do innego okresu numeracji, nexo sam nadaje
+jej numer z serii nowego okresu (jak w oknie Subiekta), a stary zwalnia; `number` podaje konkretny numer w tej serii
+(seria musi dopuszczać numerację ręczną). Most niczego nie numeruje sam: odczytuje numer, który pokazuje nexo, i odmawia,
+gdy nie pasuje do okresu poprawionej daty.
+
+```bash
+curl -X PUT http://localhost:5000/api/documents/113535/dates \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer your-api-key" \
+  -d '{ "entryDate": "2024-11-08", "expectedNumber": "FZ 2924/11/1", "validateOnly": true }'
+```
+
+- Wysyłasz tylko zmieniane pola; daty bez godziny, nie wcześniejsze niż 2000-01-01, `issueDate`/`entryDate`/`saleDate` nie
+  późniejsze niż dziś, `entryDate` nie przed `issueDate`, `dueDate` nie przed `issueDate`. Nieznane pola → `400`.
+- `expectedNumber` (obecny numer, porównanie bez wielkości liter i spacji) jest wymagany do zapisu; inny numer → `409`.
+- Odpowiedź: `before`/`after` (numer i daty), `changes` (każde zmienione pole, także zmienione przez nexo:
+  `requested: false`, np. data magazynowa lub termin), `numberingDate` (data, za którą idzie seria), `vat` (okres rejestru
+  VAT przed i po, uwagi dla księgowej), `chronologicalNumbers` (wolne numery serii, które nie łamią chronologii),
+  `linkedDocuments`, `booking`, `periodLock`, `nexoMessages` (informacje nexo, np. o zmianie rezerwacji numeru),
+  `warnings` (np. data nadal po dzisiejszej, data zakupu daleko od daty wystawienia).
+- Odmowa `400`, nic nie jest zapisane: nie FZ (KFZ: data korekty ustala też datę ujęcia korekty), anulowana, nie w PLN,
+  z numerem lub wysłanym statusem KSeF, z korektami, rozliczona (całkiem lub częściowo), z płatnością natychmiastową lub
+  przedpłatą, w księgowaniu lub zaksięgowana (`StatusKsiegowy` 3–5), data w okresie zablokowanym w nexo (stara albo nowa),
+  numer nexo spoza okresu poprawionej daty, przesunięcie daty magazynowej faktury z własnym dokumentem magazynowym, oraz
+  każda odmowa nexo (`MoznaZapisac`).
+- `validateOnly: true` → `200`: zmiana w pamięci, numer, który nada nexo, i walidacja nexo; numer zarezerwowany do
+  podglądu wraca do puli (`ZwolnijNumer`), nic nie jest zapisane.
+- Po zapisie numer, daty, termin płatności i rozrachunku są odczytane z bazy; wartość, której nexo nie zachował → `500`
+  z `notKept`. Faktura, która ma już żądane wartości → `200` z `changed: false` (bezpieczne ponowienie).
+- **VAT**: most podaje okres rejestru (miesiąc daty otrzymania) przed i po zmianie oraz to, co pokaże JPK_V7 (`DataZakupu`,
+  `DataWplywu`), ale nie rozstrzyga, czy potrzebna jest korekta JPK — to decyzja księgowej.
+- Klient sprawdza `GET /api/documents/capabilities` → `documentDates`, `documentDatesFields`.
+
 ### Faktura zakupu do PZ (`purchase-invoice/from-receipts`)
 
 `POST /api/documents/purchase-invoice/from-receipts` tworzy fakturę zakupu (FZ), która realizuje zapisane PZ jednego

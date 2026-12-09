@@ -812,6 +812,9 @@ public class DocumentsController : ControllerBase
     /// <c>update</c>); a bridge without the entry refuses the field (400).
     /// <c>purchaseInvoiceFromReceipts</c> lists the endpoint that creates a purchase invoice realizing saved PZ, and
     /// <c>purchaseInvoiceFromReceiptsOptions</c> its optional fields; a bridge without them has no such endpoint (404).
+    /// <c>documentDates</c> lists the document symbols <c>PUT {id}/dates</c> corrects (issue, receipt, purchase and due
+    /// dates, renumbered by Nexo into the corrected period), and <c>documentDatesFields</c> its body fields; a bridge
+    /// without them has no such endpoint (404).
     /// </remarks>
     [HttpGet("capabilities")]
     public ActionResult<ApiResponse<DocumentCapabilitiesDto>> GetCapabilities()
@@ -835,7 +838,9 @@ public class DocumentsController : ControllerBase
             RequestedPayment = RequestedPaymentRules.SupportedEndpoints,
             CustomerTradeCredit = CustomerTradeCreditRules.SupportedOperations,
             PurchaseInvoiceFromReceipts = PurchaseInvoiceFromReceiptsRules.SupportedEndpoints,
-            PurchaseInvoiceFromReceiptsOptions = PurchaseInvoiceFromReceiptsRules.SupportedOptions
+            PurchaseInvoiceFromReceiptsOptions = PurchaseInvoiceFromReceiptsRules.SupportedOptions,
+            DocumentDates = DocumentDatesRules.SupportedSymbols,
+            DocumentDatesFields = DocumentDatesRules.SupportedFields
         }));
     }
 
@@ -7474,6 +7479,75 @@ public class DocumentsController : ControllerBase
             DocumentPaymentTermsWriter.Status.NotFound => NotFound(response),
             DocumentPaymentTermsWriter.Status.NotAsExpected => Conflict(response),
             DocumentPaymentTermsWriter.Status.SaveFailed => StatusCode(500, response),
+            _ => BadRequest(response),
+        };
+    }
+
+    /// <summary>
+    /// Corrects the issue, receipt, purchase and due dates of a saved purchase invoice (FZ). When the receipt date moves
+    /// the invoice into another numbering period, Nexo renumbers it into that period's series (next number by its rules, or
+    /// <c>number</c>).
+    /// </summary>
+    /// <remarks>
+    /// Typed (<see cref="DocumentDatesWriter"/>), in one <c>ExecuteWithLockAsync</c>: SQL facts, checks, the change on the
+    /// business object, Nexo's own validation (<c>MoznaZapisac</c>) and one <c>Zapisz()</c>, then the read-back.
+    /// <c>expectedNumber</c> (the current number) is required to save. Refused (400, nothing saved): not an FZ, cancelled,
+    /// not PLN, with a KSeF number or a sent KSeF status, with corrections, settled (fully or in part), with an immediate
+    /// payment or a prepayment, booked or being booked, a date in Nexo's locked period, a receipt date before the issue
+    /// date, a number Nexo would give outside the corrected period, a warehouse date Nexo would move on an invoice with its
+    /// own stock document, and whatever Nexo refuses. 409: <c>expectedNumber</c> does not match. 200 with
+    /// <c>changed: false</c>: the invoice already has every requested value. 404, one message for both: no such document,
+    /// or one in a branch the API key was not granted. 500: <c>Zapisz()</c> threw (read the document before retrying), or
+    /// the invoice was saved but a requested value was not kept (<c>notKept</c>). The response states the VAT register
+    /// period before and after (<c>vat</c>); the bridge does not decide whether a JPK_V7 correction is needed.
+    /// </remarks>
+    [HttpPut("{id}/dates")]
+    [ProducesResponseType(typeof(ApiResponse<DocumentDatesDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<DocumentDatesDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<DocumentDatesDto>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<DocumentDatesDto>), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ApiResponse<DocumentDatesDto>), StatusCodes.Status500InternalServerError)]
+    public async Task<ActionResult<ApiResponse<DocumentDatesDto>>> ChangeDocumentDates(int id, [FromBody] DocumentDatesRequest request)
+    {
+        var invalid = DocumentDatesRules.CheckRequest(request, DateTime.Today);
+        if (invalid.Count > 0)
+        {
+            return BadRequest(ApiResponse<DocumentDatesDto>.Error("Invalid date correction; nothing was saved", invalid));
+        }
+
+        var grantedBranches = RequestBranch.Granted(User);
+        DocumentDatesWriter.Outcome outcome;
+        try
+        {
+            outcome = await _sferaService.ExecuteWithLockAsync(() =>
+                DocumentDatesWriter.Change(_sferaService.GetSfera(), id, request, grantedBranches, _logger));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[DocumentDates] {Id}: failed", id);
+            return StatusCode(500, ApiResponse<DocumentDatesDto>.Error(request.ValidateOnly
+                ? "Checking the date correction failed; nothing was saved"
+                : $"Correcting the dates failed; read GET /api/documents/{id} before trying again"));
+        }
+
+        if (outcome is null)
+        {
+            return StatusCode(500, ApiResponse<DocumentDatesDto>.Error("Error correcting the dates"));
+        }
+
+        var response = new ApiResponse<DocumentDatesDto>
+        {
+            Success = outcome.Status == DocumentDatesWriter.Status.Ok,
+            Data = outcome.Result,
+            Message = outcome.Message,
+            Errors = outcome.Errors,
+        };
+        return outcome.Status switch
+        {
+            DocumentDatesWriter.Status.Ok => Ok(response),
+            DocumentDatesWriter.Status.NotFound => NotFound(response),
+            DocumentDatesWriter.Status.NotAsExpected => Conflict(response),
+            DocumentDatesWriter.Status.SaveFailed or DocumentDatesWriter.Status.NotKept => StatusCode(500, response),
             _ => BadRequest(response),
         };
     }
