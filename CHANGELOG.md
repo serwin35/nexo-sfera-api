@@ -40,11 +40,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `UstawDostawceWedlugId` after the bridge resolved the NIP), supplier order, offer, KP/KW. An unknown id or a NIP with
   no card or several cards is now refused (400) before anything is saved; before, the endpoints logged it and went on
   without a contractor, or took the first card with the raw NIP. An id wins over a NIP. The unused
-  `WarehouseDocumentsController.SetContractor` is removed.
+  `WarehouseDocumentsController.SetContractor` is removed. Nexo's own `Ustaw*WedlugNIP` takes the NIP with or without
+  separators, but refuses any NIP several cards hold (even with one active) and does not see a `PL` prefix.
+- When Nexo refuses the resolved contractor on a sales invoice, WZ or PZ (`Ustaw*WedlugId` throws, e.g.
+  `NieUdaloSieUstawicPodmiotuException` for an inactive or blocked card), the document is refused (400) with Nexo's
+  message; the bridge no longer assigns `Dane.Podmiot` past the refusal. `customerNipNormalized` lists every converted
+  document endpoint.
 - `PUT` address on a main address held as lines (no details, or lines edited by hand, `Adres.LiniowyAktualny`):
-  writing details makes Nexo rewrite the lines from the details alone, so the whole address must be sent (street,
-  buildingNumber, city, postalCode, apartmentNumber if any) or the update is refused (400, the current lines in the
-  message). The replacement clears a stale apartment number and post office, and expects no apartment unless sent.
+  writing details makes Nexo rewrite the lines from the details alone, so the whole address must be sent
+  (buildingNumber, city, postalCode, and street, apartmentNumber, postOffice when the address has them; a village
+  address has no street) or the update is refused (400, the current lines in the message). The replacement clears a
+  stale street, apartment number and post office not sent, sets `LiniowyAktualny` to false before the country (a Polish
+  country on a lines-current address makes Nexo parse the details back from the old lines), and checks before the save
+  that Linia1-3 are what Nexo writes from the new details (`AdresFormatter.NaFormatPocztowy`, through reflection);
+  lines Nexo did not rewrite (address details filled in by hand) refuse the update (400).
+- `PUT` address takes `postOffice` (`AdresSzczegoly.Poczta`, up to 64 characters): a village whose post office is in
+  another town keeps it. It is written, checked before the save and read back like the other address fields.
 - `PUT phone`: a phone held only in `Podmiot.Telefon` (no phone contact holds it) is first kept as a secondary phone
   contact, since Nexo overwrites `Telefon` from the primary phone contact on save.
 - `PUT email` / `website`: a contact that differs only in case is the same contact (promoted, case kept); the checks

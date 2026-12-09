@@ -427,7 +427,8 @@ porównują `GET /api/customers/by-nip/{nip}`, kontrola duplikatu w `POST` i `PU
 - `POST`: NIP, który ma już jakakolwiek kartoteka (także nieaktywna), daje `409`; kartoteka dostaje NIP po normalizacji.
 - Dokumenty (FS, ZK, FZ, korekty bez oryginału, paragon imienny, zaliczkowa, VAT marża, WZ, PZ, ZD, oferta, KP/KW):
   kontrahent po `id` albo NIP-ie tą samą regułą; nieznane `id`, NIP bez kartoteki albo z kilkoma daje `400`, nic nie
-  jest zapisywane (wcześniej dokument szedł bez kontrahenta albo z pierwszą kartoteką).
+  jest zapisywane (wcześniej dokument szedł bez kontrahenta albo z pierwszą kartoteką). Gdy nexo odmówi ustawienia
+  znalezionego kontrahenta na FS, WZ lub PZ (np. nieaktywny albo zablokowany), dokument dostaje `400` z komunikatem nexo.
 - Kilka kartotek z jednym NIP-em nie zawsze jest duplikatem: gmina i jej jednostki mogą mieć wspólny NIP (Podmiot3 w
   KSeF). Przed dezaktywacją sprawdź, czy to ten sam nabywca.
 
@@ -449,11 +450,13 @@ curl -X PUT http://localhost:5000/api/customers/102480 \
   kartotece jako dodatkowy, nic nie jest kasowane. Telefon zapisany tylko w polu `Telefon` kartoteki (bez kontaktu) też
   zostaje jako dodatkowy kontakt. E-mail i strona różniące się tylko wielkością liter to ten sam kontakt. Pusta wartość:
   `400` (most nie czyści kontaktów).
-- `address`: główny adres, zmieniane są tylko wysłane pola. Kartoteka bez adresu głównego wymaga `city` i `postalCode`;
-  nowy adres dostaje kraj Polska, chyba że wysłano `country`. Adres trzymany w nexo liniami (bez szczegółów albo z
-  liniami poprawionymi ręcznie) da się tylko zastąpić w całości: `street`, `buildingNumber`, `city`, `postalCode` i
-  `apartmentNumber`, jeśli jest; inaczej `400` z obecnymi liniami w komunikacie (nexo przepisuje linie ze szczegółów,
-  więc niewysłana część adresu by zginęła).
+- `address`: główny adres, zmieniane są tylko wysłane pola (`street`, `buildingNumber`, `apartmentNumber`, `city`,
+  `postalCode`, `postOffice` — poczta, gdy jest w innej miejscowości — i `country`). Kartoteka bez adresu głównego
+  wymaga `city` i `postalCode`; nowy adres dostaje kraj Polska, chyba że wysłano `country`. Adres trzymany w nexo
+  liniami (bez szczegółów albo z liniami poprawionymi ręcznie) da się tylko zastąpić w całości: `buildingNumber`,
+  `city`, `postalCode` oraz `street`, `apartmentNumber` i `postOffice`, jeśli adres je ma (adres wiejski bez ulicy:
+  „Wysoka 12”); inaczej `400` z obecnymi liniami w komunikacie. Most sprawdza przed zapisem, czy nexo przepisał linie
+  z nowych szczegółów; jeśli nie (szczegóły adresu wypełniane ręcznie), `400` i nic nie jest zapisane.
 - `isActive: false` dezaktywuje kartotekę (w nexo wymaga uprawnienia „Aktywacja i dezaktywacja” klientów).
 - `nip`: zapisywany po normalizacji i tylko wtedy, gdy się zmienia; NIP innej kartoteki daje `409` z listą w `data`.
 - Każde zapisane pole most sprawdza na kartotece tuż przed `Zapisz()` (`400`, nic nie zapisane) i odczytuje z bazy po
