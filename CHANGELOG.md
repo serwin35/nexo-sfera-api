@@ -18,16 +18,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when Nexo does not keep it.
 - A KFZ needs the supplier's correcting invoice number and dates (`externalNumber`, `issueDate`, `receiptDate`); saving
   needs `expectedNumber` (409) and `expectedGrossChange` (KPZ: `expectedNetChange`) within `tolerance` (at most 0.05).
-  The expected change is compared with Nexo's VAT table (`Dokument.TabeleVat`), which must agree with the lines to 0.05.
+  The expected change is compared with Nexo's VAT table (`Dokument.TabeleVat`), which must agree with the lines to
+  max(0.05, 0.01 × changed lines).
 - KFZ and KSeF: `ksefNumber` or `outsideKsefReason`, one required. A correction in KSeF is always refused with where Nexo
   holds it and a pointer to the KSeF import (a manual KFZ has no KSeF number for JPK and a later import would duplicate
-  it); one outside KSeF is refused when the KSeF buffer holds the supplier's e-invoice with the same number.
+  it); one outside KSeF (`outsideKsefReason`: foreign supplier, issued before the supplier's KSeF date, exempt until
+  2027-01-01, KSeF failure) is refused when the KSeF buffer holds the supplier's e-invoice with the same number or cannot
+  be read, and warns when the supplier has a Polish NIP and the correction is dated from 2026-04-01.
 - Refused before Nexo: outside the key's branches (404), booked (`StatusKsiegowy` 3–5), locked period (the KFZ's warehouse
   date included), cancelled, not PLN, already corrected, an FZ whose PZ has a KPZ, a duplicate supplier correction number,
   a PZ linked with an FZ/KFZ (stricter than Nexo's lock on a KPZ linked with a purchase document,
   `ZablokujJesliJestHandlowy`), a price change on a discounted line or a gross document. Linked documents in other branches
   are counted, not named. After Nexo's calculation: goods not free on the warehouse day (`IloscWolna`), not left of the
-  delivery they came from (lots' `IloscWolna`, the delivery's `IloscDostepna`), or Nexo's shortages; lines not kept; the
+  delivery they came from (lots' `IloscWolna`, the delivery's `IloscDostepna`, all four read; the delivery found from
+  the PZ line either way of the realization), or Nexo's shortages; lines not kept; the
   expected change missed. A throw before `Zapisz()` answers 400 "nothing was saved".
 - **Breaking** for the KFZ route: the request body is `PurchaseCorrectionRequest`. A correction without a corrected FZ
   (`customerId`/`customerNIP`) is no longer made, and `correctionReason`, `dryRun`, `warehouseSymbol`,

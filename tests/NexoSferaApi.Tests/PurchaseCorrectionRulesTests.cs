@@ -28,7 +28,7 @@ public sealed class PurchaseCorrectionRulesTests
         OriginalDocumentId = 113535,
         ExpectedNumber = "FZ 2026/11/12",
         ExternalNumber = "KOR/12/2026",
-        OutsideKsefReason = "a correction of an invoice from before KSeF",
+        OutsideKsefReason = "a foreign supplier",
         IssueDate = new DateTime(2026, 12, 2),
         ReceiptDate = new DateTime(2026, 12, 3),
         ExpectedGrossChange = -246.00m,
@@ -156,8 +156,12 @@ public sealed class PurchaseCorrectionRulesTests
         inKsef.OutsideKsefReason = null;
         inKsef.KsefNumber = "5260250274-20261202-0A1B2C3D4E5F-AB";
 
-        Assert.StartsWith("ksefNumber or outsideKsefReason: required on a KFZ.",
-            Assert.Single(Rules.CheckRequest(neither, Rules.Kind.InvoiceCorrection, Today)));
+        var required = Assert.Single(Rules.CheckRequest(neither, Rules.Kind.InvoiceCorrection, Today));
+        Assert.StartsWith("ksefNumber or outsideKsefReason: required on a KFZ.", required);
+        Assert.Contains("a foreign supplier; a correction issued before the supplier's KSeF obligation date (historical " +
+                        "documents); a supplier exempt until 2027-01-01; a total KSeF failure. The accountant confirms the list",
+            required);
+        Assert.DoesNotContain("pre-KSeF invoice", required);
         Assert.StartsWith("ksefNumber, outsideKsefReason: one of them",
             Assert.Single(Rules.CheckRequest(both, Rules.Kind.InvoiceCorrection, Today)));
         Assert.StartsWith("outsideKsefReason: must not be empty",
@@ -201,17 +205,60 @@ public sealed class PurchaseCorrectionRulesTests
         var hidden = new Rules.KsefBufferEntry(302, "5260250274-20261202-0A1B2C3D4E5F-AC", "KOR/12/2026", 2, null, false);
         var other = new Rules.KsefBufferEntry(303, "5260250274-20261202-0A1B2C3D4E5F-AD", "KOR/11/2026", 2, null, true);
 
-        var (none, noWarning) = Rules.KsefBufferDuplicate(new[] { other }, "KOR/12/2026");
-        Assert.Null(none);
-        Assert.Null(noWarning);
-        var (named, _) = Rules.KsefBufferDuplicate(new[] { visible, other }, "KOR/12/2026");
-        Assert.Contains("is in Nexo's KSeF buffer (e-invoice 301, KSeF 5260250274-20261202-0A1B2C3D4E5F-AB)", named);
-        var (redacted, _) = Rules.KsefBufferDuplicate(new[] { hidden }, "KOR/12/2026");
+        Assert.Null(Rules.KsefBufferDuplicate(new[] { other }, "KOR/12/2026"));
+        Assert.Null(Rules.KsefBufferDuplicate(Array.Empty<Rules.KsefBufferEntry>(), "KOR/12/2026"));
+        Assert.Contains("is in Nexo's KSeF buffer (e-invoice 301, KSeF 5260250274-20261202-0A1B2C3D4E5F-AB)",
+            Rules.KsefBufferDuplicate(new[] { visible, other }, "KOR/12/2026"));
+        var redacted = Rules.KsefBufferDuplicate(new[] { hidden }, "KOR/12/2026");
         Assert.Contains("in a branch this API key cannot access", redacted);
         Assert.DoesNotContain("302", redacted);
-        var (unread, warning) = Rules.KsefBufferDuplicate(null, "KOR/12/2026");
-        Assert.Null(unread);
-        Assert.Contains("could not be read", warning);
+    }
+
+    [Fact]
+    public void AnUnreadableKsefBufferRefuses()
+    {
+        Assert.Equal("outsideKsefReason: Nexo's KSeF buffer could not be read, so whether the supplier's correction is in " +
+                     "KSeF cannot be checked; nothing was opened.",
+            Rules.KsefBufferDuplicate(null, "KOR/12/2026"));
+    }
+
+    [Theory]
+    [InlineData("5260250274", "2026-04-01", null, true)]
+    [InlineData("PL 526-025-02-74", null, "2026-12-02", true)]
+    [InlineData("5260250274", "2026-03-31", "2026-04-01", true)]
+    [InlineData("5260250274", "2026-03-31", "2026-03-31", false)]
+    [InlineData("DE123456789", "2026-12-02", "2026-12-02", false)]
+    [InlineData(null, "2026-12-02", "2026-12-02", false)]
+    [InlineData("", "2026-12-02", null, false)]
+    public void APolishSupplierOutsideKsefAfterAprilIsAWarning(string? nip, string? issue, string? receipt, bool warns)
+    {
+        DateTime? Day(string? text) => text == null ? null : DateTime.Parse(text, System.Globalization.CultureInfo.InvariantCulture);
+
+        var warning = Rules.KsefDateWarning(nip, Day(issue), Day(receipt));
+
+        if (warns)
+        {
+            Assert.StartsWith("The supplier has a Polish NIP and the correction is dated on or after 2026-04-01", warning);
+            Assert.Contains("unless the supplier is exempt until 2027-01-01 or KSeF failed", warning);
+        }
+        else
+        {
+            Assert.Null(warning);
+        }
+    }
+
+    [Theory]
+    [InlineData("5260250274", true)]
+    [InlineData("PL5260250274", true)]
+    [InlineData("pl 526 025 02 74", true)]
+    [InlineData("526-025-02-74", true)]
+    [InlineData("DE123456789", false)]
+    [InlineData("526025027", false)]
+    [InlineData("CZ5260250274", false)]
+    [InlineData(null, false)]
+    public void APolishNipIsTenDigitsOptionallyPrefixedPl(string? nip, bool polish)
+    {
+        Assert.Equal(polish, Rules.IsPolishNip(nip));
     }
 
     [Fact]
@@ -630,17 +677,65 @@ public sealed class PurchaseCorrectionRulesTests
             Assert.Single(Rules.CheckDeliveries(new[] { Need(issued) }, day)));
         Assert.Contains("was not found", Assert.Single(Rules.CheckDeliveries(new[] { Need() }, day)));
         Assert.Contains("came in 2 deliveries (88, 89)", Assert.Single(Rules.CheckDeliveries(new[] { Need(enough, enough with { DeliveryId = 89 }) }, day)));
-        Assert.Contains("could not be read", Assert.Single(Rules.CheckDeliveries(new[] { Need(unread) }, day)));
-        Assert.Equal(1m, (enough with { FreeOnDay = null, Left = 1m }).Lowest);
+        Assert.Contains("could not be read in full", Assert.Single(Rules.CheckDeliveries(new[] { Need(unread) }, day)));
+        Assert.Equal(1m, (enough with { Left = 1m }).Lowest);
+    }
+
+    [Fact]
+    public void EveryDeliveryFigureMustBeRead()
+    {
+        var day = new DateTime(2026, 12, 3);
+        var enough = new Rules.DeliveryStock(88, 5m, 4m, 6m, 4m);
+        Rules.DeliveryNeed Need(Rules.DeliveryStock delivery) => new(501, "BOOTS_43", "MG", 2m, new[] { delivery });
+
+        foreach (var partial in new[]
+                 {
+                     enough with { FreeOnDay = null },
+                     enough with { FreeAnyDay = null },
+                     enough with { LeftOnDay = null },
+                     enough with { Left = null },
+                 })
+        {
+            Assert.Null(partial.Lowest);
+            var error = Assert.Single(Rules.CheckDeliveries(new[] { Need(partial) }, day));
+            Assert.Contains("what is left of delivery 88 could not be read in full", error);
+            Assert.Contains("not read", error);
+            Assert.EndsWith("nothing was saved.", error);
+        }
+    }
+
+    [Fact]
+    public void AnFzLinesDeliveryIsFoundBothWays()
+    {
+        Rules.RealizationLink Pz(int? delivery) => new(true, delivery);
+        Rules.RealizationLink Other(int? delivery) => new(false, delivery);
+        var none = Array.Empty<Rules.RealizationLink>();
+
+        // A PZ line: its own delivery.
+        Assert.Equal(new[] { 88 }, Rules.DeliveryIds(88, none, none));
+        // An FZ line made from a PZ line (FZ from PZ).
+        Assert.Equal(new[] { 88 }, Rules.DeliveryIds(null, new[] { Pz(88) }, none));
+        // An FZ entered first, its PZ issued from it: the PZ line realizes the FZ line.
+        Assert.Equal(new[] { 88 }, Rules.DeliveryIds(null, none, new[] { Pz(88) }));
+        // Lines of other documents realizing the FZ line (e.g. its KFZ) do not count.
+        Assert.Empty(Rules.DeliveryIds(null, none, new[] { Other(91) }));
+        // Repeats count once; two PZ lines give two deliveries (refused by CheckDeliveries).
+        Assert.Equal(new[] { 88 }, Rules.DeliveryIds(null, new[] { Pz(88) }, new[] { Pz(88) }));
+        Assert.Equal(new[] { 88, 89 }, Rules.DeliveryIds(null, new[] { Pz(88) }, new[] { Pz(89), Pz(null) }));
     }
 
     [Fact]
     public void TheVatTableMustAgreeWithTheLinesToTheRounding()
     {
-        Assert.Null(Rules.CheckDocumentChange("gross", -246.00m, -246.05m));
-        Assert.Null(Rules.CheckDocumentChange("gross", -246.00m, -245.95m));
-        Assert.StartsWith("Nexo's VAT table puts the gross change at -246.06, its lines at -246.00",
-            Rules.CheckDocumentChange("gross", -246.00m, -246.06m));
+        Assert.Null(Rules.CheckDocumentChange("gross", -246.00m, -246.05m, 1));
+        Assert.Null(Rules.CheckDocumentChange("gross", -246.00m, -245.95m, 5));
+        Assert.StartsWith("Nexo's VAT table puts the gross change at -246.06, its lines at -246.00: more than 0.05 apart (5 changed line(s))",
+            Rules.CheckDocumentChange("gross", -246.00m, -246.06m, 5));
+
+        // A grosz per changed line above five lines.
+        Assert.Null(Rules.CheckDocumentChange("gross", -246.00m, -246.12m, 12));
+        Assert.StartsWith("Nexo's VAT table puts the gross change at -246.13, its lines at -246.00: more than 0.12 apart (12 changed line(s))",
+            Rules.CheckDocumentChange("gross", -246.00m, -246.13m, 12));
     }
 
     [Fact]

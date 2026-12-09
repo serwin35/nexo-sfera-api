@@ -53,10 +53,24 @@ public static class PurchaseCorrectionRules
     public const int MaxKsefNumberLength = 64;
     public const int MaxOutsideKsefReasonLength = 500;
 
+    /// <summary>
+    /// Reasons a supplier's correction can be outside KSeF, as the bridge states them (the accountant confirms the list). A
+    /// domestic supplier under KSeF issues the correction in KSeF even when the corrected invoice was outside it.
+    /// </summary>
+    public const string OutsideKsefReasons = "a foreign supplier; a correction issued before the supplier's KSeF obligation " +
+                                             "date (historical documents); a supplier exempt until 2027-01-01; a total KSeF " +
+                                             "failure. The accountant confirms the list";
+
+    /// <summary>From this day KSeF binds every domestic VAT taxpayer but the ones exempt until 2027-01-01.</summary>
+    public static readonly DateTime KsefMandatoryFrom = new(2026, 4, 1);
+
     /// <summary>The most the expected change may be off: grosz rounding, not a different amount.</summary>
     public const decimal MaxTolerance = 0.05m;
 
-    /// <summary>How far Nexo's VAT table may be from the sum of the line differences (rounding per rate).</summary>
+    /// <summary>
+    /// How far Nexo's VAT table may be from the sum of the line differences at least (rounding per rate); a grosz more per
+    /// changed line above five lines (<see cref="CheckDocumentChange"/>).
+    /// </summary>
     public const decimal MaxRounding = 0.05m;
 
     /// <summary><c>PurchaseCorrectionDto.ChangeSource</c>: the change comes from Nexo's VAT table.</summary>
@@ -222,7 +236,7 @@ public static class PurchaseCorrectionRules
         {
             errors.Add("ksefNumber or outsideKsefReason: required on a KFZ. A supplier's correction in KSeF is imported from " +
                        "KSeF, not entered here (send its ksefNumber to see where it is in Nexo); one outside KSeF states why in " +
-                       "outsideKsefReason (e.g. a correction of a pre-KSeF invoice, a foreign supplier).");
+                       $"outsideKsefReason ({OutsideKsefReasons}).");
         }
         else if (ksef != null && string.IsNullOrWhiteSpace(ksef))
         {
@@ -872,23 +886,56 @@ public static class PurchaseCorrectionRules
     /// What is left of the delivery a line's goods came from, base unit: the sum over its lots of <c>IloscWolna</c> at the
     /// end of the warehouse day (<paramref name="FreeOnDay"/>) and with no date (<paramref name="FreeAnyDay"/>; receipts up
     /// to the day, issues and reservations of any day), and <c>IloscDostepna</c> of the delivery at the end of the day and
-    /// after every movement. Null: not read (no lots, or Nexo did not answer).
+    /// after every movement. Null: not read (no lots, or Nexo did not answer), which refuses.
     /// </summary>
     public sealed record DeliveryStock(int DeliveryId, decimal? FreeOnDay, decimal? FreeAnyDay, decimal? LeftOnDay, decimal? Left)
     {
-        /// <summary>The lowest of the values read; null when none was.</summary>
-        public decimal? Lowest
-        {
-            get
-            {
-                var read = new[] { FreeOnDay, FreeAnyDay, LeftOnDay, Left }.Where(v => v.HasValue).Select(v => v!.Value).ToList();
-                return read.Count == 0 ? null : read.Min();
-            }
-        }
+        /// <summary>The lowest of the four; null unless all four were read (fail closed).</summary>
+        public decimal? Lowest =>
+            FreeOnDay is decimal freeOnDay && FreeAnyDay is decimal freeAnyDay && LeftOnDay is decimal leftOnDay && Left is decimal left
+                ? Math.Min(Math.Min(freeOnDay, freeAnyDay), Math.Min(leftOnDay, left))
+                : null;
     }
 
     /// <summary>A corrected line that takes goods out (base unit) and the deliveries its goods came from.</summary>
     public sealed record DeliveryNeed(int PositionId, string? ProductSymbol, string? Warehouse, decimal TakenOut, IReadOnlyList<DeliveryStock> Deliveries);
+
+    /// <summary>
+    /// A line Nexo's realization records link with the corrected position: whether it is a PZ line, and its delivery
+    /// (<c>PozycjaDokumentu.Przyjecie</c>), null when it has none.
+    /// </summary>
+    public sealed record RealizationLink(bool ReceiptLine, int? DeliveryId);
+
+    /// <summary>
+    /// The deliveries a corrected position's goods came from, without repeats: its own (a PZ line), those of the lines it
+    /// realizes (<c>PozycjeRealizowane</c>: the PZ lines an FZ line was made from) and those of the PZ lines that realize it
+    /// (<c>PozycjeRealizujace</c>: an FZ entered first and its PZ issued from it). Realizing lines of other documents count
+    /// for nothing.
+    /// </summary>
+    public static List<int> DeliveryIds(int? ownDelivery, IEnumerable<RealizationLink> realized, IEnumerable<RealizationLink> realizing)
+    {
+        var ids = new List<int>();
+        void Add(int? delivery)
+        {
+            if (delivery is int id && !ids.Contains(id))
+            {
+                ids.Add(id);
+            }
+        }
+
+        Add(ownDelivery);
+        foreach (var line in realized)
+        {
+            Add(line.DeliveryId);
+        }
+
+        foreach (var line in realizing.Where(l => l.ReceiptLine))
+        {
+            Add(line.DeliveryId);
+        }
+
+        return ids;
+    }
 
     /// <summary>
     /// Goods a line takes out leave the delivery they came from: exactly one delivery must be found and what is left of it,
@@ -920,7 +967,10 @@ public static class PurchaseCorrectionRules
             var delivery = need.Deliveries[0];
             if (delivery.Lowest is not decimal lowest)
             {
-                errors.Add($"{name}: what is left of delivery {delivery.DeliveryId} could not be read; nothing was saved.");
+                errors.Add($"{name}: what is left of delivery {delivery.DeliveryId} could not be read in full (free on the day " +
+                           $"{Maybe(delivery.FreeOnDay)}, any day {Maybe(delivery.FreeAnyDay)}, left on the day " +
+                           $"{Maybe(delivery.LeftOnDay)}, left {Maybe(delivery.Left)}; a delivery with no lots gives no free " +
+                           "quantity), so the bridge cannot check the goods taken out; nothing was saved.");
             }
             else if (need.TakenOut > lowest)
             {
@@ -937,13 +987,18 @@ public static class PurchaseCorrectionRules
 
     /// <summary>
     /// The document's change (Nexo's VAT table, what the VAT register takes) against the sum of the line differences: more
-    /// than <see cref="MaxRounding"/> apart refuses, since which one Nexo books is then not clear. Null when they agree.
+    /// than the larger of <see cref="MaxRounding"/> and a grosz per changed line apart refuses, since which one Nexo books
+    /// is then not clear. Null when they agree.
     /// </summary>
-    public static string? CheckDocumentChange(string what, decimal linesChange, decimal documentChange) =>
-        Math.Abs(Money2(documentChange) - Money2(linesChange)) <= MaxRounding
+    public static string? CheckDocumentChange(string what, decimal linesChange, decimal documentChange, int changedLines)
+    {
+        var allowed = Math.Max(MaxRounding, 0.01m * Math.Max(changedLines, 0));
+        return Math.Abs(Money2(documentChange) - Money2(linesChange)) <= allowed
             ? null
             : $"Nexo's VAT table puts the {what} change at {Money(documentChange)}, its lines at {Money(linesChange)}: more than " +
-              $"{Money(MaxRounding)} apart, so which one the VAT register takes is not clear. Nothing was saved.";
+              $"{Money(allowed)} apart ({changedLines} changed line(s)), so which one the VAT register takes is not clear. " +
+              "Nothing was saved.";
+    }
 
     /// <summary>
     /// The change Nexo calculated against the expected one within the tolerance (default 0.00): the difference (Nexo minus
@@ -1038,13 +1093,15 @@ public static class PurchaseCorrectionRules
 
     /// <summary>
     /// With <c>outsideKsefReason</c>: an e-invoice of the supplier in Nexo's KSeF buffer with the same number (spaces and case
-    /// ignored) refuses; named only when the key may see its branch. A buffer that cannot be read is a warning.
+    /// ignored) refuses; named only when the key may see its branch. A buffer that cannot be read refuses as well (fail
+    /// closed). Null when the buffer holds no such e-invoice.
     /// </summary>
-    public static (string? Refusal, string? Warning) KsefBufferDuplicate(IReadOnlyList<KsefBufferEntry>? supplierEntries, string? externalNumber)
+    public static string? KsefBufferDuplicate(IReadOnlyList<KsefBufferEntry>? supplierEntries, string? externalNumber)
     {
         if (supplierEntries == null)
         {
-            return (null, "Nexo's KSeF buffer could not be read, so whether the supplier's correction is in KSeF was not checked.");
+            return "outsideKsefReason: Nexo's KSeF buffer could not be read, so whether the supplier's correction is in KSeF " +
+                   "cannot be checked; nothing was opened.";
         }
 
         var wanted = NormalizeNumber(externalNumber);
@@ -1053,16 +1110,48 @@ public static class PurchaseCorrectionRules
             : supplierEntries.Where(e => NormalizeNumber(e.Number) == wanted).ToList();
         if (matches.Count == 0)
         {
-            return (null, null);
+            return null;
         }
 
         var visible = matches.Where(m => m.Visible).ToList();
-        return (visible.Count > 0
+        return visible.Count > 0
             ? $"outsideKsefReason: the supplier's correction {externalNumber!.Trim()} is in Nexo's KSeF buffer " +
               $"({string.Join(", ", visible.Select(e => $"e-invoice {e.Id}, KSeF {e.KsefNumber ?? "?"}"))}); import it from KSeF " +
               "instead of entering it by hand. Nothing was opened."
             : "outsideKsefReason: an e-invoice of the supplier with this number is in Nexo's KSeF buffer in a branch this API " +
-              "key cannot access; import it from KSeF instead of entering it by hand. Nothing was opened.", null);
+              "key cannot access; import it from KSeF instead of entering it by hand. Nothing was opened.";
+    }
+
+    /// <summary>
+    /// A correction said to be outside KSeF from a supplier with a Polish NIP, dated (issue or receipt) on or after
+    /// <see cref="KsefMandatoryFrom"/>: a warning, since such a supplier issues its corrections in KSeF unless exempt or
+    /// KSeF failed. Null otherwise.
+    /// </summary>
+    public static string? KsefDateWarning(string? supplierNip, DateTime? issueDate, DateTime? receiptDate)
+    {
+        var dated = new[] { issueDate, receiptDate }.Where(d => d.HasValue).Select(d => d!.Value.Date).ToList();
+        if (!IsPolishNip(supplierNip) || !dated.Any(d => d >= KsefMandatoryFrom))
+        {
+            return null;
+        }
+
+        return $"The supplier has a Polish NIP and the correction is dated on or after {Day(KsefMandatoryFrom)}, when KSeF binds " +
+               "domestic suppliers: it should be in KSeF unless the supplier is exempt until 2027-01-01 or KSeF failed. Check " +
+               "outsideKsefReason with the accountant.";
+    }
+
+    /// <summary>
+    /// A Polish NIP: ten digits, optionally prefixed "PL" (spaces and dashes ignored). Another country prefix is not.
+    /// </summary>
+    public static bool IsPolishNip(string? nip)
+    {
+        var key = new string((nip ?? string.Empty).Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray());
+        if (key.StartsWith("PL", StringComparison.Ordinal))
+        {
+            key = key[2..];
+        }
+
+        return key.Length == 10 && key.All(char.IsAsciiDigit);
     }
 
     /// <summary>Warnings that do not refuse.</summary>

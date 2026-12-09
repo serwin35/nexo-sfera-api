@@ -332,8 +332,8 @@ public static class PurchaseCorrectionWriter
             errors.Add(Rules.NoVatTable);
         }
         else if (result.ChangeSource == Rules.VatTableSource && (kind == Rules.Kind.InvoiceCorrection
-                     ? Rules.CheckDocumentChange("gross", result.LinesGrossChange, result.GrossChange)
-                     : Rules.CheckDocumentChange("net", result.LinesNetChange, result.NetChange)) is { } apart)
+                     ? Rules.CheckDocumentChange("gross", result.LinesGrossChange, result.GrossChange, ChangedLines(result))
+                     : Rules.CheckDocumentChange("net", result.LinesNetChange, result.NetChange, ChangedLines(result))) is { } apart)
         {
             errors.Add(apart);
         }
@@ -631,21 +631,39 @@ public static class PurchaseCorrectionWriter
         return (needs, deliveryNeeds);
     }
 
+    /// <summary>Lines whose value the correction changes (a grosz of rounding each between the VAT table and the lines).</summary>
+    private static int ChangedLines(PurchaseCorrectionDto result) => result.Lines.Count(l => l.GrossChange != 0m || l.NetChange != 0m);
+
     /// <summary>
-    /// The deliveries a corrected position's goods came from (<c>PozycjaDokumentu.Przyjecie</c>): its own (a PZ line) and
-    /// those of the lines it realizes (<c>PozycjeRealizowane</c>: the PZ lines of an FZ line), each with its line's warehouse.
+    /// The deliveries a corrected position's goods came from (<c>PozycjaDokumentu.Przyjecie</c>), each with its line's
+    /// warehouse: its own (a PZ line), those of the lines it realizes (<c>PozycjeRealizowane</c>: the PZ lines an FZ line
+    /// was made from) and those of the PZ lines that realize it (<c>PozycjeRealizujace</c>: an FZ entered first, its PZ
+    /// issued from it). Which ones count is <see cref="Rules.DeliveryIds"/>.
     /// </summary>
     private static List<(Przyjecie Delivery, Magazyn? Warehouse)> DeliveriesOf(PozycjaDokumentu original)
     {
-        var sources = new List<PozycjaDokumentu> { original };
-        sources.AddRange(SdkMember.Read(
+        var realized = SdkMember.Read(
             () => original.PozycjeRealizowane.Select(r => r.PozycjaRealizowana).Where(p => p != null).ToList(),
-            new List<PozycjaDokumentu>()));
-        return sources
-            .Select(p => (Delivery: SdkMember.Read(() => p.Przyjecie, (Przyjecie?)null), Warehouse: SdkMember.Read(() => p.Magazyn ?? p.Dokument.Magazyn, (Magazyn?)null)))
-            .Where(d => d.Delivery != null)
-            .GroupBy(d => d.Delivery!.Id)
-            .Select(g => (g.First().Delivery!, g.First().Warehouse))
+            new List<PozycjaDokumentu>());
+        var realizing = SdkMember.Read(
+            () => original.PozycjeRealizujace.Select(r => r.PozycjaRealizujaca).Where(p => p != null).ToList(),
+            new List<PozycjaDokumentu>());
+
+        var lines = new List<PozycjaDokumentu> { original };
+        lines.AddRange(realized);
+        lines.AddRange(realizing);
+        var found = lines
+            .Select(p => (Line: p, Delivery: SdkMember.Read(() => p.Przyjecie, (Przyjecie?)null)))
+            .ToList();
+        int? DeliveryOf(PozycjaDokumentu line) => found.First(f => ReferenceEquals(f.Line, line)).Delivery?.Id;
+        Rules.RealizationLink Link(PozycjaDokumentu line) => new(
+            SdkMember.Text(() => line.Dokument.Symbol) == Rules.CorrectedSymbol(Rules.Kind.ReceiptCorrection),
+            DeliveryOf(line));
+
+        var ids = Rules.DeliveryIds(DeliveryOf(original), realized.Select(Link), realizing.Select(Link));
+        return ids
+            .Select(id => found.First(f => f.Delivery?.Id == id))
+            .Select(f => (f.Delivery!, SdkMember.Read(() => f.Line.Magazyn ?? f.Line.Dokument.Magazyn, (Magazyn?)null)))
             .ToList();
     }
 
@@ -1041,9 +1059,16 @@ public static class PurchaseCorrectionWriter
             ? new List<Rules.KsefBufferEntry>()
             : KsefBuffer(sfera, grantedBranches, e => (supplierId != null && e.PodmiotId == supplierId)
                                                       || (hasNip && (e.NIPSprzedawcy == digits || e.NIPSprzedawcy == nip)));
-        var (refusal, warning) = Rules.KsefBufferDuplicate(entries, request.ExternalNumber);
-        if (refusal != null) checks.Add(refusal);
-        if (warning != null) result.Warnings.Add(warning);
+        if (Rules.KsefBufferDuplicate(entries, request.ExternalNumber) is { } refusal)
+        {
+            checks.Add(refusal);
+        }
+
+        if (Rules.KsefDateWarning(nip, request.IssueDate, request.ReceiptDate) is { } dated)
+        {
+            result.Warnings.Add(dated);
+        }
+
         return checks;
     }
 

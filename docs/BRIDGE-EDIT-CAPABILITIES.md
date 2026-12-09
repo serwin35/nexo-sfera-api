@@ -301,7 +301,10 @@ Both endpoints take the same body (`PurchaseCorrectionRequest`) and answer `Purc
   moves; `expectedGrossChange` (negative when the supplier owes us) is required to save. KPZ: `issueDate`;
   `expectedNetChange` is required to save; the KFZ fields are refused.
 - KFZ and KSeF, one of two, required: `ksefNumber` (the supplier's correction is in KSeF) or `outsideKsefReason` (why it
-  is not: a correction of a pre-KSeF invoice, a foreign supplier; up to 500 characters, logged and echoed). A correction
+  is not, up to 500 characters, logged and echoed). Reasons that hold: a foreign supplier; a correction issued before the
+  supplier's KSeF obligation date (historical documents); a supplier exempt until 2027-01-01; a total KSeF failure. The
+  accountant confirms the list. A domestic supplier under KSeF issues the correction in KSeF even when the corrected
+  invoice was outside it, so "the original was outside KSeF" is not a reason. A correction
   with a `ksefNumber` is **always refused**: a KFZ entered by hand carries no KSeF number for JPK, and Nexo's KSeF import
   (which matches by KSeF number) would later make a second KFZ. The refusal says where Nexo holds the number (a document
   with `NumerKSeFDokumentu.Numer`, an e-invoice in the KSeF buffer `DokumentElektroniczny` with its processing status;
@@ -309,8 +312,9 @@ Both endpoints take the same body (`PurchaseCorrectionRequest`) and answer `Purc
   yet: `POST /api/ksef/receive/{ksefNumber}`). `Dokument.NumerKSeFDokumentu` has a setter, but that Nexo's import would
   then match a KFZ entered by hand is not provable from the SDK, so the bridge does not set it. Owner and accountant may
   relax this later. With `outsideKsefReason`, an e-invoice of the supplier (`PodmiotId` or `NIPSprzedawcy`) in the KSeF
-  buffer with the same number (`NumerDokumentu`, spaces and case ignored) refuses; a buffer that cannot be read is a
-  warning.
+  buffer with the same number (`NumerDokumentu`, spaces and case ignored) refuses, and so does a buffer that cannot be
+  read (fail closed). A supplier with a Polish NIP (ten digits, optionally `PL`) and a correction issued or received on or
+  after 2026-04-01 is a warning: it should be in KSeF unless exempt or KSeF failed.
 - `items[]`: `originalPositionId` with `quantityCorrection` (the change: -2 takes two back) and/or `priceNetCorrection`
   (the net unit price after). A product swap ("korekta asortymentowa"): the replaced position goes to 0 in the same
   request, and a line with `replacesPositionId`, `productId` or `productSymbol`, `quantityCorrection` (its quantity) and
@@ -341,14 +345,17 @@ when the setting cannot be read for the unsaved correction); any line Nexo did n
 line's unit/VAT/warehouse, a line Nexo added on its own, an unrequested position changed); goods taken out that are not
 free on the warehouse day or later (`IMagazynier.IloscWolna` per product at the end of the day and with no date, the lower
 counts) or that Nexo reports missing (`IBraki`); goods a line takes out that are not left of **the delivery they came
-from** (see below); a KFZ with no VAT table, or a VAT table more than 0.05 from the sum of the line differences; the
+from** (see below); a KFZ with no VAT table, or a VAT table more than max(0.05, 0.01 × changed lines) from the sum of
+the line differences; the
 change against `expectedGrossChange`/`expectedNetChange` beyond `tolerance`; a branch other than the corrected
 document's; `MoznaZapisac` false (Nexo's messages). Anything that throws before `Zapisz()` (`Przelicz` included) answers
 400 "nothing was saved". After the save the lines are read back from the database: a difference answers 500 (`NotKept`)
 with the saved id and number. A `Zapisz()` that throws is not retried (500).
 
 The delivery check: lowering a quantity takes goods back out of the corrected line's own delivery
-(`PozycjaDokumentu.Przyjecie` of the PZ line; for a KFZ, of the PZ line the FZ line realizes, `PozycjeRealizowane`).
+(`PozycjaDokumentu.Przyjecie` of the PZ line; for a KFZ, of the PZ line the FZ line was made from,
+`PozycjeRealizowane`, or of the PZ line issued from the FZ line when the FZ was entered first, `PozycjeRealizujace` whose
+document is a PZ).
 Exactly one delivery must be found (none or several: refused, correct it in Nexo), and the quantity (base unit) must not
 exceed the lowest of: the sum over its lots (`Przyjecie.Partie`) of `IloscWolna(day, Partia, Magazyn)` at the end of the
 warehouse day and with no date (receipts up to the day, issues and reservations of any day, so the days from the
@@ -357,7 +364,8 @@ date (what is left after every movement). Otherwise Nexo would move earlier issu
 
 Money: the expected change is compared with the document's change, the sums of Nexo's VAT table (`Dokument.TabeleVat`:
 `WartoscNetto`, `WartoscVat`, `WartoscBrutto` per rate, what the VAT register takes; `changeSource: "TabeleVat"`). The
-sum of the line differences (`linesNetChange`, `linesVatChange`, `linesGrossChange`) must agree with it to 0.05. A KPZ
+sum of the line differences (`linesNetChange`, `linesVatChange`, `linesGrossChange`) must agree with it to 0.05, or a
+grosz per changed line when more than five lines change (rounding per line against rounding per rate). A KPZ
 with no VAT table uses the lines (`changeSource: "lines"`).
 
 The response states, line by line, quantity, net price, net, VAT and gross before and after and the change, the document
@@ -393,12 +401,15 @@ to be outside KSeF).
   PozycjaKorekty)` ("cena netto lub brutto" by the document's calculation; gross documents are refused); a line Nexo
   filled itself gets `Cena.NettoPrzedRabatem` set (a second call would add a second line). The read-back checks
   `Cena.NettoPoRabacie`.
-- Whether `Dokument.TabeleVat` holds the correction's change (not the state after it) and is filled by `Przelicz()`
-  before the save. If it holds the state after it, the 0.05 check against the lines refuses; if it is empty, a KFZ is
-  refused. The first `validateOnly` shows which.
+- `Dokument.TabeleVat` on a correction holds the change and is filled by `Przelicz()` before the save [IL]: `Przelicz`
+  writes the VAT summary into the document (`DokumentPart.PrzepiszTabeleDoDokumentu(Dokument, IZestawienieVAT)`,
+  InsERT.Moria.Logistyka), and the SDK sample `Przyklady/DaneArchiwalne/DaneArchiwalneInsertNexo.cs` (lines 565–692)
+  takes a correction's `NettoKorekta`/`VatKorekta`/`BruttoKorekta` from `TabeleVat.WartoscNetto`/`WartoscVat`/
+  `WartoscBrutto`. Not yet seen at runtime: the first `validateOnly` shows `changeSource: "TabeleVat"` and the table.
 - That a manual KFZ with `NumerKSeFDokumentu` set would be matched by Nexo's KSeF import: not provable, hence the refusal.
-- The delivery of an FZ line: through its PZ line (`PozycjeRealizowane`) or its own `Przyjecie`; an FZ that realizes no PZ
-  line is refused when it takes goods out. Lot-level `IloscWolna(DateTime?, Partia, Magazyn)` and delivery-level
+- The delivery of an FZ line: through its PZ line both ways (`PozycjeRealizowane` for an FZ made from a PZ,
+  `PozycjeRealizujace` for a PZ issued from the FZ) or its own `Przyjecie`; an FZ line with no PZ line either way is
+  refused when it takes goods out, and so is any of the four stock figures that cannot be read. Lot-level `IloscWolna(DateTime?, Partia, Magazyn)` and delivery-level
   `IloscDostepna(DateTime?, Przyjecie, Magazyn)` are documented but never ran here.
 - Whether a KFZ of an FZ realizing a PZ makes a KPZ itself on save, and on which day; the bridge states the
   `DataMagazynowa` (with `SynchronizacjaDatyMagazynowej = Brak`) as the sales corrections do. The stock checks assume it

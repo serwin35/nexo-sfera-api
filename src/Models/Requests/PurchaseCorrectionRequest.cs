@@ -34,9 +34,12 @@ public class PurchaseCorrectionRequest
     public string? KsefNumber { get; set; }
 
     /// <summary>
-    /// KFZ: why the supplier's correction is not in KSeF (e.g. a correction of a pre-KSeF invoice, a foreign supplier), up
-    /// to 500 characters. The KFZ is then refused when Nexo's KSeF buffer holds an e-invoice of the supplier with the same
-    /// number. One of this and <see cref="KsefNumber"/> is required on a KFZ; refused on a KPZ.
+    /// KFZ: why the supplier's correction is not in KSeF, up to 500 characters: a foreign supplier; a correction issued
+    /// before the supplier's KSeF obligation date (historical documents); a supplier exempt until 2027-01-01; a total KSeF
+    /// failure (the accountant confirms the list). A domestic supplier under KSeF issues the correction in KSeF even when the
+    /// corrected invoice was outside it. The KFZ is refused when Nexo's KSeF buffer holds an e-invoice of the supplier with
+    /// the same number, or cannot be read; a supplier with a Polish NIP and a correction dated from 2026-04-01 is a warning.
+    /// One of this and <see cref="KsefNumber"/> is required on a KFZ; refused on a KPZ.
     /// </summary>
     public string? OutsideKsefReason { get; set; }
 

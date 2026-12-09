@@ -942,7 +942,7 @@ w całości albo wcale i odczytują pozycje przed zapisem i po nim. Szczegóły,
   "originalDocumentId": 113535,
   "expectedNumber": "FZ 2026/11/12",
   "externalNumber": "KOR/12/2026",
-  "outsideKsefReason": "korekta faktury sprzed KSeF",
+  "outsideKsefReason": "dostawca zagraniczny",
   "issueDate": "2026-12-02",
   "receiptDate": "2026-12-03",
   "expectedGrossChange": -253.38,
@@ -965,8 +965,11 @@ w całości albo wcale i odczytują pozycje przed zapisem i po nim. Szczegóły,
 - KFZ i KSeF: wymagane jedno z dwóch. `ksefNumber` (korekta jest w KSeF) → zawsze `400`: korekty z KSeF nie wpisuje się
   ręcznie (bez numeru KSeF w JPK, a późniejszy import z KSeF zrobiłby drugą KFZ); odpowiedź mówi, gdzie nexo ją ma
   (dokument z tym numerem KSeF, bufor KSeF) i odsyła do importu (Subiekt albo `POST /api/ksef/inbox/{id}/import`).
-  `outsideKsefReason` (dlaczego korekty nie ma w KSeF, np. korekta faktury sprzed KSeF, dostawca zagraniczny) → odmowa,
-  gdy w buforze KSeF jest e-faktura dostawcy z tym samym numerem.
+  `outsideKsefReason` mówi, dlaczego korekty nie ma w KSeF: dostawca zagraniczny; korekta wystawiona przed datą
+  obowiązku KSeF dostawcy (dokumenty historyczne); dostawca zwolniony do 1.01.2027; całkowita awaria KSeF. Listę
+  potwierdza księgowa. Dostawca krajowy objęty KSeF wystawia korektę w KSeF także wtedy, gdy korygowana faktura była poza
+  nim. Odmowa, gdy w buforze KSeF jest e-faktura dostawcy z tym samym numerem albo bufora nie da się odczytać;
+  ostrzeżenie, gdy dostawca ma polski NIP, a korekta ma datę wystawienia lub otrzymania od 1.04.2026.
 - Odmowa przed nexo (nic nie jest otwierane): dokument spoza oddziałów klucza (`404`), inny typ, anulowany, nie w PLN,
   zaksięgowany (status księgowy 3–5), już korygowany, w okresie zablokowanym; data magazynowa KFZ w okresie
   zablokowanym; FZ, której PZ ma KPZ; numer korekty dostawcy już na innej KFZ albo w buforze KSeF; PZ powiązana z FZ
@@ -976,8 +979,9 @@ w całości albo wcale i odczytują pozycje przed zapisem i po nim. Szczegóły,
 - Odmowa po przeliczeniu przez nexo (nic nie jest zapisane): data korekty w okresie zablokowanym, pozycja inna niż
   w żądaniu, towar do zdjęcia niewolny w dniu magazynowym (`IloscWolna`) albo braki nexo, towar, którego nie zostało
   już w dostawie, z której przyszedł (PZ korygowanej pozycji: `IloscWolna` partii i `IloscDostepna` przyjęcia, od dnia
-  magazynowego do dziś), KFZ bez tabeli VAT albo z tabelą VAT różną od sumy pozycji o więcej niż 0.05, zmiana kwoty
-  poza tolerancją, błędy nexo (`MoznaZapisac`).
+  magazynowego do dziś; odmowa także, gdy któregokolwiek z tych czterech stanów nie da się odczytać), KFZ bez tabeli VAT
+  albo z tabelą VAT różną od sumy pozycji o więcej niż 0.05 (przy ponad 5 zmienionych pozycjach o grosz na pozycję),
+  zmiana kwoty poza tolerancją, błędy nexo (`MoznaZapisac`).
 - `validateOnly: true` → `200` bez zapisu i bez rezerwacji numeru: pozycje przed i po, zmiana dokumentu (tabela VAT,
   `changeSource`) i suma zmian pozycji, VAT wg stawek, numer przewidywany, data ujęcia korekty, stany i dostawy,
   komunikaty nexo i ostrzeżenia. Zapis → `201`.
