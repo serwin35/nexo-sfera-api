@@ -129,12 +129,20 @@ public static class CustomerUpdater
 
         if (request.IsActive is { } active && dane.Aktywny != active) Set(errors, "isActive", () => dane.Aktywny = active);
 
-        if (emailKind != null) SetPrimaryContact(errors, "email", dane, emailKind, request.Email!.Trim());
-        if (phoneKind != null) SetPrimaryContact(errors, "phone", dane, phoneKind, request.Phone!.Trim());
-        if (websiteKind != null) SetPrimaryContact(errors, "website", dane, websiteKind, request.Website!.Trim());
+        // E-mail and website: a contact differing only in case is the same one. Phones compare exactly, as before.
+        if (emailKind != null) SetPrimaryContact(errors, "email", dane, emailKind, request.Email!.Trim(), StringComparison.OrdinalIgnoreCase);
+        if (phoneKind != null)
+        {
+            // A phone held only in Podmiot.Telefon (no phone contact holds it) would be overwritten on save
+            // (PodmiotPart.AktualizujTelefon copies the primary phone contact there): kept as a secondary phone contact.
+            var legacyPhone = SdkMember.Text(() => dane.Telefon);
+            SetPrimaryContact(errors, "phone", dane, phoneKind, request.Phone!.Trim(), StringComparison.Ordinal, legacyPhone);
+        }
 
-        var createsAddress = false;
-        if (request.Address != null) createsAddress = ApplyAddress(sfera, podmiot, request.Address, country, errors);
+        if (websiteKind != null) SetPrimaryContact(errors, "website", dane, websiteKind, request.Website!.Trim(), StringComparison.OrdinalIgnoreCase);
+
+        var addressBefore = CustomerUpdateRules.AddressState.Details;
+        if (request.Address != null) addressBefore = ApplyAddress(sfera, podmiot, request.Address, country, errors);
 
         // Merchant credit, typed: set and checked as the card holds it before the save.
         if (request.AllowTradeCredit is { } allowTradeCredit)
@@ -156,7 +164,7 @@ public static class CustomerUpdater
         if (errors.Count > 0) return Refused(outcome);
 
         // Every written value as the card holds it after all changes, last before the save.
-        outcome.Expected = CustomerUpdateRules.Expected(request, createsAddress);
+        outcome.Expected = CustomerUpdateRules.Expected(request, addressBefore);
         errors.AddRange(CustomerUpdateRules.Mismatches(outcome.Expected, HeldBeforeSave(dane, outcome.Kinds))
             .Select(CustomerUpdateRules.NotHeldBeforeSave));
         if (errors.Count > 0) return Refused(outcome);
@@ -264,26 +272,29 @@ public static class CustomerUpdater
             .FirstOrDefault(), null);
 
     /// <summary>
-    /// Makes <paramref name="value"/> the primary contact of the kind: the contact of that kind that already holds it, or
-    /// a new one. Any other primary contact of the kind becomes secondary and stays on the card.
+    /// Makes <paramref name="value"/> the primary contact of the kind: the contact of that kind that already holds it
+    /// (compared by <paramref name="comparison"/>), or a new one. Any other primary contact of the kind becomes secondary
+    /// and stays on the card. <paramref name="keepAsSecondary"/>: a value the card holds outside its contacts (the phone in
+    /// <c>Podmiot.Telefon</c>); when no contact of the kind holds it and it is not the new value, it is added as a
+    /// secondary contact first, so the update does not lose it.
     /// </summary>
-    private static void SetPrimaryContact(List<string> errors, string field, Podmiot dane, RodzajKontaktu kind, string value)
+    private static void SetPrimaryContact(List<string> errors, string field, Podmiot dane, RodzajKontaktu kind, string value,
+        StringComparison comparison, string? keepAsSecondary = null)
     {
         Set(errors, field, () =>
         {
             var ofKind = dane.Kontakty.Where(k => k != null && k.Rodzaj != null && k.Rodzaj.Id == kind.Id).ToList();
-            var target = ofKind.Where(k => k.Podstawowy).FirstOrDefault(k => Same(k.Wartosc, value))
-                         ?? ofKind.FirstOrDefault(k => Same(k.Wartosc, value));
+            var kindOnCard = ofKind.Select(k => k.Rodzaj).FirstOrDefault() ?? kind;
 
-            if (target == null)
+            if (keepAsSecondary != null && !Same(keepAsSecondary, value, comparison)
+                && !ofKind.Any(k => Same(k.Wartosc, keepAsSecondary, comparison)))
             {
-                // As the SDK sample: add the entity first, then set kind and value. The kind instance of the card's own
-                // contacts, when it has some, so the SDK's same-kind rules compare one instance.
-                target = new Kontakt();
-                dane.Kontakty.Add(target);
-                target.Rodzaj = ofKind.Select(k => k.Rodzaj).FirstOrDefault() ?? kind;
-                target.Wartosc = value;
+                ofKind.Add(AddContact(dane, kindOnCard, keepAsSecondary));
             }
+
+            var target = ofKind.Where(k => k.Podstawowy).FirstOrDefault(k => Same(k.Wartosc, value, comparison))
+                         ?? ofKind.FirstOrDefault(k => Same(k.Wartosc, value, comparison))
+                         ?? AddContact(dane, kindOnCard, value);
 
             if (!target.Podstawowy) target.Podstawowy = true;
 
@@ -296,21 +307,25 @@ public static class CustomerUpdater
     }
 
     /// <summary>
-    /// The main address: only the fields sent change. A card without one gets a new main address
-    /// (<c>IPodmiot.DodajAdres</c>, country <see cref="CustomerUpdateRules.DefaultCountry"/> unless one is sent). True when
-    /// the address is new.
+    /// The main address. Details current: only the fields sent change. No main address: a new one
+    /// (<c>IPodmiot.DodajAdres</c>, country <see cref="CustomerUpdateRules.DefaultCountry"/> unless one is sent). Lines
+    /// current (no details, or <c>Adres.LiniowyAktualny</c>): the whole address must be sent
+    /// (<see cref="CustomerUpdateRules.AddressRefusal"/>) and replaces it; an apartment number or post office the request
+    /// does not send is cleared, so nothing left over from stale details goes into the lines Nexo regenerates. Returns how
+    /// the card held the address before.
     /// </summary>
-    private static bool ApplyAddress(Uchwyt sfera, IPodmiot podmiot, UpdateAddressRequest request, Panstwo? country, List<string> errors)
+    private static CustomerUpdateRules.AddressState ApplyAddress(Uchwyt sfera, IPodmiot podmiot, UpdateAddressRequest request, Panstwo? country,
+        List<string> errors)
     {
         var dane = podmiot.Dane;
         var adres = SdkMember.Read(() => dane.AdresPodstawowy, null);
-        var createsAddress = adres == null;
-        var detailsExist = adres != null && SdkMember.Read(() => adres.Szczegoly, null) != null;
+        var state = AddressStateOf(adres);
+        var currentLines = adres == null ? null : AddressLines(adres);
 
-        if (CustomerUpdateRules.NewAddressDetailsMissing(request, !createsAddress, detailsExist) is { } missing)
+        if (CustomerUpdateRules.AddressRefusal(request, state, currentLines) is { } refusal)
         {
-            errors.Add(missing);
-            return createsAddress;
+            errors.Add(refusal);
+            return state;
         }
 
         if (adres == null)
@@ -319,11 +334,11 @@ public static class CustomerUpdater
             if (mainType == null)
             {
                 errors.Add("address: the default main address type is not available in Nexo.");
-                return true;
+                return state;
             }
 
             country ??= FindCountry(sfera, CustomerUpdateRules.DefaultCountry, errors);
-            if (country == null) return true;
+            if (country == null) return state;
 
             Set(errors, "address", () =>
             {
@@ -334,7 +349,7 @@ public static class CustomerUpdater
             if (adres == null)
             {
                 if (errors.Count == 0) errors.Add("address: Nexo did not add the main address.");
-                return true;
+                return state;
             }
         }
 
@@ -344,7 +359,7 @@ public static class CustomerUpdater
         if (details == null)
         {
             if (errors.Count == 0) errors.Add("address: Nexo did not keep the address details.");
-            return createsAddress;
+            return state;
         }
 
         SetText(errors, "address.street", request.Street, details.Ulica, value => details.Ulica = value);
@@ -353,12 +368,48 @@ public static class CustomerUpdater
         SetText(errors, "address.city", request.City, details.Miejscowosc, value => details.Miejscowosc = value);
         SetText(errors, "address.postalCode", request.PostalCode, details.KodPocztowy, value => details.KodPocztowy = value);
 
+        if (state == CustomerUpdateRules.AddressState.Lines)
+        {
+            if (request.ApartmentNumber == null && !string.IsNullOrWhiteSpace(details.NrLokalu))
+            {
+                Set(errors, "address.apartmentNumber", () => details.NrLokalu = null);
+            }
+
+            if (!string.IsNullOrWhiteSpace(details.Poczta))
+            {
+                Set(errors, "address", () => details.Poczta = null);
+            }
+        }
+
         if (country != null && SdkMember.Read<int?>(() => address.Panstwo == null ? null : address.Panstwo.Id, null) != country.Id)
         {
             Set(errors, "address.country", () => address.Panstwo = country);
         }
 
-        return createsAddress;
+        return state;
+    }
+
+    private static CustomerUpdateRules.AddressState AddressStateOf(AdresPodmiotu? adres)
+    {
+        if (adres == null) return CustomerUpdateRules.AddressState.None;
+
+        var detailsExist = SdkMember.Read(() => adres.Szczegoly, null) != null;
+        // Unreadable: treated as lines, the state that refuses a partial update.
+        var linesCurrent = SdkMember.Read(() => adres.LiniowyAktualny, true);
+        return detailsExist && !linesCurrent ? CustomerUpdateRules.AddressState.Details : CustomerUpdateRules.AddressState.Lines;
+    }
+
+    private static string? AddressLines(Adres adres)
+    {
+        var lines = new[]
+            {
+                SdkMember.Text(() => adres.Linia1),
+                SdkMember.Text(() => adres.Linia2),
+                SdkMember.Text(() => adres.Linia3),
+            }
+            .Where(line => line != null);
+        var text = string.Join(", ", lines);
+        return text.Length == 0 ? null : text;
     }
 
     /// <summary>A sent text field, trimmed, written only when it differs from the card.</summary>
@@ -382,7 +433,21 @@ public static class CustomerUpdater
         return kind;
     }
 
-    private static bool Same(string? stored, string value) => stored != null && stored.Trim() == value;
+    private static bool Same(string? stored, string value, StringComparison comparison) =>
+        stored != null && string.Equals(stored.Trim(), value.Trim(), comparison);
+
+    /// <summary>
+    /// A new secondary contact, as the SDK sample: the entity added first, then kind and value. The kind instance of the
+    /// card's own contacts, when it has some, so the SDK's same-kind rules compare one instance.
+    /// </summary>
+    private static Kontakt AddContact(Podmiot dane, RodzajKontaktu kind, string value)
+    {
+        var kontakt = new Kontakt();
+        dane.Kontakty.Add(kontakt);
+        kontakt.Rodzaj = kind;
+        kontakt.Wartosc = value;
+        return kontakt;
+    }
 
     private static UpdateOutcome NotFound(UpdateOutcome outcome, int customerId)
     {

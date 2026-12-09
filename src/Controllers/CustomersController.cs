@@ -1137,7 +1137,7 @@ public class CustomersController : ControllerBase
                 {
                     Success = false,
                     Data = result.Resolution.Owners.ToList(),
-                    Message = $"Several customers have NIP {nip.Trim()}; none was chosen",
+                    Message = $"Several customers have NIP {nip.Trim()}; none was chosen (they may be different buyers sharing a NIP)",
                     Errors = new List<string> { CustomerNipRules.AmbiguousMessage("nip", nip, result.Resolution.Owners) },
                 });
             }
@@ -1279,9 +1279,10 @@ public class CustomersController : ControllerBase
     /// (<see cref="CustomerUpdateRules.WritableFields"/>): shortName, fullName (companies: Firma.Nazwa), nip, regon
     /// (companies: Firma.REGON), allowTradeCredit (<c>Podmiot.ZezwalajNaKredytKupiecki</c>, <see cref="CustomerTradeCreditRules"/>),
     /// email, phone, website (the card's primary contact of the kind; a different previous primary contact stays as a
-    /// secondary one), address (the main address, only the fields sent; a card without one gets a new main address and
-    /// then needs city and postalCode) and isActive (<c>Podmiot.Aktywny</c>). Every other field is rejected with 400 and
-    /// nothing is saved.
+    /// secondary one; a phone held only in <c>Podmiot.Telefon</c> is kept as a secondary contact), address (the main
+    /// address, only the fields sent; a card without one gets a new main address and then needs city and postalCode; an
+    /// address held as lines is replaced only whole) and isActive (<c>Podmiot.Aktywny</c>). Every other field is rejected
+    /// with 400 and nothing is saved.
     /// <para>
     /// The NIP is stored normalised (<see cref="CustomerNipRules.Normalize"/>) and written only when it changes; a NIP that
     /// other cards already hold is refused with 409 and <c>data</c> listing them. Every written field is checked on the card

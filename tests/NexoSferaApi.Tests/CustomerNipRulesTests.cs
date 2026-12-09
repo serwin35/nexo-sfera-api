@@ -112,8 +112,10 @@ public class CustomerNipRulesTests
         Assert.Null(resolution.Customer);
         Assert.Equal(new[] { 102480, 110914 }, resolution.Owners.Select(o => o.Id));
         Assert.Equal(
-            "nip: NIP 123-456-78-90 belongs to 2 contractors (102480 (K-1), 110914 (K-2)); deactivate the duplicates " +
-            "(PUT /api/customers/{id} with isActive false) or merge them in Subiekt.",
+            "nip: NIP 123-456-78-90 belongs to 2 contractors (102480 (K-1), 110914 (K-2)); check whether they are the same " +
+            "buyer before changing anything: a gmina and its units may share one NIP (Podmiot3 on KSeF invoices). Only for a " +
+            "true duplicate, deactivate it (PUT /api/customers/{id} with isActive false) or merge it in Subiekt; otherwise " +
+            "look the contractor up by id.",
             CustomerNipRules.AmbiguousMessage("nip", " 123-456-78-90 ", resolution.Owners));
         Assert.Equal(
             "customerNIP: NIP 1234567890 belongs to 2 contractors (102480 (K-1), 110914 (K-2)); send customerId.",

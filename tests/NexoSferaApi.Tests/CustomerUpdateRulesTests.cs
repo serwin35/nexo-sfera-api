@@ -47,13 +47,13 @@ public class CustomerUpdateRulesTests
         Assert.Null(request.Email);
         Assert.Null(request.IsActive);
         Assert.Null(request.Address);
-        Assert.False(CustomerUpdateRules.Expected(request, createsAddress: false).Writes);
+        Assert.False(CustomerUpdateRules.Expected(request, addressBefore: CustomerUpdateRules.AddressState.Details).Writes);
     }
 
     [Fact]
     public void FalseIsAValueForIsActive()
     {
-        var expected = CustomerUpdateRules.Expected(Parse("""{"isActive":false}"""), createsAddress: false);
+        var expected = CustomerUpdateRules.Expected(Parse("""{"isActive":false}"""), addressBefore: CustomerUpdateRules.AddressState.Details);
 
         Assert.False(expected.IsActive);
         Assert.True(expected.Writes);
@@ -89,7 +89,7 @@ public class CustomerUpdateRulesTests
         Assert.Equal("nip: must not be blank; omit it to keep the current NIP.",
             Assert.Single(CustomerUpdateRules.Validate(new UpdateCustomerRequest { NIP = " - " })));
         Assert.Empty(CustomerUpdateRules.Validate(new UpdateCustomerRequest { NIP = "" }));
-        Assert.Null(CustomerUpdateRules.Expected(new UpdateCustomerRequest { NIP = "" }, createsAddress: false).Nip);
+        Assert.Null(CustomerUpdateRules.Expected(new UpdateCustomerRequest { NIP = "" }, addressBefore: CustomerUpdateRules.AddressState.Details).Nip);
     }
 
     [Fact]
@@ -98,12 +98,57 @@ public class CustomerUpdateRulesTests
         var streetOnly = new UpdateAddressRequest { Street = "Polna 1" };
         var cityAndCode = new UpdateAddressRequest { City = "Łódź", PostalCode = "90-001" };
 
-        Assert.Null(CustomerUpdateRules.NewAddressDetailsMissing(streetOnly, addressExists: true, detailsExist: true));
+        Assert.Null(CustomerUpdateRules.AddressRefusal(streetOnly, CustomerUpdateRules.AddressState.Details, null));
         Assert.Equal("address: the card has no main address; send city and postalCode (country defaults to Polska).",
-            CustomerUpdateRules.NewAddressDetailsMissing(streetOnly, addressExists: false, detailsExist: false));
-        Assert.Equal("address: the main address has no details in Nexo (lines only); send city and postalCode with the other fields.",
-            CustomerUpdateRules.NewAddressDetailsMissing(streetOnly, addressExists: true, detailsExist: false));
-        Assert.Null(CustomerUpdateRules.NewAddressDetailsMissing(cityAndCode, addressExists: false, detailsExist: false));
+            CustomerUpdateRules.AddressRefusal(streetOnly, CustomerUpdateRules.AddressState.None, null));
+        Assert.Null(CustomerUpdateRules.AddressRefusal(cityAndCode, CustomerUpdateRules.AddressState.None, null));
+    }
+
+    [Theory]
+    [InlineData(null, "5", "Łódź", "90-001")]
+    [InlineData("Długa", null, "Łódź", "90-001")]
+    [InlineData("Długa", "5", null, "90-001")]
+    [InlineData("Długa", "5", "Łódź", null)]
+    public void AnAddressHeldAsLinesIsReplacedOnlyWhole(string? street, string? building, string? city, string? postalCode)
+    {
+        // "ul. Długa 5 m. 3" lives only in the lines: details from a partial request would make Nexo rewrite the lines
+        // without it, and the checks of the sent fields would not notice.
+        var partial = new UpdateAddressRequest { Street = street, BuildingNumber = building, City = city, PostalCode = postalCode };
+
+        Assert.Equal(
+            "address: the main address is held as lines in Nexo (\"ul. Długa 5 m. 3, 90-001 Łódź\"); writing details rewrites " +
+            "the lines from the details alone, so send the whole address: street, buildingNumber, apartmentNumber if there " +
+            "is one, city and postalCode. Nothing was saved.",
+            CustomerUpdateRules.AddressRefusal(partial, CustomerUpdateRules.AddressState.Lines, " ul. Długa 5 m. 3, 90-001 Łódź "));
+    }
+
+    [Fact]
+    public void AWholeAddressReplacesLinesAndExpectsNoApartmentUnlessSent()
+    {
+        var whole = new UpdateAddressRequest { Street = "Długa", BuildingNumber = "5", City = "Łódź", PostalCode = "90-001" };
+        var request = new UpdateCustomerRequest { Address = whole };
+
+        Assert.Null(CustomerUpdateRules.AddressRefusal(whole, CustomerUpdateRules.AddressState.Lines, "ul. Długa 5 m. 3, 90-001 Łódź"));
+        Assert.Equal(string.Empty, CustomerUpdateRules.Expected(request, CustomerUpdateRules.AddressState.Lines).ApartmentNumber);
+        Assert.Null(CustomerUpdateRules.Expected(request, CustomerUpdateRules.AddressState.Details).ApartmentNumber);
+
+        whole.ApartmentNumber = "3";
+        Assert.Equal("3", CustomerUpdateRules.Expected(request, CustomerUpdateRules.AddressState.Lines).ApartmentNumber);
+        Assert.Equal("address: the main address is held as lines in Nexo; writing details rewrites the lines from the details " +
+                     "alone, so send the whole address: street, buildingNumber, apartmentNumber if there is one, city and " +
+                     "postalCode. Nothing was saved.",
+            CustomerUpdateRules.AddressRefusal(new UpdateAddressRequest { City = "Łódź" }, CustomerUpdateRules.AddressState.Lines, null));
+    }
+
+    [Fact]
+    public void AnApartmentExpectedEmptyMustBeEmpty()
+    {
+        var expected = new CustomerUpdateRules.CardValues { ApartmentNumber = string.Empty };
+
+        Assert.Empty(CustomerUpdateRules.Mismatches(expected, new CustomerUpdateRules.CardValues { ApartmentNumber = " " }));
+        var left = Assert.Single(CustomerUpdateRules.Mismatches(expected, new CustomerUpdateRules.CardValues { ApartmentNumber = "3" }));
+        Assert.Equal("address.apartmentNumber: Nexo holds \"3\" after the change, the request no value; nothing was saved.",
+            CustomerUpdateRules.NotHeldBeforeSave(left));
     }
 
     [Fact]
@@ -114,7 +159,7 @@ public class CustomerUpdateRulesTests
             NIP = "PL 123-456-78-90",
             Email = " biuro@firma.pl ",
             Address = new UpdateAddressRequest { Street = " Polna ", City = "Łódź" },
-        }, createsAddress: false);
+        }, addressBefore: CustomerUpdateRules.AddressState.Details);
 
         Assert.Equal("1234567890", expected.Nip);
         Assert.Equal("biuro@firma.pl", expected.Email);
@@ -128,10 +173,10 @@ public class CustomerUpdateRulesTests
     {
         var request = new UpdateCustomerRequest { Address = new UpdateAddressRequest { City = "Łódź", PostalCode = "90-001" } };
 
-        Assert.Equal("Polska", CustomerUpdateRules.Expected(request, createsAddress: true).Country);
+        Assert.Equal("Polska", CustomerUpdateRules.Expected(request, addressBefore: CustomerUpdateRules.AddressState.None).Country);
         request.Address.Country = "Niemcy";
-        Assert.Equal("Niemcy", CustomerUpdateRules.Expected(request, createsAddress: true).Country);
-        Assert.Null(CustomerUpdateRules.Expected(new UpdateCustomerRequest { Email = "a@b.pl" }, createsAddress: true).Country);
+        Assert.Equal("Niemcy", CustomerUpdateRules.Expected(request, addressBefore: CustomerUpdateRules.AddressState.None).Country);
+        Assert.Null(CustomerUpdateRules.Expected(new UpdateCustomerRequest { Email = "a@b.pl" }, addressBefore: CustomerUpdateRules.AddressState.None).Country);
     }
 
     [Fact]
@@ -156,7 +201,7 @@ public class CustomerUpdateRulesTests
     public void EveryDifferentWrittenValueIsReported()
     {
         var expected = new CustomerUpdateRules.CardValues { IsActive = false, Email = "biuro@firma.pl", Phone = "600", Country = "Niemcy" };
-        var held = new CustomerUpdateRules.CardValues { IsActive = true, Email = "Biuro@firma.pl", Phone = null, Country = "Polska" };
+        var held = new CustomerUpdateRules.CardValues { IsActive = true, Email = "kasa@firma.pl", Phone = null, Country = "Polska" };
 
         var mismatches = CustomerUpdateRules.Mismatches(expected, held);
 
@@ -169,8 +214,17 @@ public class CustomerUpdateRulesTests
             "send PUT /api/customers/77 again.",
             CustomerUpdateRules.NotKeptAfterSave(77, mismatches[2]));
         Assert.Equal(
-            "email: Nexo holds \"Biuro@firma.pl\" after the change, the request \"biuro@firma.pl\"; nothing was saved.",
+            "email: Nexo holds \"kasa@firma.pl\" after the change, the request \"biuro@firma.pl\"; nothing was saved.",
             CustomerUpdateRules.NotHeldBeforeSave(mismatches[1]));
+    }
+
+    [Fact]
+    public void EmailAndWebsiteIgnoreCaseAndPhonesDoNot()
+    {
+        var expected = new CustomerUpdateRules.CardValues { Email = "biuro@firma.pl", Website = "https://firma.pl", Phone = "600 100 200" };
+        var held = new CustomerUpdateRules.CardValues { Email = "Biuro@Firma.PL", Website = "HTTPS://FIRMA.PL", Phone = "600100200" };
+
+        Assert.Equal(new[] { "phone" }, CustomerUpdateRules.Mismatches(expected, held).Select(m => m.Field));
     }
 
     [Fact]

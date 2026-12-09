@@ -101,19 +101,45 @@ public static class CustomerUpdateRules
         return errors;
     }
 
-    /// <summary>
-    /// The refusal of new address details without the fields a new address needs: the card has no main address
-    /// (<paramref name="addressExists"/> false), or its main address is held as lines only (no details). Null when the
-    /// request may write the address.
-    /// </summary>
-    public static string? NewAddressDetailsMissing(UpdateAddressRequest address, bool addressExists, bool detailsExist)
+    /// <summary>How the card holds its main address before the update.</summary>
+    public enum AddressState
     {
-        if (addressExists && detailsExist) return null;
-        if (address.City != null && address.PostalCode != null) return null;
+        /// <summary>No main address: the update creates one.</summary>
+        None,
 
-        return addressExists
-            ? "address: the main address has no details in Nexo (lines only); send city and postalCode with the other fields."
-            : $"address: the card has no main address; send city and postalCode (country defaults to {DefaultCountry}).";
+        /// <summary>Details (<c>AdresSzczegoly</c>) are current: only the fields sent change.</summary>
+        Details,
+
+        /// <summary>
+        /// Lines are current: no details, or lines edited by hand (<c>Adres.LiniowyAktualny</c>). Writing any detail makes
+        /// Nexo rewrite every line from the details alone (<c>AdresPart.WygenerujLinieZeSzczegolow</c>), so whatever the
+        /// lines hold and the request does not send would be lost.
+        /// </summary>
+        Lines,
+    }
+
+    /// <summary>
+    /// The refusal of an address update that would lose data or cannot make an address; null when it may be written.
+    /// No main address: <c>city</c> and <c>postalCode</c> are needed. Lines current: the request replaces the address and
+    /// must send it whole (<c>street</c>, <c>buildingNumber</c>, <c>city</c>, <c>postalCode</c>; <c>apartmentNumber</c>
+    /// when there is one, else none is kept). <paramref name="currentLines"/>: the lines as Nexo holds them, for the
+    /// message.
+    /// </summary>
+    public static string? AddressRefusal(UpdateAddressRequest address, AddressState state, string? currentLines)
+    {
+        switch (state)
+        {
+            case AddressState.None when address.City == null || address.PostalCode == null:
+                return $"address: the card has no main address; send city and postalCode (country defaults to {DefaultCountry}).";
+            case AddressState.Lines when address.Street == null || address.BuildingNumber == null || address.City == null
+                                         || address.PostalCode == null:
+                var lines = string.IsNullOrWhiteSpace(currentLines) ? string.Empty : $" (\"{currentLines.Trim()}\")";
+                return $"address: the main address is held as lines in Nexo{lines}; writing details rewrites the lines from the " +
+                       "details alone, so send the whole address: street, buildingNumber, apartmentNumber if there is one, " +
+                       "city and postalCode. Nothing was saved.";
+            default:
+                return null;
+        }
     }
 
     /// <summary>
@@ -143,10 +169,12 @@ public static class CustomerUpdateRules
     }
 
     /// <summary>
-    /// The values the request writes (trimmed; the NIP as its key). <paramref name="createsAddress"/>: the card has no
-    /// main address, so the update creates one and its country is <see cref="DefaultCountry"/> unless one is sent.
+    /// The values the request writes (trimmed; the NIP as its key). <paramref name="addressBefore"/>: with
+    /// <see cref="AddressState.None"/> the update creates the main address, whose country is <see cref="DefaultCountry"/>
+    /// unless one is sent; with <see cref="AddressState.Lines"/> it replaces the address, so an apartment number not sent
+    /// is expected to be empty ("" = no value).
     /// </summary>
-    public static CardValues Expected(UpdateCustomerRequest r, bool createsAddress)
+    public static CardValues Expected(UpdateCustomerRequest r, AddressState addressBefore = AddressState.Details)
     {
         var a = r.Address;
         return new CardValues
@@ -157,10 +185,10 @@ public static class CustomerUpdateRules
             Website = Trimmed(r.Website),
             Street = Trimmed(a?.Street),
             BuildingNumber = Trimmed(a?.BuildingNumber),
-            ApartmentNumber = Trimmed(a?.ApartmentNumber),
+            ApartmentNumber = Trimmed(a?.ApartmentNumber) ?? (a != null && addressBefore == AddressState.Lines ? string.Empty : null),
             City = Trimmed(a?.City),
             PostalCode = Trimmed(a?.PostalCode),
-            Country = Trimmed(a?.Country) ?? (a != null && createsAddress ? DefaultCountry : null),
+            Country = Trimmed(a?.Country) ?? (a != null && addressBefore == AddressState.None ? DefaultCountry : null),
             Nip = string.IsNullOrEmpty(r.NIP) ? null : CustomerNipRules.Normalize(r.NIP),
         };
     }
@@ -169,8 +197,9 @@ public static class CustomerUpdateRules
     public sealed record Mismatch(string Field, string Requested, string Held);
 
     /// <summary>
-    /// The written fields (non-null in <paramref name="expected"/>) whose value differs from <paramref name="held"/>.
-    /// Text compares trimmed and case-sensitive, as Nexo stores it; the country by name, case-insensitive.
+    /// The written fields (non-null in <paramref name="expected"/>; "" expects no value) whose value differs from
+    /// <paramref name="held"/>. Text compares trimmed and case-sensitive, as Nexo stores it; e-mail, website and the
+    /// country name case-insensitive.
     /// </summary>
     public static List<Mismatch> Mismatches(CardValues expected, CardValues held)
     {
@@ -183,15 +212,18 @@ public static class CustomerUpdateRules
 
         void Text(string field, string? want, string? have, StringComparison comparison = StringComparison.Ordinal)
         {
-            if (want != null && !string.Equals(want, Trimmed(have), comparison))
+            if (want == null) return;
+            var target = want.Length == 0 ? null : want;
+            if (!string.Equals(target, Trimmed(have), comparison))
             {
-                mismatches.Add(new Mismatch(field, Format(want), Format(Trimmed(have))));
+                mismatches.Add(new Mismatch(field, Format(target), Format(Trimmed(have))));
             }
         }
 
-        Text("email", expected.Email, held.Email);
+        // An e-mail or website differing only in case is the same contact (the update promotes it, keeping its case).
+        Text("email", expected.Email, held.Email, StringComparison.OrdinalIgnoreCase);
         Text("phone", expected.Phone, held.Phone);
-        Text("website", expected.Website, held.Website);
+        Text("website", expected.Website, held.Website, StringComparison.OrdinalIgnoreCase);
         Text("address.street", expected.Street, held.Street);
         Text("address.buildingNumber", expected.BuildingNumber, held.BuildingNumber);
         Text("address.apartmentNumber", expected.ApartmentNumber, held.ApartmentNumber);

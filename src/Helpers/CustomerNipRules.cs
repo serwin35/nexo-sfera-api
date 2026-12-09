@@ -115,7 +115,9 @@ public static class CustomerNipRules
     public static string AmbiguousMessage(string field, string nip, IReadOnlyList<CustomerNipOwnerDto> owners, string? idField = null) =>
         $"{field}: NIP {nip.Trim()} belongs to {owners.Count} contractors ({DescribeAll(owners)}); " +
         (idField == null
-            ? "deactivate the duplicates (PUT /api/customers/{id} with isActive false) or merge them in Subiekt."
+            ? "check whether they are the same buyer before changing anything: a gmina and its units may share one NIP " +
+              "(Podmiot3 on KSeF invoices). Only for a true duplicate, deactivate it (PUT /api/customers/{id} with isActive " +
+              "false) or merge it in Subiekt; otherwise look the contractor up by id."
             : $"send {idField}.");
 
     /// <summary>The note of a lookup that passed over inactive cards with the same NIP; null when there were none.</summary>
