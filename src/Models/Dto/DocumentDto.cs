@@ -567,6 +567,15 @@ public class DocumentCapabilitiesDto
     /// <c>create</c> (<c>POST /api/customers</c>) and <c>update</c> (<c>PUT /api/customers/{id}</c>).
     /// </summary>
     public IReadOnlyList<string> CustomerTradeCredit { get; set; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Endpoints (relative to <c>/api/documents</c>) that create a purchase invoice (FZ) realizing saved external receipts
+    /// (PZ): <c>purchase-invoice/from-receipts</c>.
+    /// </summary>
+    public IReadOnlyList<string> PurchaseInvoiceFromReceipts { get; set; } = Array.Empty<string>();
+
+    /// <summary>The optional fields <c>purchase-invoice/from-receipts</c> applies.</summary>
+    public IReadOnlyList<string> PurchaseInvoiceFromReceiptsOptions { get; set; } = Array.Empty<string>();
 }
 
 /// <summary>Outcome of POST /api/documents/{id}/recalculate-from-gross.</summary>

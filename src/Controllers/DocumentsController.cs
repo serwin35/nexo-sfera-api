@@ -810,6 +810,8 @@ public class DocumentsController : ControllerBase
     /// without the entry gives every document Nexo's default payment.
     /// <c>customerTradeCredit</c> lists the customer operations that write <c>allowTradeCredit</c> (<c>create</c>,
     /// <c>update</c>); a bridge without the entry refuses the field (400).
+    /// <c>purchaseInvoiceFromReceipts</c> lists the endpoint that creates a purchase invoice realizing saved PZ, and
+    /// <c>purchaseInvoiceFromReceiptsOptions</c> its optional fields; a bridge without them has no such endpoint (404).
     /// </remarks>
     [HttpGet("capabilities")]
     public ActionResult<ApiResponse<DocumentCapabilitiesDto>> GetCapabilities()
@@ -831,7 +833,9 @@ public class DocumentsController : ControllerBase
             DocumentSettlementOptions = BankSettlementRules.DocumentSettlementOptions,
             DocumentPaymentTerms = DocumentPaymentTermsRules.SupportedSymbols,
             RequestedPayment = RequestedPaymentRules.SupportedEndpoints,
-            CustomerTradeCredit = CustomerTradeCreditRules.SupportedOperations
+            CustomerTradeCredit = CustomerTradeCreditRules.SupportedOperations,
+            PurchaseInvoiceFromReceipts = PurchaseInvoiceFromReceiptsRules.SupportedEndpoints,
+            PurchaseInvoiceFromReceiptsOptions = PurchaseInvoiceFromReceiptsRules.SupportedOptions
         }));
     }
 
@@ -3437,6 +3441,124 @@ public class DocumentsController : ControllerBase
             _logger.LogError(ex, "Error creating purchase invoice");
             return StatusCode(500, ApiResponse<DocumentDto>.Error("Error creating purchase invoice", new List<string> { ex.Message }));
         }
+    }
+
+    /// <summary>
+    /// Create a purchase invoice (FZ) that realizes saved external receipts (PZ) of one supplier, as Subiekt's "Faktura
+    /// zakupu do PZ": the invoice takes the PZ lines and prices and moves no stock.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Body: <c>receiptIds</c> (1-50 PZ: one supplier, warehouse and branch, PLN, with <c>TerminFakturowania</c>, not
+    /// corrected, none realized, linked or associated to an FZ yet), <c>issueDate</c> (not after today), a deferred purchase
+    /// payment form (<c>paymentMethodId</c> or <c>paymentMethod</c>) with <c>dueDate</c> or <c>dueDays</c>, and to save also
+    /// <c>externalNumber</c> (an FZ of the supplier with that number already in Nexo refuses) and <c>expectedTotalGross</c>
+    /// and/or <c>expectedAmountToPay</c> (for WNT the amount to pay; <c>tolerance</c> default 0.00). Optionally
+    /// <c>mainReceiptId</c>, <c>entryDate</c> (not before the issue date), <c>saleDate</c>, <c>tradeTransactionSymbol</c>
+    /// (e.g. WNT), <c>additionalItems</c> (non-stock lines: transport, services), <c>notes</c> and <c>validateOnly</c>. No
+    /// <c>documentNumber</c>, no <c>branchSymbol</c>: the invoice is entered in the branch of its receipts.
+    /// </para>
+    /// <para>
+    /// Lines from the PZ keep the PZ prices and cannot be changed here; corrected PZ (KPZ) are not supported yet. Every check
+    /// runs before <c>Zapisz()</c>: 400 with nothing saved, 404 for a PZ that is missing or outside the API key's branches.
+    /// With <c>validateOnly</c> the filled invoice (lines, totals, payment, the number Nexo predicts for it now) comes back
+    /// with 200 and nothing is saved or reserved; a save returns 201 with the invoice as <c>GET /api/documents/{id}</c> shows
+    /// it, and a read-back that fails after the save becomes a warning, never an error without the id.
+    /// </para>
+    /// </remarks>
+    [HttpPost("purchase-invoice/from-receipts")]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseInvoiceFromReceiptsDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseInvoiceFromReceiptsDto>), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseInvoiceFromReceiptsDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseInvoiceFromReceiptsDto>), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<ApiResponse<PurchaseInvoiceFromReceiptsDto>>> CreatePurchaseInvoiceFromReceipts(
+        [FromBody] PurchaseInvoiceFromReceiptsRequest request)
+    {
+        // The day an invoice cannot be issued after: the bridge host's, as Nexo's own dates are.
+        var today = DateTime.Today;
+        var invalid = PurchaseInvoiceFromReceiptsRules.CheckRequest(request, today);
+        if (invalid.Count > 0)
+        {
+            return BadRequest(ApiResponse<PurchaseInvoiceFromReceiptsDto>.Error("Invalid purchase invoice request; nothing was saved", invalid));
+        }
+
+        var grantedBranches = RequestBranch.Granted(User);
+        PurchaseInvoiceFromReceipts.Outcome outcome;
+        try
+        {
+            // The invoice goes into the branch of its receipts. A key limited to branches switches the Sfera context to it
+            // for the rest of this request, as for a branchSymbol it may name; the receipts are read and checked again below.
+            if (grantedBranches.Count > 0)
+            {
+                var branch = await _sferaService.ExecuteWithLockAsync(() =>
+                    PurchaseInvoiceFromReceipts.ReceiptsBranch(_sferaService.GetSfera(), request.ReceiptIds!, grantedBranches));
+                if (!string.IsNullOrEmpty(branch))
+                {
+                    var resolution = RequestBranch.Apply(HttpContext, branch);
+                    if (resolution.Refusal != null)
+                    {
+                        return BadRequest(ApiResponse<PurchaseInvoiceFromReceiptsDto>.Error(resolution.Refusal, new List<string> { resolution.Refusal }));
+                    }
+                }
+            }
+
+            outcome = await _sferaService.ExecuteWithLockAsync(() =>
+                PurchaseInvoiceFromReceipts.Create(_sferaService.GetSfera(), request, grantedBranches, today, _logger));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[FZ from PZ] {Ids}: failed", string.Join(",", request.ReceiptIds ?? new List<int>()));
+            return StatusCode(500, ApiResponse<PurchaseInvoiceFromReceiptsDto>.Error(request.ValidateOnly
+                ? "Checking the purchase invoice failed; nothing was saved"
+                : "Creating the purchase invoice failed; read the receipts (GET /api/documents/{id}, relatedDocuments) before trying again"));
+        }
+
+        if (outcome.Status == PurchaseInvoiceFromReceipts.Status.Ok && outcome.Result is { Saved: true, DocumentId: int savedId })
+        {
+            try
+            {
+                outcome.Result.Document = await _sferaService.ExecuteWithLockAsync(() =>
+                {
+                    var dokumentyManager = _sferaService.GetManager("Dokumenty");
+                    dynamic? dokument = dokumentyManager == null ? null : DynamicPropertyHelper.FindById(dokumentyManager, savedId);
+                    if (dokument == null)
+                    {
+                        return (DocumentDto?)null;
+                    }
+
+                    DocumentDto dto = MapDocumentToDto(dokument);
+                    if (dokument is InsERT.Moria.ModelDanych.Dokument typed)
+                    {
+                        dto.RelatedDocuments = DocumentLinks.Read(typed);
+                    }
+
+                    return (DocumentDto?)dto;
+                });
+            }
+            catch (Exception ex)
+            {
+                // Saved already: the read-back is only for the response.
+                _logger.LogWarning(ex, "[FZ from PZ] Reading back document {Id} failed", savedId);
+                outcome.Result.Warnings.Add($"Saved; reading it back failed, see GET /api/documents/{savedId}.");
+            }
+        }
+
+        var response = new ApiResponse<PurchaseInvoiceFromReceiptsDto>
+        {
+            Success = outcome.Status == PurchaseInvoiceFromReceipts.Status.Ok,
+            Data = outcome.Result,
+            Message = outcome.Message,
+            Errors = outcome.Errors,
+        };
+        return outcome.Status switch
+        {
+            PurchaseInvoiceFromReceipts.Status.Ok when outcome.Result is { Saved: true, DocumentId: int id } =>
+                CreatedAtAction(nameof(GetDocument), new { id }, response),
+            PurchaseInvoiceFromReceipts.Status.Ok => Ok(response),
+            PurchaseInvoiceFromReceipts.Status.NotFound => NotFound(response),
+            PurchaseInvoiceFromReceipts.Status.SaveFailed => StatusCode(500, response),
+            _ => BadRequest(response),
+        };
     }
 
     /// <summary>
