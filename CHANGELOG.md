@@ -7,6 +7,75 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (2026-12-09) - `PUT /api/documents/{id}/dates`, third review
+- Settlement: with `dueDate`, a saved settlement due date (`Rozrachunek.TerminPlatnosci`) that differs from the saved
+  payment's goes into `notKept` (500). Before the save, `after.settlementDueDate` keeps the old value with
+  `settlementDueDateRebuiltOnSave: true` instead of null, and no warning is raised for it.
+- Period lock: read as a query (`BlokadyOkresowObrachunkowych().Dane.Wszystkie()`), so no row means no lock and only a
+  real read failure refuses. Nexo locks on one configured date per document type
+  (`IParametryDokumentow.RodzajDatyDlaBlokadyOkresu` → `DataDlaBlokadyOkresu.DataOtrzymania` / `DataOryginalu`); only
+  that date is checked, reported as `periodLock.followsDate`. A setting that cannot be read refuses when a Subiekt lock
+  is set. The new value stays strict; the old value in the locked period refuses unless `acceptOldDateInLockedPeriod:
+  true`, which adds a prominent `WARNING`.
+- Duplicates: refused (409) only when the change moves the issue or receipt year (the typo case); otherwise a warning.
+  `expectedDuplicateIds` that match exactly the visible active duplicates turn the refusal into a warning; ids that do not
+  match refuse. A duplicate in another branch refuses on a year move and cannot be confirmed; otherwise it is a generic
+  warning. Branch redaction unchanged.
+- VAT during the save: a VAT flag or exemption reason that changed in the save against the plan goes into `notKept`.
+- VAT note: "correction for 11/2024 (art. 86 ust. 13); whether a later period within the ust. 11 window is accepted is the
+  accountant's decision".
+- `RequestBranch.NotAccessible` documentation names the accepted exception: the dates endpoint may say that a duplicate
+  exists in another branch, never which.
+
+### Security (2026-12-09) - `PUT /api/documents/{id}/dates`: duplicate check scoped to the key's branches
+- The duplicate supplier invoice number check read every branch and named the matches (id, number, supplier number) in
+  `duplicateInvoices`, the 409 message and the warnings, so a key limited to some branches could learn of invoices in
+  branches it cannot see. Each match now carries its branch (`MiejsceWprowadzenia`); only matches in granted branches
+  (`RequestBranch.Grants`) are named. An active match in another branch still refuses the save with 409, saying only
+  "a purchase invoice with this supplier invoice number exists in a branch this API key cannot access"; a cancelled one
+  there is not mentioned. The invoice's own branch was already checked first (404, one message, as other endpoints).
+
+### Changed (2026-12-09) - `PUT /api/documents/{id}/dates` after review
+- A stated `number` is reserved only after the dates are set and Nexo already moved the invoice to another counter (number,
+  `IdLicznika` and period changed); otherwise it is refused and nothing touches the numbering, so `ZarezerwujNumer(int)`
+  can never release the saved number.
+- Another active purchase invoice (`FZ*`) of the supplier with the same supplier invoice number (case and whitespace
+  ignored, any year) refuses the change with 409 and is listed in `duplicateInvoices`; a cancelled one is a warning.
+- A change of `VatPodlegaOdliczeniu` or `WymagaPodzielonejPlatnosci` that Nexo makes itself is refused unless
+  `acceptVatFlagChanges: true`; a changed VAT exemption reason (`PrzyczynaZwolnieniaVAT`) is reported in `changes`.
+- A period lock that cannot be read refuses the change instead of skipping the check; a date on or before the
+  accounting lock (`Do`) is a warning.
+- Due dates in warnings: the payment's and the settlement's (`Rozrachunek.TerminPlatnosci`) due date more than 365 days
+  from the issue date or after today (a leftover 2924).
+- After the save, `changes`, `vat` and `warnings` are recomputed from the read-back, not from the plan.
+- The VAT note says when the art. 86 ust. 11 window has passed (for 11/2024 long ago) and that the deduction then needs a
+  JPK_V7 correction for the period or one of the three following ones (ust. 11 and 13); the accountant decides.
+- A replay whose dates are already as requested but whose number still carries another period is a warning.
+
+### Added (2026-12-09) - correct the dates of a saved purchase invoice, renumbered by Nexo (`PUT /api/documents/{id}/dates`)
+- For year typos such as FZ 2924/11/1 (received "2924-11-08") and FZ 2024/04/62 (issued "2023-04-23"). `issueDate`
+  (`DataWydaniaWystawienia`), `entryDate` (`DataWprowadzenia`, the receipt date the FZ number follows), `saleDate`
+  (`DataSprzedazy`) and `dueDate` (`PlatnoscDokumentu.Termin` of the single deferred payment), typed through
+  `DokumentyZakupu().Znajdz(DokumentDZ)` → `IDokumentZakupu`, one `Zapisz()`.
+- Renumbering is Nexo's own (SDK 62.0.0.9537, IL of `InsERT.Moria.Numeracja.ObslugaNumeracji` and
+  `Dokumenty.Logistyka.DokumentPart`): a saved document's numbering keeps its number as `OryginalnaSygnatura`; a change
+  of a number element (`AnyPropertyChanged` → `ObsluzPoZmianieWartosci`) reserves a number in the counter of the new
+  period, and the save (`ObsluzZapis`, editing mode) releases the old number and approves the new one. The bridge reads
+  the number Nexo shows and refuses one outside the corrected period; `number` reserves a stated one
+  (`IObiektNumerowany.ZarezerwujNumer(int)`, series with manual numbering only). Without a save (validateOnly, a refusal,
+  `Zapisz()` false) the reservation is given back (`ZwolnijNumer`, which never releases the original number); after
+  `Zapisz()` threw it is not.
+- Refused with 400 and nothing saved: not an FZ, cancelled, not PLN, a KSeF number or a sent KSeF status, corrections,
+  settled fully or in part, an immediate payment or a prepayment, `StatusKsiegowy` 3-5, a date (old or new) on or before
+  Nexo's Subiekt period lock, a receipt date before the issue date, a number not in the corrected period, a warehouse
+  date Nexo would move on an invoice with its own stock document, and Nexo's own `MoznaZapisac`. `expectedNumber` is
+  required to save (409 when it differs). An invoice that already has the values: 200 `changed: false`.
+- The response lists every changed field (also those Nexo changed itself), the VAT register period before and after
+  with notes for the accountant (the bridge does not decide on JPK_V7 corrections), free chronological numbers of the new
+  series, linked documents, booking state, period locks and Nexo's own messages. After a save the values are read back
+  in SQL; one Nexo did not keep gives 500 with `notKept` (the `allowTradeCredit` pattern).
+- `GET /api/documents/capabilities` → `documentDates`, `documentDatesFields`. Analysis of every write endpoint and the
+  remaining gaps: `docs/BRIDGE-EDIT-CAPABILITIES.md`.
 ### Changed (2026-12-09) - NIPs compared normalised; `PUT /api/customers/{id}` writes contacts, address, active flag
 - One NIP comparison (`CustomerNipRules.Normalize`): letters and digits only (whitespace, '-', '.', '_', '/' removed),
   upper case, a "PL" prefix before ten digits dropped; other EU VAT numbers keep their prefix. Applied to the requested and the stored NIP in

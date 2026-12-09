@@ -821,6 +821,60 @@ curl -X PUT http://localhost:5000/api/documents/4711/payment-terms \
   `removedFinanceDocument.stillExists` sprawdza, czy KP/KW lub operacja bankowa zniknęły.
 - Klient sprawdza `GET /api/documents/capabilities` → `documentPaymentTerms` (obsługiwane symbole).
 
+### Korekta dat faktury zakupu (`dates`)
+
+`PUT /api/documents/{id}/dates` poprawia daty zapisanej faktury zakupu (FZ): wystawienia (`issueDate`,
+`DataWydaniaWystawienia`), otrzymania (`entryDate`, `DataWprowadzenia`), zakupu (`saleDate`, `DataSprzedazy`) i termin
+jedynej płatności odroczonej (`dueDate`). Gdy data otrzymania przenosi fakturę do innego okresu numeracji, nexo sam nadaje
+jej numer z serii nowego okresu (jak w oknie Subiekta), a stary zwalnia; `number` podaje konkretny numer w tej serii
+(seria musi dopuszczać numerację ręczną). Most niczego nie numeruje sam: odczytuje numer, który pokazuje nexo, i odmawia,
+gdy nie pasuje do okresu poprawionej daty.
+
+```bash
+curl -X PUT http://localhost:5000/api/documents/113535/dates \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer your-api-key" \
+  -d '{ "entryDate": "2024-11-08", "expectedNumber": "FZ 2924/11/1", "validateOnly": true }'
+```
+
+- Wysyłasz tylko zmieniane pola; daty bez godziny, nie wcześniejsze niż 2000-01-01, `issueDate`/`entryDate`/`saleDate` nie
+  późniejsze niż dziś, `entryDate` nie przed `issueDate`, `dueDate` nie przed `issueDate`. Nieznane pola → `400`.
+- `expectedNumber` (obecny numer, porównanie bez wielkości liter i spacji) jest wymagany do zapisu; inny numer → `409`.
+- Inna aktywna faktura zakupu tego dostawcy z tym samym numerem faktury dostawcy (`NumerZewnetrzny`, bez wielkości liter
+  i spacji, dowolny rok): gdy zmiana przenosi rok wystawienia albo otrzymania → `409` z listą w `duplicateInvoices`,
+  chyba że `expectedDuplicateIds` wymienia dokładnie te id; bez zmiany roku → ostrzeżenie. Pokazywane są tylko faktury
+  z oddziałów nadanych kluczowi API; duplikat w innym oddziale przy zmianie roku blokuje zapis bez id i numerów (nie da
+  się go potwierdzić), bez zmiany roku daje ogólne ostrzeżenie.
+- Blokada okresu: nexo blokuje na jednej dacie wybranej w ustawieniach typu dokumentu (otrzymania albo wystawienia
+  oryginału, `periodLock.followsDate`) i tylko ta data jest sprawdzana. Nowa wartość w okresie zablokowanym → `400`;
+  stara → `400`, chyba że `acceptOldDateInLockedPeriod: true` (wtedy wyraźne ostrzeżenie).
+- `number` jest rezerwowany dopiero wtedy, gdy po zmianie dat nexo już przeniósł fakturę do innego licznika; inaczej odmowa
+  i nic nie jest rezerwowane.
+- Zmiana `VatPodlegaOdliczeniu` albo `WymagaPodzielonejPlatnosci`, którą nexo robi sam przy nowych datach → `400`, chyba że
+  `acceptVatFlagChanges: true` (po zgodzie księgowej). Zmiana przyczyny zwolnienia z VAT jest pokazana w `changes`.
+- Odpowiedź: `before`/`after` (numer i daty), `changes` (każde zmienione pole, także zmienione przez nexo:
+  `requested: false`, np. data magazynowa lub termin), `numberingDate` (data, za którą idzie seria), `vat` (okres rejestru
+  VAT przed i po, uwagi dla księgowej), `chronologicalNumbers` (wolne numery serii, które nie łamią chronologii),
+  `linkedDocuments`, `booking`, `periodLock`, `nexoMessages` (informacje nexo, np. o zmianie rezerwacji numeru),
+  `warnings` (np. data nadal po dzisiejszej, data zakupu daleko od daty wystawienia).
+- Odmowa `400`, nic nie jest zapisane: nie FZ (KFZ: data korekty ustala też datę ujęcia korekty), anulowana, nie w PLN,
+  z numerem lub wysłanym statusem KSeF, z korektami, rozliczona (całkiem lub częściowo), z płatnością natychmiastową lub
+  przedpłatą, w księgowaniu lub zaksięgowana (`StatusKsiegowy` 3–5), data w okresie zablokowanym w nexo (stara albo nowa),
+  blokada okresów, której nie da się odczytać, numer nexo spoza okresu poprawionej daty, przesunięcie daty magazynowej
+  faktury z własnym dokumentem magazynowym, oraz każda odmowa nexo (`MoznaZapisac`). Data na lub przed blokadą księgową
+  (`Do`) i termin płatności lub rozrachunku odległy o ponad rok (np. 2924) → ostrzeżenie.
+- `validateOnly: true` → `200`: zmiana w pamięci, numer, który nada nexo, i walidacja nexo; numer zarezerwowany do
+  podglądu wraca do puli (`ZwolnijNumer`), nic nie jest zapisane.
+- Po zapisie numer, daty, termin płatności i rozrachunku są odczytane z bazy, a `changes`, `vat` i `warnings` liczone od
+  nowa z odczytu; wartość, której nexo nie zachował → `500` z `notKept`. Faktura, która ma już żądane wartości → `200`
+  z `changed: false` (bezpieczne ponowienie; ostrzeżenie, gdy numer nadal nosi inny okres).
+- Pierwsze użycie: najpierw `validateOnly`, człowiek czyta `after`, `changes`, `nexoMessages` i `warnings`, dopiero potem
+  zapis (`docs/BRIDGE-EDIT-CAPABILITIES.md`, 4.0).
+- **VAT**: most podaje okres rejestru (miesiąc daty otrzymania) przed i po zmianie, czy minął termin z art. 86 ust. 11
+  (okres otrzymania i trzy kolejne) oraz to, co pokaże JPK_V7 (`DataZakupu`, `DataWplywu`), ale nie rozstrzyga, czy
+  potrzebna jest korekta JPK — to decyzja księgowej.
+- Klient sprawdza `GET /api/documents/capabilities` → `documentDates`, `documentDatesFields`.
+
 ### Faktura zakupu do PZ (`purchase-invoice/from-receipts`)
 
 `POST /api/documents/purchase-invoice/from-receipts` tworzy fakturę zakupu (FZ), która realizuje zapisane PZ jednego
