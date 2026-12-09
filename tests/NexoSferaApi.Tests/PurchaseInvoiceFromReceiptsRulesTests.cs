@@ -238,8 +238,8 @@ public sealed class PurchaseInvoiceFromReceiptsRulesTests
             },
             NoBranches);
 
-        Assert.Contains("receiptIds: PZ MG/2023/12/146 (id 146) already has a linked document (FZ 2023/12/9 (id 9006), DokumentPowiazany); " +
-                        "Nexo's fill skips such a PZ.", errors);
+        Assert.Contains("receiptIds: PZ MG/2023/12/146 (id 146) is already linked to another document (FZ 2023/12/9 (id 9006), " +
+                        "DokumentPowiazany); refused as a precaution, so it is not invoiced twice.", errors);
         Assert.Contains("receiptIds: PZ MG/2023/12/147 (id 147) is corrected by KPZ MG/2024/01/1 (id 9007); corrected PZ are not supported yet " +
                         "(Nexo would realize the correction's lines, not the PZ's).", errors);
         Assert.Contains("receiptIds: PZ MG/2023/12/148 (id 148) has no invoicing deadline (DokumentPZ.TerminFakturowania), so Nexo refuses " +
@@ -354,7 +354,7 @@ public sealed class PurchaseInvoiceFromReceiptsRulesTests
         var lines = new[]
         {
             Line(1, 7001, 10m, 1461), Line(2, 7002, 2m, 1462), Line(3, 7001, 10m, 1471), Line(4, 7002, 2m, 1472),
-            new Rules.LineFacts(5, 9000, "TRANSPORT", 1m, Array.Empty<int>(), true),
+            new Rules.LineFacts(5, 9000, "TRANSPORT", 1m, Array.Empty<Rules.RealizedLine>(), true),
         };
 
         Assert.Empty(Rules.CheckRealization(receipts, lines, additionalRequested: 1));
@@ -396,11 +396,48 @@ public sealed class PurchaseInvoiceFromReceiptsRulesTests
     public void AnAdditionalLineThatRealizesSomethingIsRefused()
     {
         var errors = Rules.CheckRealization(new[] { Receipt() },
-            new[] { Line(1, 7001, 10m, 1461), new Rules.LineFacts(2, 9000, "TRANSPORT", 1m, new[] { 1462 }, true) },
+            new[] { Line(1, 7001, 10m, 1461), new Rules.LineFacts(2, 9000, "TRANSPORT", 1m, new[] { new Rules.RealizedLine(1462, 2m) }, true) },
             additionalRequested: 1);
 
         Assert.Contains("lines: additional line 2 (TRANSPORT) realizes a receipt line.", errors);
         Assert.Contains("lines: line 1462 of PZ MG/2023/12/146 (id 146) is not on the invoice.", errors);
+    }
+
+    [Fact]
+    public void APartialRealizationIsRefused()
+    {
+        var lines = new[]
+        {
+            new Rules.LineFacts(1, 7001, "P7001", 4m, new[] { new Rules.RealizedLine(1461, 4m) }, false),
+            Line(2, 7002, 2m, 1462),
+        };
+
+        Assert.Equal(new[] { "lines: line 1461 of PZ MG/2023/12/146 (id 146) is realized for 4 of 10; a partial realization is refused." },
+            Rules.CheckRealization(new[] { Receipt() }, lines, additionalRequested: 0));
+    }
+
+    [Fact]
+    public void ARealizationInTheBaseUnitCoversTheLine()
+    {
+        // 1 carton of 12 on the PZ, realized as 12 pieces.
+        var receipt = Receipt(positions: new[] { new Rules.ReceiptPosition(1461, 7001, 1m, 12m) });
+        var lines = new[] { new Rules.LineFacts(1, 7001, "P7001", 1m, new[] { new Rules.RealizedLine(1461, 12m) }, false) };
+
+        Assert.Empty(Rules.CheckRealization(new[] { receipt }, lines, additionalRequested: 0));
+    }
+
+    [Fact]
+    public void RecordsNamingOneLineAddTheirQuantities()
+    {
+        var realized = Rules.Realizations(new[]
+        {
+            new Rules.RealizationRef(1461, 0, 6m),
+            new Rules.RealizationRef(null, 1461, 4m),
+            new Rules.RealizationRef(null, 1462, 2m),
+            new Rules.RealizationRef(null, 0, 9m),
+        });
+
+        Assert.Equal(new[] { new Rules.RealizedLine(1461, 10m), new Rules.RealizedLine(1462, 2m) }, realized);
     }
 
     [Fact]
@@ -480,6 +517,33 @@ public sealed class PurchaseInvoiceFromReceiptsRulesTests
     }
 
     [Fact]
+    public void AnInvoiceNumberIsComparedWithoutAnyWhitespace()
+    {
+        var invoices = new[] { new Rules.SupplierInvoice(9012, "FZ 2023/02/5", "FV1/2023") };
+
+        Assert.NotNull(Rules.DuplicateInvoice(invoices, "fv 1/ 2023"));
+        Assert.NotNull(Rules.DuplicateInvoice(invoices, "F V1/2023\t"));
+        Assert.Null(Rules.DuplicateInvoice(invoices, "FV1/2024"));
+    }
+
+    [Fact]
+    public void AnFzOfTheSameNipDayAndGrossIsAWarning()
+    {
+        var day = new DateTime(2023, 12, 28);
+        var invoices = new[]
+        {
+            new Rules.InvoiceOnDate(9020, "FZ 2023/12/40", "PL 547-016-90-58", 2140.20m),
+            new Rules.InvoiceOnDate(9021, "FZ 2023/12/41", "5470169058", 99.00m),
+            new Rules.InvoiceOnDate(9022, "FZ 2023/12/42", "1234567890", 2140.20m),
+        };
+
+        Assert.Equal("An FZ of a supplier with NIP 5470169058 issued 2023-12-28 for 2140.20 gross already exists: FZ 2023/12/40 (id 9020); " +
+                     "check it is not the same invoice.", Rules.SameDayAndGross(invoices, "547-016-90-58", day, 2140.20m));
+        Assert.Null(Rules.SameDayAndGross(invoices, "5470169058", day, 2140.21m));
+        Assert.Null(Rules.SameDayAndGross(invoices, null, day, 2140.20m));
+    }
+
+    [Fact]
     public void EachAmountMustBeWithinTheTolerance()
     {
         Assert.Equal(((decimal?)null, (string?)null), Rules.CheckAmount("expectedTotalGross", "gross", null, null, 966.41m));
@@ -543,8 +607,9 @@ public sealed class PurchaseInvoiceFromReceiptsRulesTests
         Assert.Contains("PodajPrzewidywanyNumer", code);
     }
 
+    /// <summary>An invoice line from the receipts realizing the given PZ lines, each for the line's whole quantity.</summary>
     private static Rules.LineFacts Line(int number, int productId, decimal quantity, params int[] realized) =>
-        new(number, productId, $"P{productId}", quantity, realized, false);
+        new(number, productId, $"P{productId}", quantity, realized.Select(id => new Rules.RealizedLine(id, quantity)).ToArray(), false);
 
     private static string SourceRoot()
     {

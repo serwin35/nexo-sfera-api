@@ -15,12 +15,14 @@ public sealed class PurchaseInvoiceFromReceiptsMappingTests
     public void AnInvoiceLineNamesTheReceiptLinesOfItsRealizationRecords()
     {
         var invoiceLine = new PozycjaDokumentu { Id = 5 };
-        invoiceLine.PozycjeRealizowane.Add(new RealizacjaPozycji { Id = 99, PozycjaRealizowana = new PozycjaDokumentu { Id = 1461 } });
-        invoiceLine.PozycjeRealizowane.Add(new RealizacjaPozycji { Id = 98, PozycjaRealizowana = new PozycjaDokumentu { Id = 1462 } });
-        invoiceLine.PozycjeRealizowane.Add(new RealizacjaPozycji { Id = 97 });
+        invoiceLine.PozycjeRealizowane.Add(new RealizacjaPozycji { Id = 99, Ilosc = 10m, PozycjaRealizowana = new PozycjaDokumentu { Id = 1461 } });
+        invoiceLine.PozycjeRealizowane.Add(new RealizacjaPozycji { Id = 98, Ilosc = 2m, PozycjaRealizowana = new PozycjaDokumentu { Id = 1462 } });
+        invoiceLine.PozycjeRealizowane.Add(new RealizacjaPozycji { Id = 97, Ilosc = 5m });
 
         // 99, 98, 97 are the records' own keys; the record without a realized line (key 0) names nothing.
         Assert.Equal(new[] { 1461, 1462 }, PurchaseInvoiceFromReceipts.RealizedLineIds(invoiceLine));
+        Assert.Equal(new[] { (1461, 10m), (1462, 2m) },
+            PurchaseInvoiceFromReceipts.Realizations(invoiceLine).Select(r => (r.LineId, r.Quantity)).ToArray());
     }
 
     [Fact]

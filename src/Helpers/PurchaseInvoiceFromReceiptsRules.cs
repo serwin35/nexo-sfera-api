@@ -39,8 +39,11 @@ public static class PurchaseInvoiceFromReceiptsRules
     /// <summary>A document linked to a PZ.</summary>
     public sealed record LinkedDocument(int Id, string? Symbol, string? Number);
 
-    /// <summary>One line of a PZ: the line, its product and its quantity.</summary>
-    public sealed record ReceiptPosition(int Id, int? ProductId, decimal Quantity);
+    /// <summary>
+    /// One line of a PZ: the line, its product, its quantity in the line's unit and in the product's base unit
+    /// (<c>IloscWJednostceBazowej</c>; null: unknown).
+    /// </summary>
+    public sealed record ReceiptPosition(int Id, int? ProductId, decimal Quantity, decimal? BaseQuantity = null);
 
     /// <summary>
     /// A requested PZ as Nexo holds it, read in SQL. <see cref="Linked"/>: its <c>DokumentPowiazany</c> (the fill sets it
@@ -75,9 +78,16 @@ public static class PurchaseInvoiceFromReceiptsRules
 
     /// <summary>
     /// One realization record of an invoice line (<c>PozycjaDokumentu.PozycjeRealizowane</c> holds
-    /// <c>RealizacjaPozycji</c> records, not lines): the realized line by its navigation, else by its key.
+    /// <c>RealizacjaPozycji</c> records, not lines): the realized line by its navigation, else by its key, and the quantity
+    /// it realizes (<c>RealizacjaPozycji.Ilosc</c>).
     /// </summary>
-    public sealed record RealizationRef(int? RealizedLineId, int RealizedLineKey);
+    public sealed record RealizationRef(int? RealizedLineId, int RealizedLineKey, decimal Quantity = 0m);
+
+    /// <summary>A receipt line an invoice line realizes, with the quantity its records realize together.</summary>
+    public sealed record RealizedLine(int LineId, decimal Quantity);
+
+    /// <summary>An FZ issued on the invoice's date, for the same-supplier, same-day, same-gross warning.</summary>
+    public sealed record InvoiceOnDate(int Id, string? Number, string? SupplierNip, decimal Gross);
 
     /// <summary>A payment form as Nexo holds it; null flags are unknown.</summary>
     public sealed record PurchaseForm(int Id, string? Name, bool Active, bool? Deferred, bool? Purchase, string? Currency);
@@ -86,7 +96,7 @@ public static class PurchaseInvoiceFromReceiptsRules
     public sealed record ProductFacts(int Id, string? Symbol, string? Name, bool? KeepsStock);
 
     /// <summary>One line of the filled invoice: what it realizes (<c>PozycjeRealizowane</c>) and whether it was added.</summary>
-    public sealed record LineFacts(int LineNumber, int? ProductId, string? ProductSymbol, decimal Quantity, IReadOnlyList<int> RealizedPositionIds, bool Additional);
+    public sealed record LineFacts(int LineNumber, int? ProductId, string? ProductSymbol, decimal Quantity, IReadOnlyList<RealizedLine> Realized, bool Additional);
 
     /// <summary>The filled invoice's header before the save.</summary>
     public sealed record HeaderFacts(
@@ -350,8 +360,8 @@ public static class PurchaseInvoiceFromReceiptsRules
 
             if (receipt.Linked is { } linked)
             {
-                errors.Add($"receiptIds: {name} already has a linked document ({Describe(new[] { linked })}, DokumentPowiazany); " +
-                           "Nexo's fill skips such a PZ.");
+                errors.Add($"receiptIds: {name} is already linked to another document ({Describe(new[] { linked })}, " +
+                           "DokumentPowiazany); refused as a precaution, so it is not invoiced twice.");
             }
 
             if (receipt.Corrections is { Count: > 0 } corrections)
@@ -485,8 +495,9 @@ public static class PurchaseInvoiceFromReceiptsRules
     }
 
     /// <summary>
-    /// An FZ of the same supplier with the same invoice number (case, outer and repeated spaces ignored) already in Nexo:
-    /// the refusal naming it, else null. <paramref name="externalNumber"/>: the requested number, else the one the fill set.
+    /// An FZ of the same supplier with the same invoice number (case and every whitespace ignored: "FV1/2023" is
+    /// "fv 1/2023") already in Nexo: the refusal naming it, else null. <paramref name="externalNumber"/>: the requested
+    /// number, else the one the fill set.
     /// </summary>
     public static string? DuplicateInvoice(IEnumerable<SupplierInvoice> supplierInvoices, string? externalNumber)
     {
@@ -504,6 +515,40 @@ public static class PurchaseInvoiceFromReceiptsRules
     }
 
     /// <summary>
+    /// A warning, not a refusal, when an FZ issued the same day for the same gross belongs to a supplier with the same NIP
+    /// (any supplier card): possibly the same invoice under another number. Null when there is none or no NIP to compare.
+    /// </summary>
+    public static string? SameDayAndGross(IEnumerable<InvoiceOnDate> invoicesThatDay, string? supplierNip, DateTime issueDate, decimal gross)
+    {
+        var nip = Digits(supplierNip);
+        if (nip.Length == 0)
+        {
+            return null;
+        }
+
+        var matches = invoicesThatDay
+            .Where(i => Digits(i.SupplierNip) == nip && Money2(i.Gross) == Money2(gross))
+            .OrderBy(i => i.Id)
+            .ToList();
+        return matches.Count == 0
+            ? null
+            : $"An FZ of a supplier with NIP {nip} issued {Day(issueDate)} for {Money(gross)} gross already exists: " +
+              $"{string.Join(", ", matches.Select(m => $"{m.Number ?? "FZ"} (id {m.Id})"))}; check it is not the same invoice.";
+    }
+
+    /// <summary>
+    /// The receipt lines an invoice line realizes, with the quantity: each realization record's realized line (as
+    /// <see cref="RealizedLineIds"/>), the quantities of records naming the same line added up.
+    /// </summary>
+    public static List<RealizedLine> Realizations(IEnumerable<RealizationRef> records) =>
+        records.Select(r => (Id: r.RealizedLineId ?? r.RealizedLineKey, r.Quantity))
+            .Where(r => r.Id > 0)
+            .GroupBy(r => r.Id)
+            .Select(g => new RealizedLine(g.Key, g.Sum(r => r.Quantity)))
+            .OrderBy(r => r.LineId)
+            .ToList();
+
+    /// <summary>
     /// The receipt lines an invoice line realizes: each realization record's realized line, by its navigation
     /// (<c>RealizacjaPozycji.PozycjaRealizowana</c>) when loaded, else by its key (<c>PozycjaRealizowanaId</c>). The
     /// record's own id is never a line id. Unset keys (0) are left out.
@@ -512,9 +557,10 @@ public static class PurchaseInvoiceFromReceiptsRules
         records.Select(r => r.RealizedLineId ?? r.RealizedLineKey).Where(id => id > 0).Distinct().OrderBy(id => id).ToList();
 
     /// <summary>
-    /// Whether the filled lines realize exactly the requested PZ: every PZ line by one invoice line, nothing else, and the
-    /// additional lines nothing. A line from the receipts without a realization record is an anomaly and refuses: an FZ
-    /// saved without the links would not be seen by the realized-PZ guard, and a retry would invoice the PZ again.
+    /// Whether the filled lines realize exactly the requested PZ: every PZ line by one invoice line and for its whole
+    /// quantity (in the line's unit or the base unit), nothing else, and the additional lines nothing. A line from the
+    /// receipts without a realization record is an anomaly and refuses: an FZ saved without the links would not be seen by
+    /// the realized-PZ guard, and a retry would invoice the PZ again. A partial realization refuses too.
     /// </summary>
     public static List<string> CheckRealization(
         IReadOnlyCollection<ReceiptFacts> receipts,
@@ -529,7 +575,7 @@ public static class PurchaseInvoiceFromReceiptsRules
             errors.Add($"lines: {additional.Count} additional line(s) on the invoice, {additionalRequested} requested.");
         }
 
-        foreach (var line in additional.Where(l => l.RealizedPositionIds.Count > 0))
+        foreach (var line in additional.Where(l => l.Realized.Count > 0))
         {
             errors.Add($"lines: additional line {line.LineNumber} ({line.ProductSymbol}) realizes a receipt line.");
         }
@@ -537,15 +583,17 @@ public static class PurchaseInvoiceFromReceiptsRules
         var positions = receipts.SelectMany(r => r.Positions.Select(p => (Receipt: r, Position: p))).ToList();
         var byPosition = positions.ToDictionary(p => p.Position.Id, p => p);
         var realizedBy = new Dictionary<int, List<int>>();
+        var realizedQuantity = new Dictionary<int, decimal>();
         foreach (var line in fromReceipts)
         {
-            if (line.RealizedPositionIds.Count == 0)
+            if (line.Realized.Count == 0)
             {
                 errors.Add($"lines: line {line.LineNumber} ({line.ProductSymbol}) realizes no receipt line.");
             }
 
-            foreach (var positionId in line.RealizedPositionIds)
+            foreach (var realized in line.Realized)
             {
+                var positionId = realized.LineId;
                 if (!byPosition.ContainsKey(positionId))
                 {
                     errors.Add($"lines: line {line.LineNumber} ({line.ProductSymbol}) realizes line {positionId} of a document that was not requested.");
@@ -554,6 +602,7 @@ public static class PurchaseInvoiceFromReceiptsRules
 
                 if (!realizedBy.TryGetValue(positionId, out var list)) realizedBy[positionId] = list = new List<int>();
                 list.Add(line.LineNumber);
+                realizedQuantity[positionId] = realizedQuantity.GetValueOrDefault(positionId) + realized.Quantity;
             }
         }
 
@@ -566,6 +615,11 @@ public static class PurchaseInvoiceFromReceiptsRules
             else if (list.Count > 1)
             {
                 errors.Add($"lines: line {positionId} of {Name(entry.Receipt)} is on invoice lines {string.Join(", ", list)}.");
+            }
+            else if (realizedQuantity[positionId] != entry.Position.Quantity && realizedQuantity[positionId] != entry.Position.BaseQuantity)
+            {
+                errors.Add($"lines: line {positionId} of {Name(entry.Receipt)} is realized for {Quantity(realizedQuantity[positionId])} of " +
+                           $"{Quantity(entry.Position.Quantity)}; a partial realization is refused.");
             }
         }
 
@@ -728,7 +782,11 @@ public static class PurchaseInvoiceFromReceiptsRules
     }
 
     private static string NormalizeNumber(string? number) =>
-        string.Join(' ', (number ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
+        new string((number ?? string.Empty).Where(c => !char.IsWhiteSpace(c)).ToArray()).ToUpperInvariant();
+
+    private static string Digits(string? value) => new string((value ?? string.Empty).Where(char.IsDigit).ToArray());
+
+    private static string Quantity(decimal value) => value.ToString("0.######", CultureInfo.InvariantCulture);
 
     private static void Date(List<string> errors, string field, DateTime? held, DateTime? requested)
     {

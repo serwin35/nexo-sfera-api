@@ -21,20 +21,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   what the fill added, `CzyMoznaDodacPlatnosc`, `DodajPlatnoscOdroczona`, `Termin` or `TerminDni`).
 - Refused with 400 and nothing saved, before anything is created: PZ of different suppliers, warehouses or branches, not
   in PLN, without lines, without `TerminFakturowania` (Nexo will not invoice them; the endpoint does not set it),
-  corrected (KPZ: not supported yet), already realized, with a `DokumentPowiazany`, or linked or associated to an FZ; an
+  corrected (KPZ: not supported yet), already realized, already linked to another document (`DokumentPowiazany`; refused
+  as a precaution), or linked or associated to an FZ; an
   inactive, immediate or non-purchase form; an unknown transaction, product or VAT rate; an issue, entry or sale date
   after today, an entry date before the issue date. To save, `externalNumber` and `expectedTotalGross` and/or
   `expectedAmountToPay` (for WNT) are required; `validateOnly` may leave them out.
 - Refused last before `Zapisz()`: an invoice whose branch, supplier, warehouse, dates, external number or transaction
   differ from the request; a line from the receipts without its realization record (`RealizacjaPozycji` in
-  `PozycjeRealizowane`; an unlinked FZ is never saved) or PZ lines not realized exactly once; a payment that is not the
-  one requested; an FZ of the same supplier with the same invoice number; an amount outside `tolerance` (default 0.00) of
-  `expectedTotalGross` / `expectedAmountToPay`. A PZ that is missing or outside the API key's branches: 404, one message.
+  `PozycjeRealizowane`; an unlinked FZ is never saved), PZ lines not realized exactly once or not for their whole
+  quantity (`RealizacjaPozycji.Ilosc` against the line's quantity or its base-unit quantity); a payment that is not the
+  one requested; an FZ of the same supplier with the same invoice number (case and every whitespace ignored); an amount
+  outside `tolerance` (default 0.00) of `expectedTotalGross` / `expectedAmountToPay`. An FZ of a supplier with the same
+  NIP issued the same day for the same gross is a warning, not a refusal. A PZ that is missing or outside the API key's branches: 404, one message.
   `branchSymbol` and `documentNumber` are refused.
 - `validateOnly` fills and checks the invoice, returns its lines, totals, payment and the number Nexo predicts
   (`ZrodloNumerowRezerwujace.PodajPrzewidywanyNumer`, nothing reserved), and saves nothing. A save returns 201 with the
   same description, the invoice as `GET /api/documents/{id}` shows it, `payments` and `settlement` read back in SQL, and
-  `realizedReceiptIds`; a read-back that fails after the save is a warning, never an error without the id.
+  `realizedReceiptIds`; a read-back or a `Dispose()` that fails after the save is a warning, never an error without the
+  id.
 - `GET /api/documents/capabilities` → `purchaseInvoiceFromReceipts`, `purchaseInvoiceFromReceiptsOptions`.
 
 ### Fixed (2026-12-08) - sales invoices and receipts get the requested payment (supersedes #34)

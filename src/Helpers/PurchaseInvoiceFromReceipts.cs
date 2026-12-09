@@ -203,7 +203,8 @@ public static class PurchaseInvoiceFromReceipts
             return Refused("The invoice was not created; nothing was saved", new List<string> { $"Nexo did not create the invoice: {ex.Message}" }, result);
         }
 
-        using (invoice)
+        // Not a using: a Dispose() that throws after a successful Zapisz() must not hide the saved invoice's id.
+        try
         {
             var additionalLines = new List<PozycjaDokumentu>();
             try
@@ -262,6 +263,12 @@ public static class PurchaseInvoiceFromReceipts
             if (Rules.DuplicateInvoice(SupplierInvoices(sfera, main.SupplierId), header.NumerZewnetrzny) is { } duplicate)
             {
                 checks.Add(duplicate);
+            }
+
+            if (header.DataWydaniaWystawienia is DateTime issued
+                && Rules.SameDayAndGross(InvoicesOn(sfera, issued), SdkMember.Text(() => header.Podmiot?.NIP), issued, result.TotalGross) is { } sameDay)
+            {
+                result.Warnings.Add(sameDay);
             }
 
             var (grossDifference, grossRefusal) = Rules.CheckAmount("expectedTotalGross", "gross", request.ExpectedTotalGross, request.Tolerance, result.TotalGross);
@@ -328,6 +335,21 @@ public static class PurchaseInvoiceFromReceipts
             result.Number = SdkMember.Text(() => header.NumerWewnetrzny.PelnaSygnatura);
             result.NumberIsPreview = false;
         }
+        finally
+        {
+            try
+            {
+                invoice.Dispose();
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                logger.LogWarning(ex, "[FZ from PZ] Disposing the invoice business object failed (saved: {Saved})", result.Saved);
+                if (result.Saved)
+                {
+                    result.Warnings.Add("Saved; releasing the invoice object in the bridge failed afterwards (see the bridge log).");
+                }
+            }
+        }
 
         // Saved: nothing below may turn the answer into an error without the id. Each read-back that fails becomes a warning.
         var documentId = result.DocumentId!.Value;
@@ -384,7 +406,7 @@ public static class PurchaseInvoiceFromReceipts
                 Currency = d.Waluta == null ? null : d.Waluta.Symbol,
                 Net = d.Wartosc.NettoPoRabacie,
                 Gross = d.Wartosc.BruttoPoRabacie,
-                Positions = d.Pozycje.Select(p => new { p.Id, p.AsortymentAktualnyId, p.Ilosc }),
+                Positions = d.Pozycje.Select(p => new { p.Id, p.AsortymentAktualnyId, p.Ilosc, p.IloscWJednostceBazowej }),
                 RealizedBy = d.DokumentyRealizujace.Select(r => new { r.Id, r.Symbol, Number = r.NumerWewnetrzny.PelnaSygnatura }),
                 Related = d.DokumentyPowiazane.Select(r => new { r.Id, r.Symbol, Number = r.NumerWewnetrzny.PelnaSygnatura }),
                 LinkedId = d.Dokument_DokumentPowiazany_Id,
@@ -424,7 +446,7 @@ public static class PurchaseInvoiceFromReceipts
                 r.Currency,
                 r.Net,
                 r.Gross,
-                r.Positions.Select(p => new Rules.ReceiptPosition(p.Id, p.AsortymentAktualnyId, p.Ilosc)).OrderBy(p => p.Id).ToList(),
+                r.Positions.Select(p => new Rules.ReceiptPosition(p.Id, p.AsortymentAktualnyId, p.Ilosc, p.IloscWJednostceBazowej)).OrderBy(p => p.Id).ToList(),
                 r.RealizedBy.Select(x => new Rules.LinkedDocument(x.Id, x.Symbol, x.Number)).ToList(),
                 r.Related.Select(x => new Rules.LinkedDocument(x.Id, x.Symbol, x.Number)).ToList(),
                 r.LinkedId is int linkedId ? new Rules.LinkedDocument(linkedId, r.LinkedSymbol, r.LinkedNumber) : null,
@@ -564,7 +586,7 @@ public static class PurchaseInvoiceFromReceipts
                 SdkMember.Read(() => p.AsortymentAktualny == null ? p.AsortymentAktualnyId : p.AsortymentAktualny.Id, null),
                 SdkMember.Text(() => p.AsortymentAktualny?.Symbol),
                 p.Ilosc,
-                RealizedLineIds(p),
+                Realizations(p),
                 additional.Contains(p)))
             .ToList();
 
@@ -574,10 +596,29 @@ public static class PurchaseInvoiceFromReceipts
     /// (<c>PozycjaRealizowana</c>, key <c>PozycjaRealizowanaId</c>). <c>WypelnijNaPodstawiePZ</c> creates them
     /// (<c>OznaczRealizacje</c>). An unreadable collection gives no ids, which the realization check refuses.
     /// </summary>
-    public static List<int> RealizedLineIds(PozycjaDokumentu line) =>
-        SdkMember.Read(() => Rules.RealizedLineIds(line.PozycjeRealizowane
-            .Select(r => new Rules.RealizationRef(r.PozycjaRealizowana != null ? r.PozycjaRealizowana.Id : (int?)null, r.PozycjaRealizowanaId))),
-            new List<int>());
+    public static List<int> RealizedLineIds(PozycjaDokumentu line) => Realizations(line).Select(r => r.LineId).ToList();
+
+    /// <summary>
+    /// <see cref="RealizedLineIds"/> with the quantity each realized line gets (<c>RealizacjaPozycji.Ilosc</c>, added up per
+    /// line). An unreadable collection gives none.
+    /// </summary>
+    public static List<Rules.RealizedLine> Realizations(PozycjaDokumentu line) =>
+        SdkMember.Read(() => Rules.Realizations(line.PozycjeRealizowane
+            .Select(r => new Rules.RealizationRef(r.PozycjaRealizowana != null ? r.PozycjaRealizowana.Id : (int?)null, r.PozycjaRealizowanaId, r.Ilosc))),
+            new List<Rules.RealizedLine>());
+
+    /// <summary>Every FZ issued on <paramref name="day"/>, with its supplier's NIP and gross, read in SQL.</summary>
+    private static List<Rules.InvoiceOnDate> InvoicesOn(Uchwyt sfera, DateTime day)
+    {
+        var from = day.Date;
+        var to = from.AddDays(1);
+        return sfera.Dokumenty().Dane.Wszystkie()
+            .Where(d => d.Symbol.StartsWith("FZ") && d.DataWydaniaWystawienia >= from && d.DataWydaniaWystawienia < to)
+            .Select(d => new { d.Id, Number = d.NumerWewnetrzny.PelnaSygnatura, Nip = d.Podmiot.NIP, Gross = d.Wartosc.BruttoPoRabacie })
+            .ToList()
+            .Select(d => new Rules.InvoiceOnDate(d.Id, d.Number, d.Nip, d.Gross))
+            .ToList();
+    }
 
     /// <summary>The supplier's FZ with an invoice number, read in SQL, for the duplicate check.</summary>
     private static List<Rules.SupplierInvoice> SupplierInvoices(Uchwyt sfera, int? supplierId)
