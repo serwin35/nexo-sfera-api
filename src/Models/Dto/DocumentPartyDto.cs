@@ -86,16 +86,20 @@ public class DocumentPartyRoleDto
     public string? Source { get; set; }
 }
 
-/// <summary>The contractor data a document keeps (<c>PodmiotHistoria</c>).</summary>
+/// <summary>
+/// The contractor data the document prints (<c>PodmiotWybrany</c>, a <c>PodmiotHistoria</c>) and its address
+/// (<c>AdresKontrahenta.LiniaCalosc</c>).
+/// </summary>
 public class DocumentPartyHistoryDto
 {
     public int? HistoryId { get; set; }
     public int? ContractorId { get; set; }
     public string? Name { get; set; }
     public string? Nip { get; set; }
+    public string? Address { get; set; }
 }
 
-/// <summary>A settlement (<c>Rozrachunek</c>) of the document and its contractor.</summary>
+/// <summary>A settlement (<c>Rozrachunek</c>) of the document, its contractor and its repayment bank account.</summary>
 public class DocumentPartySettlementDto
 {
     public int Id { get; set; }
@@ -103,4 +107,10 @@ public class DocumentPartySettlementDto
 
     /// <summary>Read back after a save; null before it.</summary>
     public int? ContractorIdAfter { get; set; }
+
+    /// <summary><c>Rozrachunek.RachunekBankowySplaty</c> before the change.</summary>
+    public int? RepaymentAccountIdBefore { get; set; }
+
+    /// <summary>Read back after a save; null before it.</summary>
+    public int? RepaymentAccountIdAfter { get; set; }
 }

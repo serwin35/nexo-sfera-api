@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (2026-12-10) - `PUT /api/documents/{id}/party` after review
+- Same taxpayer only: the card the role names now and the target must carry the same NIP (`CustomerNipRules.Normalize`),
+  neither empty, and the role must not be empty; otherwise 400 saying that a different buyer needs a correction (FS) or is
+  another supplier's invoice (FZ), out of scope. A printed NIP (`PodmiotWybrany`) that differs on Nexo's copy refuses; a
+  changed printed name or address (`AdresKontrahenta`) is a warning with both values. `mainPartyAfter` (now with
+  `address`) is filled from Nexo's copy with `validateOnly`.
+- Links fail closed and include `DokumentPowiazany` both ways (a WZ points to its FS, a PZ to its FZ): counted and listed
+  in SQL, refused when any or when unreadable, and counted again on the opened copy. `DocumentLinks.Read` is no longer
+  used here.
+- KSeF fails closed: only `DoWyslaniaNieWygenerowano`, `NieDotyczy` and `NiePodlegaWysylce` pass, an unreadable status
+  refuses; deleted e-invoices, `PowiazanieZDokumentemElektronicznym`, `ReczniePowiazanyDokumentElektroniczny` and offline or
+  emergency invoice forms (`FormaFakturyNienatychmiastowa`) refuse.
+- The content guard also compares the tax id kind, `ProceduryJpkVat`, `TypDokumentuJpkVat`, `PrzyczynaZwolnieniaVAT`,
+  both exchange rates, `WyliczenieVAT`, `PodlegaDeklaracjiIntrastat`, `RachunekBankowyKlienta` and each payment's form.
+- A settlement tied to a bank order, a collection document, an assignment, an accounting note, a compensation proposal,
+  a VAT/KPiR/EP/ZPiK/OSS entry or accounting document lines refuses. Its `RachunekBankowySplaty` is read before and after
+  (`settlements[].repaymentAccountIdBefore/After`); a moved one is `notKept`.
+- `changed: false` still checks the saved state (`PodmiotWybrany` of `Podmiot`, settlements on the financial party) and
+  answers 500 with `notKept` when it does not hold. Nexo's `PodmiotFinansowy` must match the bridge's table before a
+  save with a settlement.
+- An unreadable `MoznaZapisac` refuses. Discarding Nexo's copy and the read-back after a successful `Zapisz()` can no
+  longer turn a saved document into an unexplained error: both answer "saved" with the document id.
+- An exported or sent JPK_V7M/V7K covering a date of an FS or FZ is a warning.
+
 ### Added (2026-12-10) - `PUT /api/documents/{id}/party`: move a party role to another contractor card
 - New endpoint. It moves one role of a saved document to another card:
   - FS: `buyer`, `recipient`, `payer`;

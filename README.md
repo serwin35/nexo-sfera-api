@@ -877,8 +877,10 @@ curl -X PUT http://localhost:5000/api/documents/113535/dates \
 
 ### Zmiana kontrahenta na zapisanym dokumencie (`party`)
 
-`PUT /api/documents/{id}/party` przenosi jedną rolę kontrahenta zapisanego dokumentu na inną kartotekę, np. FS lub WZ
-wystawione na zdublowaną kartotekę → na kartotekę, która zostaje. Most używa usługi nexo `PodmiotyDokumentu`
+`PUT /api/documents/{id}/party` przenosi jedną rolę kontrahenta zapisanego dokumentu na inną kartotekę **tego samego
+podatnika**, np. FS wystawioną na zdublowaną kartotekę → na kartotekę, która zostaje. Obie kartoteki muszą mieć ten sam
+NIP (porównanie bez separatorów i prefiksu PL); inny NIP albo brak NIP → `400`. Inny nabywca na FS to korekta (KFS), inny
+sprzedawca na FZ to faktura innego dostawcy — tego endpoint nie robi. Most używa usługi nexo `PodmiotyDokumentu`
 (`SprobujUstawic…WedlugId`), więc nexo sam przepisuje dane kontrahenta na dokumencie (`PodmiotWybrany`), adres i
 pozostałe pola zależne od kartoteki.
 
@@ -903,27 +905,39 @@ curl -X PUT http://localhost:5000/api/documents/120001/party \
   albo inny numer → `409`. Nieznane pola → `400`.
 - Odmowa `400`, nic nie jest zapisane. Wszystkie powody są podane naraz:
   - inny symbol albo rola, dokument anulowany;
-  - numer albo wysłany status KSeF, e-Faktura w nexo;
-  - rozrachunek rozliczony (całkiem lub częściowo), płatność nieodroczona albo z dokumentem finansowym;
+  - numer KSeF; status KSeF inny niż `DoWyslaniaNieWygenerowano`, `NieDotyczy`, `NiePodlegaWysylce` albo nieczytelny;
+    e-Faktura w nexo (także usunięta albo powiązana ręcznie); forma faktury offline lub awaryjna;
+  - rozrachunek rozliczony (całkiem lub częściowo) albo powiązany z czymkolwiek innym (dyspozycja bankowa, windykacja,
+    cesja, nota księgowa, propozycja kompensaty, zapis w ewidencji VAT/KPiR/EP/ZPiK/OSS, pozycje dokumentów księgowych);
+    płatność nieodroczona albo z dokumentem finansowym;
   - dokument w księgowaniu lub zaksięgowany (`StatusKsiegowy` 3–5);
   - którakolwiek data dokumentu w okresie zablokowanym w nexo;
-  - korekty, dokumenty powiązane (lista w `linkedDocuments`, np. WZ do FS);
+  - korekty, dokumenty powiązane w którąkolwiek stronę (lista w `linkedDocuments`, np. WZ do FS przez
+    `DokumentPowiazany`), także gdy powiązań nie da się odczytać;
   - kartoteka docelowa nieistniejąca, nieaktywna (nexo sam jej nie przyjmie), nieokreślona albo jednorazowa;
+  - inny NIP kartoteki docelowej niż obecnej, brak NIP którejś z nich, pusta rola;
   - każda odmowa nexo.
 - Nexo przy zmianie kontrahenta może zmienić także inne rzeczy. Odmowa `400`, gdy:
-  - zmieniłby wartości, walutę, sposób liczenia, transakcję, poziom cen, flagi VAT, formę faktury, pozycje albo płatności;
+  - zmieniłby wartości, walutę, kursy, sposób liczenia, transakcję, poziom cen, flagi VAT, wyliczanie VAT, przyczynę
+    zwolnienia, procedury i typ dokumentu JPK_V7, rodzaj identyfikatora podatkowego, Intrastat, rachunek bankowy
+    kontrahenta, formę faktury, pozycje albo płatności (także formę płatności);
+  - zmieniłby drukowany NIP (`PodmiotWybrany`);
   - przestawiłby inną rolę na trzecią kartotekę.
 
   Rola, która przechodzi ze starej kartoteki na nową razem z żądaną, jest dozwolona i podana w `followedRoles` i
-  `warnings`; tak jest np. z płatnikiem FS przy zmianie nabywcy. Zmiana sposobu dostawy daje tylko ostrzeżenie.
+  `warnings`; tak jest np. z płatnikiem FS przy zmianie nabywcy. Zmiana sposobu dostawy, drukowanej nazwy albo adresu
+  daje tylko ostrzeżenie (z wartościami przed i po), tak samo wyeksportowany lub wysłany JPK_V7 obejmujący daty FS/FZ.
 - `validateOnly: true` → `200`: zmiana w pamięci nexo i walidacja nexo, nic nie jest zapisane.
 - Odpowiedź:
   - `before`/`after`: każda rola z kartoteką i polem źródłowym;
-  - `mainPartyBefore`/`mainPartyAfter`: dane kontrahenta zapisane na dokumencie;
-  - `followedRoles`, `settlements` (kontrahent rozrachunku przed i po), `nexoMessages`, `warnings`;
+  - `mainPartyBefore`/`mainPartyAfter`: dane kontrahenta drukowane na dokumencie (nazwa, NIP, adres); przy
+    `validateOnly` `mainPartyAfter` pokazuje, co wydrukowałby nexo;
+  - `followedRoles`, `settlements` (kontrahent i rachunek spłaty rozrachunku przed i po), `nexoMessages`, `warnings`;
   - `remainingReferences`: pola dokumentu, które nadal wskazują starą kartotekę. Przenieś je, zanim usuniesz duplikat.
-- Po zapisie role, dane kontrahenta, sumy i kontrahent rozrachunku są odczytane z bazy. Coś niezgodne z planem → `500`
-  z `notKept`. Rola, która już wskazuje kartotekę → `200` z `changed: false` (bezpieczne ponowienie).
+- Po zapisie role, dane kontrahenta, sumy, kontrahent i rachunek spłaty rozrachunku są odczytane z bazy. Coś niezgodne
+  z planem → `500` z `notKept`. Rola, która już wskazuje kartotekę → `200` z `changed: false` (bezpieczne ponowienie);
+  gdy jednak dokument jest niespójny (dane drukowane innej kartoteki, rozrachunek na innym kontrahencie) → `500`
+  z `notKept`.
 - Pierwsze użycie: najpierw `validateOnly`, człowiek czyta odpowiedź, potem jeden zapis i `GET`
   (`docs/BRIDGE-EDIT-CAPABILITIES.md`, 3.2).
 - Klient sprawdza `GET /api/documents/capabilities` → `documentPartyRoles`, `documentPartyFields`.

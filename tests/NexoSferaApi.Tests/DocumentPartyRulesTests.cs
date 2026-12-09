@@ -28,7 +28,7 @@ public sealed class DocumentPartyRulesTests
         bool canceled = false,
         string? branch = "DMs",
         string? ksefNumber = null,
-        string? ksefStatus = null,
+        string? ksefStatus = "DoWyslaniaNieWygenerowano",
         int electronic = 0,
         IReadOnlyList<Rules.Settlement>? settlements = null,
         IReadOnlyList<Rules.Payment>? payments = null,
@@ -296,7 +296,6 @@ public sealed class DocumentPartyRulesTests
             e => e.Contains("it has KSeF number 5260000000-20261203-ABCDEF", StringComparison.Ordinal));
         Assert.Contains(Rules.CheckDocument(Fs(ksefStatus: "WTrakcieWysylania"), Rules.Buyer, NoBranches),
             e => e.Contains("its KSeF status is WTrakcieWysylania", StringComparison.Ordinal));
-        Assert.Empty(Rules.CheckDocument(Fs(ksefStatus: "NieWyslano"), Rules.Buyer, NoBranches));
         Assert.Contains(Rules.CheckDocument(Fs(electronic: 1), Rules.Buyer, NoBranches),
             e => e.Contains("Nexo holds 1 e-invoice(s) for it (DokumentElektroniczny)", StringComparison.Ordinal));
     }
@@ -372,6 +371,86 @@ public sealed class DocumentPartyRulesTests
         Assert.Contains("Send role \"seller\"", error);
     }
 
+    [Theory]
+    [InlineData("DoWyslaniaNieWygenerowano", false)]
+    [InlineData("NieDotyczy", false)]
+    [InlineData("NiePodlegaWysylce", false)]
+    [InlineData("DoWyslania", true)]
+    [InlineData("Wyslano", true)]
+    [InlineData("PrzyjetoWKsef", true)]
+    [InlineData("NiezgodneZeSchematem", true)]
+    [InlineData("Nieokreslony", true)]
+    public void OnlyAnInvoiceWithNoGeneratedEInvoicePasses(string status, bool refused)
+    {
+        var errors = Rules.CheckDocument(Fs(ksefStatus: status), Rules.Buyer, NoBranches);
+
+        Assert.Equal(refused, errors.Any(e => e.Contains($"its KSeF status is {status}", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void TheKsefStatusesThatPassAreNexosOwn()
+    {
+        var names = Enum.GetNames(typeof(InsERT.Moria.Dokumenty.Logistyka.StatusKSeF));
+
+        Assert.All(Rules.PassingKsefStatuses, status => Assert.Contains(status, names));
+    }
+
+    [Fact]
+    public void AnUnreadableKsefStatusIsRefused()
+    {
+        Assert.Contains(Rules.CheckDocument(Fs(ksefStatus: null), Rules.Buyer, NoBranches),
+            e => e.Contains("its KSeF status (KSeFExtensions.StatusKSeF) could not be read", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ADeletedOrLinkedEInvoiceOrAnOfflineFormIsRefused()
+    {
+        Assert.Contains(Rules.CheckDocument(Fs() with { DeletedElectronicDocuments = 1 }, Rules.Buyer, NoBranches),
+            e => e.Contains("1 deleted e-invoice(s) of it (DaneUsunietychDokumentowElektronicznych)", StringComparison.Ordinal));
+        Assert.Contains(Rules.CheckDocument(Fs() with { ElectronicDocumentLink = true }, Rules.Buyer, NoBranches),
+            e => e.Contains("it is linked to an e-invoice (PowiazanieZDokumentemElektronicznym", StringComparison.Ordinal));
+        Assert.Contains(Rules.CheckDocument(Fs() with { ManualElectronicDocument = true }, Rules.Buyer, NoBranches),
+            e => e.Contains("ReczniePowiazanyDokumentElektroniczny", StringComparison.Ordinal));
+        Assert.Contains(Rules.CheckDocument(Fs() with { OfflineInvoiceForm = true }, Rules.Buyer, NoBranches),
+            e => e.Contains("its invoice form is offline or emergency KSeF (KSEFOffline, KSEFAwaryjna)", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ASettlementTiedToAnythingElseKeepsItsContractor()
+    {
+        var tied = new Rules.Settlement(9001, 1230m, 1230m, 0, Duplicate)
+        {
+            Attachments = new[] { "a bank order (DyspozycjaBankowa)", "2 accounting document line(s) (PozycjeDokumentowKsiegowych)" },
+        };
+
+        var error = Assert.Single(Rules.CheckDocument(Fs(settlements: new[] { tied }), Rules.Buyer, NoBranches));
+        Assert.Contains("settlement 9001 is tied to a bank order (DyspozycjaBankowa), 2 accounting document line(s)", error);
+    }
+
+    [Fact]
+    public void LinksThatCannotBeReadOrListedAreRefused()
+    {
+        Assert.Contains(Rules.CheckDocument(Fs() with { LinksUnreadable = true }, Rules.Buyer, NoBranches),
+            e => e.Contains("its linked documents could not be read", StringComparison.Ordinal));
+        Assert.Contains(Rules.CheckDocument(Fs() with { LinkCount = 1 }, Rules.Buyer, NoBranches),
+            e => e.Contains("it is linked to 1 document(s) Nexo keeps a link to", StringComparison.Ordinal));
+
+        // A WZ points to its FS through DokumentPowiazany.
+        var wz = Fs(symbol: "WZ", linked: new[] { new Rules.LinkedDocument(120001, "FS", "FS 15/12/2026", Rules.LinkedTo) }) with { LinkCount = 1 };
+        Assert.Contains("it is linked to FS 15/12/2026 (id 120001, linked-to)", Assert.Single(Rules.CheckDocument(wz, Rules.Recipient, NoBranches)));
+    }
+
+    [Fact]
+    public void AnExportedVatFileIsAWarning()
+    {
+        var name = "documentId 120001 (FS 15/12/2026)";
+        Assert.Contains(Rules.Warnings(Fs() with { VatFiles = new[] { "JPK_V7M 2026-12-01–2026-12-31 (id 5, exported)" } }),
+            w => w.StartsWith($"{name}: JPK_V7M 2026-12-01–2026-12-31 (id 5, exported) already covers its dates", StringComparison.Ordinal));
+        Assert.Contains(Rules.Warnings(Fs() with { VatFilesUnreadable = true }),
+            w => w.Contains("the JPK_V7 files could not be read", StringComparison.Ordinal));
+        Assert.Empty(Rules.Warnings(Fs()));
+    }
+
     // ---- The target card ----
 
     [Fact]
@@ -384,6 +463,56 @@ public sealed class DocumentPartyRulesTests
         Assert.Contains("is Nexo's undefined contractor (Nieokreslony)", Assert.Single(Rules.CheckTarget(Card(undefined: true), Kept)));
         Assert.Contains("is a one-time card (Jednorazowy)", Assert.Single(Rules.CheckTarget(Card(oneTime: true), Kept)));
         Assert.Equal("contractor 502 (K0502, Kowalski Sp. z o.o.)", Rules.Label(Card()));
+    }
+
+    private static Rules.Contractor Other(int id = Duplicate, string? nip = "5260000000") =>
+        new(id, "K0501", "Kowalski (duplikat)", nip, true, false, false);
+
+    [Fact]
+    public void ADuplicateCardOfTheSameTaxpayerPasses()
+    {
+        Assert.Empty(Rules.CheckSameTaxpayer("FS", Rules.Buyer, Duplicate, Other(nip: "PL 526-000-00-00"), Card()));
+    }
+
+    [Fact]
+    public void AnotherTaxpayerIsOutOfScope()
+    {
+        var fs = Assert.Single(Rules.CheckSameTaxpayer("FS", Rules.Buyer, Duplicate, Other(nip: "7770000000"), Card()));
+        Assert.Contains("contractor 502 (K0502, Kowalski Sp. z o.o.) has NIP 5260000000, contractor 501 (K0501, Kowalski (duplikat)) " +
+                        "(the buyer now) has NIP 7770000000", fs);
+        Assert.Contains("issue a correction invoice (KFS); that is out of scope here", fs);
+
+        var fz = Assert.Single(Rules.CheckSameTaxpayer("FZ", Rules.Seller, 602, Other(602, "7770000000"), Card()));
+        Assert.Contains("A different seller is another supplier's invoice", fz);
+    }
+
+    [Fact]
+    public void AnEmptyNipOrRoleOrAnUnreadableCardIsRefused()
+    {
+        Assert.Contains("contractor 501 (K0501, Kowalski (duplikat)) has no NIP",
+            Assert.Single(Rules.CheckSameTaxpayer("FS", Rules.Buyer, Duplicate, Other(nip: " - "), Card())));
+        Assert.Contains("the recipient is empty",
+            Assert.Single(Rules.CheckSameTaxpayer("FS", Rules.Recipient, null, null, Card())));
+        Assert.Contains("contractor 501, the buyer now, could not be read",
+            Assert.Single(Rules.CheckSameTaxpayer("FS", Rules.Buyer, Duplicate, null, Card())));
+    }
+
+    [Fact]
+    public void ThePrintedNipMustStayAndOtherPrintedDataIsReported()
+    {
+        var before = new Rules.Printed(Duplicate, "Kowalski Sp. z o.o.", "526-000-00-00", "ul. Długa 1, 00-001 Warszawa");
+
+        var same = Rules.CheckPrinted("FS", before, before with { ContractorId = Kept, Nip = "5260000000" });
+        Assert.Empty(same.Errors);
+        Assert.Empty(same.Warnings);
+
+        var moved = Rules.CheckPrinted("FS", before, before with { Name = "Kowalski Spółka z o.o.", Address = "ul. Krótka 2, 00-002 Warszawa" });
+        Assert.Empty(moved.Errors);
+        Assert.Contains("name \"Kowalski Sp. z o.o.\" → \"Kowalski Spółka z o.o.\"; address \"ul. Długa 1, 00-001 Warszawa\" → " +
+                        "\"ul. Krótka 2, 00-002 Warszawa\"", Assert.Single(moved.Warnings));
+
+        var other = Rules.CheckPrinted("FS", before, before with { Nip = "7770000000" });
+        Assert.Contains("Nexo would print NIP 7770000000 instead of 526-000-00-00", Assert.Single(other.Errors));
     }
 
     // ---- What the client expects ----
@@ -500,7 +629,7 @@ public sealed class DocumentPartyRulesTests
 
         Assert.Contains(changes, c => c.Contains("its net value from 1000.00 to 980.00", StringComparison.Ordinal));
         Assert.Contains(changes, c => c.Contains("line 71 from 2 × 500.00 net", StringComparison.Ordinal));
-        Assert.Contains(changes, c => c.Contains("payment 31 from kind 3, 1230.00, due 2026-12-17 to kind 3, 1205.40, due 2026-12-31", StringComparison.Ordinal));
+        Assert.Contains(changes, c => c.Contains("payment 31 from kind 3, 1230.00, due 2026-12-17, form (none) to kind 3, 1205.40, due 2026-12-31, form (none)", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -524,39 +653,77 @@ public sealed class DocumentPartyRulesTests
         Assert.Empty(Rules.ContentChanges("FS", Content(), Content(delivery: 5)));
     }
 
+    [Fact]
+    public void VatJpkRatesBankAccountAndPaymentFormMustStay()
+    {
+        var before = Content() with
+        {
+            TaxIdKind = 0, JpkProcedures = 0, JpkDocumentType = 0, VatExemptionReason = null, DocumentExchangeRate = 1m,
+            VatExchangeRate = 1m, VatCalculation = 0, Intrastat = false, CustomerBankAccount = 40,
+        };
+
+        Assert.Empty(Rules.ContentChanges("FS", before, before));
+        foreach (var (after, what) in new (Rules.Content, string)[]
+                 {
+                     (before with { TaxIdKind = 1 }, "tax id kind (IdentyfikatorPodatkowyKlienta)"),
+                     (before with { JpkProcedures = 4 }, "JPK_V7 procedures (ProceduryJpkVat)"),
+                     (before with { JpkDocumentType = 1 }, "JPK_V7 document type (TypDokumentuJpkVat)"),
+                     (before with { VatExemptionReason = 3 }, "VAT exemption reason (PrzyczynaZwolnieniaVAT)"),
+                     (before with { DocumentExchangeRate = 4.25m }, "exchange rate (KursWalutyDokumentu) from 1 to 4.25"),
+                     (before with { VatExchangeRate = 4.3m }, "VAT exchange rate (KursWalutyVat)"),
+                     (before with { VatCalculation = 1 }, "VAT calculation (WyliczenieVAT)"),
+                     (before with { Intrastat = true }, "Intrastat flag (PodlegaDeklaracjiIntrastat)"),
+                     (before with { CustomerBankAccount = 41 }, "contractor bank account (RachunekBankowyKlienta) from 40 to 41"),
+                 })
+        {
+            Assert.Contains(Rules.ContentChanges("FS", before, after), c => c.Contains(what, StringComparison.Ordinal));
+        }
+
+        var transfer = Content(payments: new[] { new Rules.PaymentTerms(31, DocumentDatesRules.Deferred, 1230m, new DateTime(2026, 12, 17)) { FormId = 2 } });
+        var card = Content(payments: new[] { new Rules.PaymentTerms(31, DocumentDatesRules.Deferred, 1230m, new DateTime(2026, 12, 17)) { FormId = 5 } });
+        var change = Assert.Single(Rules.ContentChanges("FS", transfer, card));
+        Assert.Contains("Nexo would change payment 31 from", change);
+        Assert.Contains("form 2 to kind", change);
+        Assert.Contains("form 5 (the new contractor's terms)", change);
+    }
+
     // ---- After the save ----
 
     private static IReadOnlyDictionary<string, int?> Planned() =>
         Rules.Effective("FS", new Rules.PartyFields(Kept, null, null, null, null, OwnCompany, Kept));
 
     private static Rules.SavedState Saved(
-        int? main = Kept, int? payer = Kept, int? history = Kept, decimal net = 1000m, int? settlementContractor = Kept) =>
+        int? main = Kept, int? payer = Kept, int? history = Kept, decimal net = 1000m, int? settlementContractor = Kept,
+        int? repaymentAccount = 77) =>
         new(new Rules.PartyFields(main, null, null, null, null, OwnCompany, payer), history, net, 1230m,
-            new[] { new Rules.Settlement(9001, 1230m, 1230m, 0, settlementContractor) });
+            new[] { new Rules.Settlement(9001, 1230m, 1230m, 0, settlementContractor) { RepaymentAccount = repaymentAccount } });
+
+    private static IReadOnlyList<Rules.Settlement> SettlementsBefore() =>
+        new[] { new Rules.Settlement(9001, 1230m, 1230m, 0, Duplicate) { RepaymentAccount = 77 } };
 
     [Fact]
     public void ASaveAsPlannedIsKept()
     {
-        Assert.Empty(Rules.NotKept("FS", Rules.Buyer, Kept, Planned(), Saved(), Kept, 1000m, 1230m));
+        Assert.Empty(Rules.NotKept("FS", Rules.Buyer, Kept, Planned(), Saved(), Kept, 1000m, 1230m, SettlementsBefore()));
     }
 
     [Fact]
     public void ARoleOrPrintedDataNotSavedAsPlannedIsNotKept()
     {
-        Assert.Contains(Rules.NotKept("FS", Rules.Buyer, Kept, Planned(), Saved(main: Duplicate, history: Duplicate), Kept, 1000m, 1230m),
+        Assert.Contains(Rules.NotKept("FS", Rules.Buyer, Kept, Planned(), Saved(main: Duplicate, history: Duplicate), Kept, 1000m, 1230m, SettlementsBefore()),
             e => e.StartsWith("buyer: saved as contractor 501, not contractor 502.", StringComparison.Ordinal));
-        Assert.Contains(Rules.NotKept("FS", Rules.Buyer, Kept, Planned(), Saved(payer: Duplicate), Kept, 1000m, 1230m),
+        Assert.Contains(Rules.NotKept("FS", Rules.Buyer, Kept, Planned(), Saved(payer: Duplicate), Kept, 1000m, 1230m, SettlementsBefore()),
             e => e.StartsWith("payer: saved as contractor 501; Nexo had it as contractor 502", StringComparison.Ordinal));
-        Assert.Contains(Rules.NotKept("FS", Rules.Buyer, Kept, Planned(), Saved(history: Duplicate), Kept, 1000m, 1230m),
+        Assert.Contains(Rules.NotKept("FS", Rules.Buyer, Kept, Planned(), Saved(history: Duplicate), Kept, 1000m, 1230m, SettlementsBefore()),
             e => e.Contains("the printed contractor data (PodmiotWybrany) belongs to contractor 501", StringComparison.Ordinal));
-        Assert.Contains(Rules.NotKept("FS", Rules.Buyer, Kept, Planned(), Saved(net: 999m), Kept, 1000m, 1230m),
+        Assert.Contains(Rules.NotKept("FS", Rules.Buyer, Kept, Planned(), Saved(net: 999m), Kept, 1000m, 1230m, SettlementsBefore()),
             e => e.StartsWith("totals: net 1000.00 → 999.00", StringComparison.Ordinal));
     }
 
     [Fact]
     public void ASettlementLeftOnTheOldCardIsNotKept()
     {
-        var errors = Rules.NotKept("FS", Rules.Buyer, Kept, Planned(), Saved(settlementContractor: Duplicate), Kept, 1000m, 1230m);
+        var errors = Rules.NotKept("FS", Rules.Buyer, Kept, Planned(), Saved(settlementContractor: Duplicate), Kept, 1000m, 1230m, SettlementsBefore());
 
         Assert.Contains("settlement 9001 names contractor 501; the document's financial party is contractor 502", Assert.Single(errors));
     }
@@ -569,6 +736,42 @@ public sealed class DocumentPartyRulesTests
 
         Assert.Equal(new[] { "Dokument.Odbiorca still names contractor 501.", "settlement 9001 still names contractor 501." }, references);
         Assert.Empty(Rules.RemainingReferences(null, fields, Array.Empty<Rules.Settlement>()));
+    }
+
+    [Fact]
+    public void AMovedRepaymentAccountOrAMissingSettlementIsNotKept()
+    {
+        Assert.Contains("settlement 9001: its repayment bank account (RachunekBankowySplaty) moved from 77 to 78.",
+            Assert.Single(Rules.NotKept("FS", Rules.Buyer, Kept, Planned(), Saved(repaymentAccount: 78), Kept, 1000m, 1230m, SettlementsBefore())));
+
+        var gone = new Rules.SavedState(new Rules.PartyFields(Kept, null, null, null, null, OwnCompany, Kept), Kept, 1000m, 1230m,
+            Array.Empty<Rules.Settlement>());
+        Assert.Contains("settlement 9001 is no longer on the document.",
+            Assert.Single(Rules.NotKept("FS", Rules.Buyer, Kept, Planned(), gone, Kept, 1000m, 1230m, SettlementsBefore())));
+    }
+
+    [Fact]
+    public void TheFinancialPartyFollowsNexosTable()
+    {
+        var fs = new Rules.PartyFields(Kept, 700, null, null, null, OwnCompany, 800);
+        Assert.Equal(800, Rules.FinancialParty("FS", fs));
+        Assert.Equal(800, Rules.FinancialParty("WZ", fs));
+        Assert.Equal(602, Rules.FinancialParty("FZ", new Rules.PartyFields(602, null, null, null, 900, OwnCompany, null)));
+        Assert.Equal(603, Rules.FinancialParty("PZ", new Rules.PartyFields(602, null, 603, null, null, OwnCompany, null)));
+        Assert.Equal(602, Rules.FinancialParty("PZ", new Rules.PartyFields(602, null, null, null, null, OwnCompany, null)));
+    }
+
+    [Fact]
+    public void AReplayStillChecksTheSavedDocument()
+    {
+        var fields = new Rules.PartyFields(Kept, null, null, null, null, OwnCompany, Kept);
+        var onKept = new[] { new Rules.Settlement(9001, 1230m, 1230m, 0, Kept) };
+        Assert.Empty(Rules.NotKeptOnReplay("FS", fields, Kept, onKept));
+
+        var errors = Rules.NotKeptOnReplay("FS", fields, Duplicate, new[] { new Rules.Settlement(9001, 1230m, 1230m, 0, Duplicate) });
+        Assert.Equal(2, errors.Count);
+        Assert.Contains("the printed contractor data (PodmiotWybrany) belongs to contractor 501", errors[0]);
+        Assert.Contains("settlement 9001 names contractor 501; the document's financial party is contractor 502", errors[1]);
     }
 
     // ---- The writer ----
@@ -599,6 +802,14 @@ public sealed class DocumentPartyRulesTests
         {
             Assert.Contains(setter, code);
         }
+
+        // Links are read in SQL and fail closed (DocumentLinks.Read gives an empty list when a collection fails), and checked
+        // again on Nexo's copy; an unreadable MoznaZapisac refuses; discarding the copy never hides a save.
+        Assert.DoesNotContain("DocumentLinks.Read(", code);
+        Assert.Contains("d.DokumentPowiazany", code);
+        Assert.Contains("CopyLinks(data, name)", code);
+        Assert.Contains("canSave == null", code);
+        Assert.Matches(new Regex(@"finally\s*\{[^}]*Discard\(opened, id, logger\);", RegexOptions.Singleline), code);
     }
 
     private static string SourceRoot()

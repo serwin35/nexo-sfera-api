@@ -66,6 +66,22 @@ public static class DocumentPartyRules
     public const byte OtherPartyIsSeller = 1;
 
     /// <summary>
+    /// The only <c>StatusKSeF</c> values (<c>KSeFExtensions.StatusKSeF</c>) that let a party change: no e-invoice was
+    /// generated yet, a paper invoice (<c>NieDotyczy</c>), or a document KSeF does not take (<c>NiePodlegaWysylce</c>, e.g.
+    /// WZ, PZ, FZ). Any other status, and a status that cannot be read, refuses.
+    /// </summary>
+    public static readonly IReadOnlyList<string> PassingKsefStatuses = new[]
+    {
+        "DoWyslaniaNieWygenerowano", "NieDotyczy", "NiePodlegaWysylce",
+    };
+
+    /// <summary>The document this one was made with (<c>Dokument.DokumentPowiazany</c>, e.g. a WZ's FS, a PZ's FZ).</summary>
+    public const string LinkedTo = "linked-to";
+
+    /// <summary>A document whose <c>DokumentPowiazany</c> is this one (e.g. an FS's WZ).</summary>
+    public const string LinkedFrom = "linked-from";
+
+    /// <summary>
     /// The contractor cards a document's party fields name: <c>Podmiot</c>, <c>Odbiorca</c>, <c>NabywcaSprzedawca</c>
     /// (with <c>RolaInnegoPodmiotu</c>), <c>Dostawca</c>, <c>MojaFirma</c>, and the card of <c>Platnik</c> (a
     /// <c>PodmiotHistoria</c>).
@@ -79,12 +95,31 @@ public static class DocumentPartyRules
     public sealed record Contractor(int Id, string? Symbol, string? Name, string? Nip, bool Active, bool OneTime, bool Undefined);
 
     /// <summary>A settlement of the document (<c>Rozrachunek</c>) and the contractor it names.</summary>
-    public sealed record Settlement(int Id, decimal Amount, decimal Remaining, int Entries, int? ContractorId);
+    public sealed record Settlement(int Id, decimal Amount, decimal Remaining, int Entries, int? ContractorId)
+    {
+        /// <summary>
+        /// What else the settlement is tied to and would keep the old contractor: a bank order, a collection document,
+        /// an assignment, an accounting note, a compensation proposal, register entries, accounting document lines.
+        /// </summary>
+        public IReadOnlyList<string> Attachments { get; init; } = Array.Empty<string>();
+
+        /// <summary><c>Rozrachunek.RachunekBankowySplaty</c>: the bank account the settlement is repaid to.</summary>
+        public int? RepaymentAccount { get; init; }
+    }
 
     /// <summary>A payment of the document (<c>PlatnoscDokumentu</c>).</summary>
     public sealed record Payment(int Id, byte Kind, decimal Amount, bool HasCashFlow);
 
     public sealed record LinkedDocument(int Id, string? Symbol, string? Number, string Relation);
+
+    /// <summary>
+    /// The contractor data the document prints: <c>PodmiotWybrany</c> (name, NIP, the card it was taken from) and
+    /// <c>AdresKontrahenta.LiniaCalosc</c>.
+    /// </summary>
+    public sealed record Printed(int? ContractorId, string? Name, string? Nip, string? Address);
+
+    /// <summary>Refusals and warnings of one check.</summary>
+    public sealed record Checked(List<string> Errors, List<string> Warnings);
 
     /// <summary>A date of the document, by the bridge's field name.</summary>
     public sealed record DatedField(string Field, DateTime? Date);
@@ -109,13 +144,47 @@ public static class DocumentPartyRules
         IReadOnlyList<DatedField> Dates,
         DateTime? SubiektLock,
         DateTime? AccountingLock,
-        bool LockUnreadable);
+        bool LockUnreadable)
+    {
+        /// <summary>Deleted e-invoices Nexo keeps for the document (<c>DaneUsunietychDokumentowElektronicznych</c>).</summary>
+        public int DeletedElectronicDocuments { get; init; }
+
+        /// <summary><c>PowiazanieZDokumentemElektronicznym</c> is set.</summary>
+        public bool ElectronicDocumentLink { get; init; }
+
+        /// <summary><c>ReczniePowiazanyDokumentElektroniczny</c> is set.</summary>
+        public bool ManualElectronicDocument { get; init; }
+
+        /// <summary>
+        /// The invoice form is offline or emergency KSeF (<c>KSeFExtensions.FormaFakturyNienatychmiastowa</c>: KSEFOffline,
+        /// KSEFAwaryjna): the invoice still goes to KSeF with the parties it was issued with.
+        /// </summary>
+        public bool OfflineInvoiceForm { get; init; }
+
+        /// <summary>The document's links could not be read; nothing can be said about them, so the change is refused.</summary>
+        public bool LinksUnreadable { get; init; }
+
+        /// <summary>
+        /// The links Nexo keeps, counted in SQL apart from <see cref="DocumentFacts.Linked"/> (<c>DokumentPowiazany</c>, documents
+        /// made with this one, <c>DokumentyPowiazane</c>, realization and associations both ways); any refuses.
+        /// </summary>
+        public int LinkCount { get; init; }
+
+        /// <summary>Exported or sent JPK_V7 files whose period covers a date of the document (a warning).</summary>
+        public IReadOnlyList<string> VatFiles { get; init; } = Array.Empty<string>();
+
+        /// <summary>The JPK_V7 files could not be read (a warning).</summary>
+        public bool VatFilesUnreadable { get; init; }
+    }
 
     /// <summary>A line's quantity, prices and VAT rate.</summary>
     public sealed record Line(int Id, decimal Quantity, decimal UnitNet, decimal UnitGross, decimal Net, decimal Gross, string? VatRate);
 
-    /// <summary>A payment's kind, amount and due date.</summary>
-    public sealed record PaymentTerms(int Id, byte Kind, decimal Amount, DateTime? DueDate);
+    /// <summary>A payment's kind, amount, due date and payment form (<c>FormaPlatnosci</c>).</summary>
+    public sealed record PaymentTerms(int Id, byte Kind, decimal Amount, DateTime? DueDate)
+    {
+        public int? FormId { get; init; }
+    }
 
     /// <summary>
     /// What a party change must not move: amounts, currency, calculation method, transaction, price level, VAT flags,
@@ -134,7 +203,35 @@ public static class DocumentPartyRules
         byte? InvoiceForm,
         int? DeliveryMethod,
         IReadOnlyList<Line> Lines,
-        IReadOnlyList<PaymentTerms> Payments);
+        IReadOnlyList<PaymentTerms> Payments)
+    {
+        /// <summary><c>IdentyfikatorPodatkowyKlienta</c>: the kind of the customer's tax id (NIP, VAT UE, PESEL, none).</summary>
+        public byte? TaxIdKind { get; init; }
+
+        /// <summary><c>ProceduryJpkVat</c>: the JPK_V7 procedure flags.</summary>
+        public int JpkProcedures { get; init; }
+
+        /// <summary><c>TypDokumentuJpkVat</c>: the JPK_V7 document type.</summary>
+        public byte JpkDocumentType { get; init; }
+
+        /// <summary><c>PrzyczynaZwolnieniaVAT</c>, by id.</summary>
+        public int? VatExemptionReason { get; init; }
+
+        /// <summary><c>KursWalutyDokumentu.Kurs</c>.</summary>
+        public decimal? DocumentExchangeRate { get; init; }
+
+        /// <summary><c>KursWalutyVat.Kurs</c>.</summary>
+        public decimal? VatExchangeRate { get; init; }
+
+        /// <summary><c>WyliczenieVAT</c>: how VAT is calculated.</summary>
+        public int VatCalculation { get; init; }
+
+        /// <summary><c>PodlegaDeklaracjiIntrastat</c>.</summary>
+        public bool Intrastat { get; init; }
+
+        /// <summary><c>RachunekBankowyKlienta</c>, by id: the contractor's bank account on the document.</summary>
+        public int? CustomerBankAccount { get; init; }
+    }
 
     /// <summary>The change as Nexo made it in memory: refusals, roles that followed, warnings.</summary>
     public sealed record Plan(List<string> Errors, List<string> Followed, List<string> Warnings);
@@ -328,15 +425,39 @@ public static class DocumentPartyRules
             errors.Add($"{name}: it has KSeF number {document.KsefNumber}; the e-invoice in KSeF names its parties and does not " +
                        "change. A wrong party on an invoice in KSeF is fixed with a correction invoice.");
         }
-        else if (document.KsefStatus != null && DocumentDatesRules.SentKsefStatuses.Contains(document.KsefStatus, StringComparer.Ordinal))
+        else if (document.KsefStatus == null)
         {
-            errors.Add($"{name}: its KSeF status is {document.KsefStatus}; the e-invoice in KSeF names its parties and does not change.");
+            errors.Add($"{name}: its KSeF status (KSeFExtensions.StatusKSeF) could not be read, so it cannot be shown that no " +
+                       "e-invoice names its parties; nothing was changed.");
+        }
+        else if (!PassingKsefStatuses.Contains(document.KsefStatus, StringComparer.Ordinal))
+        {
+            errors.Add($"{name}: its KSeF status is {document.KsefStatus}; an e-invoice was generated or sent with its parties. " +
+                       $"Only {string.Join(", ", PassingKsefStatuses)} are changed here.");
         }
 
         if (document.ElectronicDocuments > 0)
         {
             errors.Add($"{name}: Nexo holds {document.ElectronicDocuments} e-invoice(s) for it (DokumentElektroniczny), which " +
                        "keep the party they were made for.");
+        }
+
+        if (document.DeletedElectronicDocuments > 0)
+        {
+            errors.Add($"{name}: Nexo keeps {document.DeletedElectronicDocuments} deleted e-invoice(s) of it " +
+                       "(DaneUsunietychDokumentowElektronicznych); one was generated with its parties.");
+        }
+
+        if (document.ElectronicDocumentLink || document.ManualElectronicDocument)
+        {
+            errors.Add($"{name}: it is linked to an e-invoice (PowiazanieZDokumentemElektronicznym or " +
+                       "ReczniePowiazanyDokumentElektroniczny), which keeps the party it was made for.");
+        }
+
+        if (document.OfflineInvoiceForm)
+        {
+            errors.Add($"{name}: its invoice form is offline or emergency KSeF (KSEFOffline, KSEFAwaryjna); the invoice was " +
+                       "handed over with its parties and still goes to KSeF with them.");
         }
 
         foreach (var settlement in document.Settlements)
@@ -346,6 +467,12 @@ public static class DocumentPartyRules
                 errors.Add($"{name}: settlement {settlement.Id} is already settled (fully or in part: " +
                            $"{Money(settlement.Amount - settlement.Remaining)} of {Money(settlement.Amount)}); a settled " +
                            "document keeps its contractor. Undo the settlement first.");
+            }
+
+            if (settlement.Attachments.Count > 0)
+            {
+                errors.Add($"{name}: settlement {settlement.Id} is tied to {string.Join(", ", settlement.Attachments)}, which keep " +
+                           "the old contractor. Undo those first.");
             }
         }
 
@@ -389,10 +516,127 @@ public static class DocumentPartyRules
                        "corrected document.");
         }
 
-        if (document.Linked.Count > 0)
+        if (document.LinksUnreadable)
         {
-            errors.Add($"{name}: it is linked to {string.Join(", ", document.Linked.Select(Describe))}; linked documents are not " +
-                       "moved together by this endpoint, so nothing was changed. Each is listed in linkedDocuments.");
+            errors.Add($"{name}: its linked documents could not be read, so it cannot be shown that none would keep the old " +
+                       "contractor; nothing was changed.");
+        }
+        else if (document.Linked.Count > 0 || document.LinkCount > 0)
+        {
+            var listed = document.Linked.Count > 0
+                ? string.Join(", ", document.Linked.Select(Describe))
+                : $"{document.LinkCount} document(s) Nexo keeps a link to";
+            errors.Add($"{name}: it is linked to {listed}; linked documents are not moved together by this endpoint, so nothing " +
+                       "was changed. Each is listed in linkedDocuments.");
+        }
+
+        return errors;
+    }
+
+    /// <summary>
+    /// The refusal of a role whose previous card and target are not two cards of one taxpayer. This version moves documents
+    /// between duplicate cards only: both cards must carry the same NIP (<see cref="CustomerNipRules.Normalize"/>), and
+    /// neither may be empty. <paramref name="previousId"/> is the card the role names now (null: the role is empty);
+    /// <paramref name="previous"/> is that card, null when it could not be read.
+    /// </summary>
+    public static List<string> CheckSameTaxpayer(string symbol, string role, int? previousId, Contractor? previous, Contractor target)
+    {
+        var errors = new List<string>();
+        if (previousId is not int previousCard)
+        {
+            errors.Add($"role: the {role} is empty; this endpoint moves a role only from one card to another card of the same " +
+                       $"taxpayer (a duplicate card). {OutOfScope(symbol, role)}");
+            return errors;
+        }
+
+        if (previous == null)
+        {
+            errors.Add($"role: contractor {previousCard}, the {role} now, could not be read, so its NIP cannot be compared; " +
+                       "nothing was changed.");
+            return errors;
+        }
+
+        var was = CustomerNipRules.Normalize(previous.Nip);
+        var now = CustomerNipRules.Normalize(target.Nip);
+        if (was == null || now == null)
+        {
+            var missing = new[] { (was, previous), (now, target) }.Where(p => p.Item1 == null).Select(p => Label(p.Item2));
+            errors.Add($"contractorId: {string.Join(" and ", missing)} has no NIP, so it cannot be shown that both cards are " +
+                       $"one taxpayer; this endpoint moves a role only between cards with the same NIP. {OutOfScope(symbol, role)}");
+        }
+        else if (was != now)
+        {
+            errors.Add($"contractorId: {Label(target)} has NIP {target.Nip}, {Label(previous)} (the {role} now) has NIP " +
+                       $"{previous.Nip}; this endpoint moves a role only between cards with the same NIP. {OutOfScope(symbol, role)}");
+        }
+
+        return errors;
+    }
+
+    /// <summary>
+    /// What Nexo would print after the change (Nexo's copy) against what the document prints now (SQL). Another NIP
+    /// refuses; another name or address is a warning that lists them.
+    /// </summary>
+    public static Checked CheckPrinted(string name, Printed? before, Printed? after)
+    {
+        var errors = new List<string>();
+        var warnings = new List<string>();
+        if (CustomerNipRules.Normalize(before?.Nip) != CustomerNipRules.Normalize(after?.Nip))
+        {
+            errors.Add($"{name}: Nexo would print NIP {Text(after?.Nip)} instead of {Text(before?.Nip)} (PodmiotWybrany); a party " +
+                       "change keeps the taxpayer. Nothing was saved.");
+        }
+
+        var differences = new List<string>();
+        if (!SameText(before?.Name, after?.Name))
+        {
+            differences.Add($"name \"{Text(before?.Name)}\" → \"{Text(after?.Name)}\"");
+        }
+
+        if (!SameText(before?.Address, after?.Address))
+        {
+            differences.Add($"address \"{Text(before?.Address)}\" → \"{Text(after?.Address)}\"");
+        }
+
+        if (differences.Count > 0)
+        {
+            warnings.Add($"{name}: the printed contractor data changes: {string.Join("; ", differences)}. Check the printout.");
+        }
+
+        return new Checked(errors, warnings);
+    }
+
+    /// <summary>
+    /// The card a settlement of the document must name, as Nexo's <c>DokumentPodmiotExtensions.PodmiotFinansowy</c> reads
+    /// it [IL]: the payer of a sales document (FS; a WZ is assumed to be one), the seller of a purchase document (FZ: the
+    /// main contractor; PZ: <c>NabywcaSprzedawca</c>, else the main contractor). The writer checks this table against Nexo's
+    /// own reading before every save that has a settlement.
+    /// </summary>
+    public static int? FinancialParty(string symbol, PartyFields fields) => symbol switch
+    {
+        "FS" or "WZ" => fields.Payer,
+        "FZ" or "PZ" => Party(symbol, Seller, fields).ContractorId,
+        _ => null,
+    };
+
+    /// <summary>
+    /// The checks of <see cref="NotKept"/> that hold for any saved document, on a document whose role already names the
+    /// target (a replay): the printed data belongs to the main contractor, and each settlement names the financial party.
+    /// </summary>
+    public static List<string> NotKeptOnReplay(string symbol, PartyFields fields, int? mainHistoryContractorId, IReadOnlyList<Settlement> settlements)
+    {
+        var errors = new List<string>();
+        if (mainHistoryContractorId != fields.Main)
+        {
+            errors.Add($"the printed contractor data (PodmiotWybrany) belongs to {Card(mainHistoryContractorId)}, the document " +
+                       $"names {Card(fields.Main)}.");
+        }
+
+        var financialParty = FinancialParty(symbol, fields);
+        foreach (var settlement in settlements.Where(s => s.ContractorId != financialParty))
+        {
+            errors.Add($"settlement {settlement.Id} names {Card(settlement.ContractorId)}; the document's financial party is " +
+                       $"{Card(financialParty)}. Correct the settlement in Nexo.");
         }
 
         return errors;
@@ -468,6 +712,16 @@ public static class DocumentPartyRules
         {
             warnings.Add($"{name} has a date on or before the accounting lock ({DocumentDatesRules.Day(locked)}); the accountant " +
                          "should know the contractor changed.");
+        }
+
+        if (document.VatFiles.Count > 0)
+        {
+            warnings.Add($"{name}: {string.Join(", ", document.VatFiles)} already covers its dates; the accountant decides whether " +
+                         "the JPK_V7 must be corrected for the new contractor.");
+        }
+        else if (document.VatFilesUnreadable)
+        {
+            warnings.Add($"{name}: the JPK_V7 files could not be read, so it is not known whether one already covers its dates.");
         }
 
         return warnings;
@@ -559,6 +813,15 @@ public static class DocumentPartyRules
         Compare("VAT deduction flag (VatPodlegaOdliczeniu)", before.VatDeductible, after.VatDeductible, Bool);
         Compare("split payment flag (WymagaPodzielonejPlatnosci)", before.SplitPayment, after.SplitPayment, b => Bool(b));
         Compare("invoice form (FormaFaktury)", before.InvoiceForm, after.InvoiceForm, b => b?.ToString(CultureInfo.InvariantCulture) ?? "(none)");
+        Compare("tax id kind (IdentyfikatorPodatkowyKlienta)", before.TaxIdKind, after.TaxIdKind, b => b?.ToString(CultureInfo.InvariantCulture) ?? "(none)");
+        Compare("JPK_V7 procedures (ProceduryJpkVat)", before.JpkProcedures, after.JpkProcedures, i => i.ToString(CultureInfo.InvariantCulture));
+        Compare("JPK_V7 document type (TypDokumentuJpkVat)", before.JpkDocumentType, after.JpkDocumentType, b => b.ToString(CultureInfo.InvariantCulture));
+        Compare("VAT exemption reason (PrzyczynaZwolnieniaVAT)", before.VatExemptionReason, after.VatExemptionReason, Id);
+        Compare("exchange rate (KursWalutyDokumentu)", before.DocumentExchangeRate, after.DocumentExchangeRate, Rate);
+        Compare("VAT exchange rate (KursWalutyVat)", before.VatExchangeRate, after.VatExchangeRate, Rate);
+        Compare("VAT calculation (WyliczenieVAT)", before.VatCalculation, after.VatCalculation, i => i.ToString(CultureInfo.InvariantCulture));
+        Compare("Intrastat flag (PodlegaDeklaracjiIntrastat)", before.Intrastat, after.Intrastat, b => Bool(b));
+        Compare("contractor bank account (RachunekBankowyKlienta)", before.CustomerBankAccount, after.CustomerBankAccount, Id);
 
         var lines = after.Lines.ToDictionary(l => l.Id);
         foreach (var line in before.Lines)
@@ -615,8 +878,9 @@ public static class DocumentPartyRules
 
     /// <summary>
     /// What Nexo did not keep, compared in SQL after the save: the requested role, every other role against Nexo's plan,
-    /// the main party's printed data, the totals, and each settlement's contractor against the document's financial party
-    /// (<c>DokumentPodmiotExtensions.PodmiotFinansowy</c>, read before the save).
+    /// the main party's printed data, the totals, each settlement's contractor against the document's financial party
+    /// (<c>DokumentPodmiotExtensions.PodmiotFinansowy</c>, read before the save), and each settlement's repayment bank
+    /// account against <paramref name="settlementsBefore"/>.
     /// </summary>
     public static List<string> NotKept(
         string symbol,
@@ -626,7 +890,8 @@ public static class DocumentPartyRules
         SavedState saved,
         int? financialParty,
         decimal netBefore,
-        decimal grossBefore)
+        decimal grossBefore,
+        IReadOnlyList<Settlement> settlementsBefore)
     {
         var errors = new List<string>();
         var effective = Effective(symbol, saved.Parties);
@@ -655,6 +920,25 @@ public static class DocumentPartyRules
         {
             errors.Add($"settlement {settlement.Id} names {Card(settlement.ContractorId)}; the document's financial party is " +
                        $"{Card(financialParty)}. Correct the settlement in Nexo.");
+        }
+
+        var accounts = settlementsBefore.ToDictionary(s => s.Id, s => s.RepaymentAccount);
+        foreach (var settlement in saved.Settlements)
+        {
+            if (!accounts.TryGetValue(settlement.Id, out var was))
+            {
+                errors.Add($"settlement {settlement.Id} was not on the document before the save.");
+            }
+            else if (was != settlement.RepaymentAccount)
+            {
+                errors.Add($"settlement {settlement.Id}: its repayment bank account (RachunekBankowySplaty) moved from {Id(was)} to " +
+                           $"{Id(settlement.RepaymentAccount)}.");
+            }
+        }
+
+        foreach (var gone in settlementsBefore.Where(b => saved.Settlements.All(s => s.Id != b.Id)))
+        {
+            errors.Add($"settlement {gone.Id} is no longer on the document.");
         }
 
         return errors;
@@ -716,7 +1000,21 @@ public static class DocumentPartyRules
         $"{Money(line.Net)} net / {Money(line.Gross)} gross, VAT {line.VatRate ?? "(none)"}";
 
     private static string Describe(PaymentTerms payment) =>
-        $"kind {payment.Kind}, {Money(payment.Amount)}, due {DocumentDatesRules.Day(payment.DueDate)}";
+        $"kind {payment.Kind}, {Money(payment.Amount)}, due {DocumentDatesRules.Day(payment.DueDate)}, form {Id(payment.FormId)}";
+
+    /// <summary>Why a different taxpayer is not this endpoint's change.</summary>
+    private static string OutOfScope(string symbol, string role) => symbol switch
+    {
+        "FS" => $"A different {role} is a different invoice: issue a correction invoice (KFS); that is out of scope here.",
+        "FZ" => "A different seller is another supplier's invoice: correct it, or delete it and enter the supplier's invoice; " +
+                "that is out of scope here.",
+        _ => $"A different {role} is out of scope here: correct the {symbol} in Nexo.",
+    };
+
+    private static bool SameText(string? a, string? b) =>
+        string.Equals(a?.Trim() ?? string.Empty, b?.Trim() ?? string.Empty, StringComparison.Ordinal);
+
+    private static string Rate(decimal? rate) => rate?.ToString("0.######", CultureInfo.InvariantCulture) ?? "(none)";
 
     private static string Money(decimal amount) => amount.ToString("0.00", CultureInfo.InvariantCulture);
 

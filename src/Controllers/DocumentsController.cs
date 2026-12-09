@@ -7531,24 +7531,27 @@ public class DocumentsController : ControllerBase
     }
 
     /// <summary>
-    /// Moves one party role of a saved document to another contractor card: the buyer, recipient or payer of an FS, the
-    /// recipient, buyer or payer of a WZ, the seller of an FZ, the supplier of a PZ (e.g. off a duplicate card before it is
-    /// deleted).
+    /// Moves one party role of a saved document to another card of the same taxpayer (same NIP): the buyer, recipient or
+    /// payer of an FS, the recipient, buyer or payer of a WZ, the seller of an FZ, the supplier of a PZ (e.g. off a duplicate
+    /// card before it is deleted).
     /// </summary>
     /// <remarks>
     /// Typed (<see cref="DocumentPartyWriter"/>), in one <c>ExecuteWithLockAsync</c>: SQL facts, checks, Nexo's own party
     /// service (<c>PodmiotyDokumentu.SprobujUstawic…WedlugId</c>) on the business object, Nexo's own validation
     /// (<c>MoznaZapisac</c>) and one <c>Zapisz()</c>, then the read-back in SQL. <c>expectedNumber</c> and
     /// <c>expectedContractorId</c> are required to save. Refused (400, nothing saved): another symbol or role, cancelled,
-    /// with a KSeF number, a sent KSeF status or an e-invoice, settled (fully or in part), with a payment that is not
-    /// deferred or has a finance document, booked or being booked, a date in Nexo's locked period, with corrections, linked
-    /// to any document (listed in <c>linkedDocuments</c>), a target card that is missing, inactive, undefined or one-time,
-    /// another role Nexo would move anywhere but from the previous card to the new one, amounts, VAT flags, transaction,
-    /// invoice form, lines or payments Nexo would change with the contractor, and whatever Nexo refuses. 409:
-    /// <c>expectedNumber</c> or <c>expectedContractorId</c> does not match. 200 with <c>changed: false</c>: the role already
-    /// names the card. 404, one message for both: no such document, or one in a branch the API key was not granted. 500:
-    /// <c>Zapisz()</c> threw (read the document before retrying), or the document was saved but a role, the printed
-    /// contractor data, the totals or a settlement's contractor is not as planned (<c>notKept</c>).
+    /// a KSeF number, a KSeF status other than not generated, paper or not sent, an unreadable one, an e-invoice (also
+    /// deleted or linked), an offline invoice form, settled (fully or in part) or a settlement tied to anything else, a
+    /// payment that is not deferred or has a finance document, booked or being booked, a date in Nexo's locked period,
+    /// corrections, linked to any document either way or links that cannot be read (listed in <c>linkedDocuments</c>), a
+    /// target card that is missing, inactive, undefined or one-time, another NIP or none on either card, another role
+    /// Nexo would move anywhere but from the previous card to the new one, a printed NIP, amounts, VAT, JPK, exchange
+    /// rates, transaction, bank account, invoice form, lines or payments Nexo would change with the contractor, and
+    /// whatever Nexo refuses. 409: <c>expectedNumber</c> or <c>expectedContractorId</c> does not match. 200 with
+    /// <c>changed: false</c>: the role already names the card and the document is consistent. 404, one message for both:
+    /// no such document, or one in a branch the API key was not granted. 500: <c>Zapisz()</c> threw (read the document
+    /// before retrying), or the document was saved (or, on a replay, already names the card) but a role, the printed
+    /// contractor data, the totals or a settlement's contractor or repayment account is not as planned (<c>notKept</c>).
     /// </remarks>
     [HttpPut("{id}/party")]
     [ProducesResponseType(typeof(ApiResponse<DocumentPartyDto>), StatusCodes.Status200OK)]

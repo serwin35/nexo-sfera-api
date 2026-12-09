@@ -1,4 +1,6 @@
+using System.Linq.Expressions;
 using InsERT.Moria.Dokumenty.Logistyka;
+using InsERT.Moria.KontrolaSkarbowa;
 using InsERT.Moria.ModelDanych;
 using InsERT.Moria.Sfera;
 using InsERT.Moria.Wspolne;
@@ -10,9 +12,9 @@ using Rules = NexoSferaApi.Helpers.DocumentPartyRules;
 namespace NexoSferaApi.Helpers;
 
 /// <summary>
-/// Moves one party role of a saved FS, WZ, FZ or PZ to another contractor card, typed through the document's business
-/// object and Nexo's own party service (<c>PodmiotyDokumentu</c>), in one <c>Zapisz()</c>. Every check runs before the
-/// save; any refusal saves nothing.
+/// Moves one party role of a saved FS, WZ, FZ or PZ to another card of the same taxpayer, typed through the document's
+/// business object and Nexo's own party service (<c>PodmiotyDokumentu</c>), in one <c>Zapisz()</c>. Every check runs
+/// before the save; any refusal saves nothing.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -23,15 +25,17 @@ namespace NexoSferaApi.Helpers;
 /// <c>SprobujUstawicPlatnikaWedlugId</c>, <c>SprobujUstawicSprzedawceWedlugId</c>, <c>SprobujUstawicDostawceWedlugId</c>
 /// → <c>LogicznyWynikOperacji</c> (<c>Wynik</c>, <c>Komunikat</c>); <c>DokumentPodmiotExtensions.PodmiotNabywca</c>,
 /// <c>PodmiotOdbiorca</c>, <c>PodmiotPlatnik</c>, <c>PodmiotSprzedawca</c>, <c>PodmiotDostawca</c>,
-/// <c>PodmiotFinansowy</c>; <c>IObiektBiznesowy.MoznaZapisac</c>, <c>Bledy</c>, <c>Zapisz()</c>.
+/// <c>PodmiotFinansowy</c>; <c>KSeFExtensions.StatusKSeF</c>, <c>FormaFakturyNienatychmiastowa</c>;
+/// <c>JednolitePlikiKontrolne()</c>; <c>IObiektBiznesowy.MoznaZapisac</c>, <c>Bledy</c>, <c>Zapisz()</c>.
 /// </para>
 /// <para>
-/// Order: SQL facts and every refusal (branch, symbol and role, cancelled, KSeF, e-invoice, settlement, payments, booking,
-/// period lock, corrections, linked documents, target card), then the document is opened and Nexo's reading of every role
-/// must match the facts. Nexo sets the role; the bridge then refuses when the requested role is not the target, another
-/// role moved anywhere but from the previous card to the target, or the amounts, VAT, transaction, lines or payments
-/// moved. After the save the roles, the printed contractor data, the totals and each settlement's contractor are read
-/// back in SQL.
+/// Order: SQL facts and every refusal (branch, symbol and role, cancelled, KSeF and e-invoices, settlements and what they
+/// are tied to, payments, booking, period lock, corrections, linked documents, target card, same NIP), then the document
+/// is opened, its links are checked again and Nexo's reading of every role must match the facts. Nexo sets the role; the
+/// bridge then refuses when the requested role is not the target, another role moved anywhere but from the previous card
+/// to the target, the printed NIP changed, or the amounts, VAT, JPK, exchange rates, transaction, lines or payments
+/// moved. After the save the roles, the printed contractor data, the totals and each settlement's contractor and
+/// repayment account are read back in SQL.
 /// </para>
 /// <para>Must run on the SDK thread.</para>
 /// </remarks>
@@ -53,7 +57,10 @@ public static class DocumentPartyWriter
         /// <summary><c>Zapisz()</c> threw: the outcome is unknown to the bridge (500).</summary>
         SaveFailed,
 
-        /// <summary>Saved, but Nexo did not keep the change as planned, or reading it back failed (500).</summary>
+        /// <summary>
+        /// Saved, but Nexo did not keep the change as planned or reading it back failed; or, on a replay, the document
+        /// already names the card but is not consistent (500).
+        /// </summary>
         NotKept,
     }
 
@@ -65,6 +72,28 @@ public static class DocumentPartyWriter
         public List<string> Errors { get; } = new();
         public DocumentPartyDto? Result { get; init; }
     }
+
+    /// <summary>The settlement fields read in SQL, with what else the settlement is tied to.</summary>
+    private static readonly Expression<Func<Rozrachunek, SettlementRow>> SettlementProjection = r => new SettlementRow
+    {
+        Id = r.Id,
+        Amount = r.Kwota,
+        Remaining = r.KwotaPozostala,
+        Entries = r.Pozycje.SelectMany(h => h.Rozliczenia).Count(),
+        ContractorId = r.Podmiot == null ? (int?)null : r.Podmiot.Id,
+        RepaymentAccount = r.RachunekBankowySplaty == null ? (int?)null : r.RachunekBankowySplaty.Id,
+        BankOrder = r.DyspozycjaBankowa != null,
+        CollectionDocument = r.DokumentWindykacyjny != null,
+        Assignment = r.Cesja != null || r.RozrachunekCesyjny != null || r.SplataCesyjna != null,
+        AccountingNote = r.NotaKsiegowa != null,
+        CompensationProposal = r.KwotaPropozycjiKompensaty != 0m,
+        VatRegisterEntry = r.BazowyZapisWEwidencjiVAT != null,
+        KpirEntry = r.ZapisWKPiR != null,
+        EpEntry = r.ZapisWEP != null,
+        ZpikEntry = r.ZapisWZPiK != null,
+        OssEntry = r.ZapisWEwidencjiVATOSS != null,
+        AccountingLines = r.PozycjeDokumentowKsiegowych.Count(),
+    };
 
     /// <summary>
     /// Checks and changes the role of document <paramref name="id"/>; saves unless <c>validateOnly</c>. The request has
@@ -116,7 +145,6 @@ public static class DocumentPartyWriter
 
         var facts = read.Facts;
         var name = Rules.Name(facts);
-        var roles = Rules.Roles(symbol);
         var before = Rules.Effective(symbol, facts.Parties);
         var current = before[role];
         var cards = Contractors(sfera, before.Values.Append(target));
@@ -126,7 +154,7 @@ public static class DocumentPartyWriter
         result.Before = Map(symbol, facts.Parties, cards);
         result.MainPartyBefore = read.MainParty;
         result.Settlements = facts.Settlements
-            .Select(s => new DocumentPartySettlementDto { Id = s.Id, ContractorIdBefore = s.ContractorId })
+            .Select(s => new DocumentPartySettlementDto { Id = s.Id, ContractorIdBefore = s.ContractorId, RepaymentAccountIdBefore = s.RepaymentAccount })
             .ToList();
         result.LinkedDocuments = facts.Linked
             .Select(l => new RelatedDocumentDto { Id = l.Id, Symbol = l.Symbol, Number = l.Number, RelationType = l.Relation })
@@ -134,11 +162,7 @@ public static class DocumentPartyWriter
 
         if (Rules.IsAlreadyApplied(current, target))
         {
-            result.Changed = false;
-            result.After = result.Before;
-            result.MainPartyAfter = result.MainPartyBefore;
-            result.RemainingReferences = Rules.RemainingReferences(request.ExpectedContractorId, facts.Parties, facts.Settlements);
-            return new Outcome { Status = Status.Ok, Message = $"The {role} of {name} is already contractor {target}; nothing was changed", Result = result };
+            return Replayed(symbol, role, target, request, facts, read, result, name, logger, id);
         }
 
         var conflicts = Rules.CheckExpected(facts, request, role, current);
@@ -150,7 +174,13 @@ public static class DocumentPartyWriter
         }
 
         var errors = Rules.CheckDocument(facts, role, grantedBranches);
-        errors.AddRange(Rules.CheckTarget(cards.GetValueOrDefault(target), target));
+        var targetCard = cards.GetValueOrDefault(target);
+        errors.AddRange(Rules.CheckTarget(targetCard, target));
+        if (targetCard != null)
+        {
+            errors.AddRange(Rules.CheckSameTaxpayer(symbol, role, current, current is int previous ? cards.GetValueOrDefault(previous) : null, targetCard));
+        }
+
         if (errors.Count > 0)
         {
             return Refused($"{name} was not changed", errors, result);
@@ -175,156 +205,263 @@ public static class DocumentPartyWriter
             return NotAccessible(id);
         }
 
-        Dictionary<string, int?> planned;
-        int? financialParty = null;
-        using (opened)
+        Applied applied;
+        try
         {
-            var data = opened.Data;
-            if (!DocumentDatesRules.SameNumber(SdkMember.Text(() => data.NumerWewnetrzny.PelnaSygnatura), facts.Number))
-            {
-                return Refused($"{name} was not changed",
-                    new List<string> { $"{name}: it changed while it was being checked; read it again." }, result);
-            }
+            applied = Apply(sfera, opened, request, symbol, role, target, current, read, cards, result, name, logger);
+        }
+        finally
+        {
+            // After a save, a failure to discard the copy must not hide that the document was saved.
+            Discard(opened, id, logger);
+        }
 
-            // Nexo's own reading of every role must be the one the facts gave: the document did not change in between, and
-            // the role table matches Nexo.
-            var nexoBefore = NexoRoles(data, roles, errors);
-            errors.AddRange(Rules.CheckRoles(name, roles, before, nexoBefore, "the database"));
-            if (errors.Count > 0)
-            {
-                return Refused($"{name} was not changed", errors, result);
-            }
-
-            Rules.Content contentBefore;
-            try
-            {
-                contentBefore = Content(data);
-            }
-            catch (Exception ex) when (ex is not OutOfMemoryException)
-            {
-                return Refused($"{name} was not changed",
-                    new List<string> { $"{name}: its amounts, lines or payments could not be read ({ex.Message}); nothing was changed." }, result);
-            }
-
-            LogicznyWynikOperacji set;
-            try
-            {
-                set = opened.Set(target);
-            }
-            catch (Exception ex) when (ex is not OutOfMemoryException)
-            {
-                return Refused($"{name} was not changed",
-                    new List<string> { $"{name}: Nexo refused contractor {target} as its {role}: {ex.Message}" }, result);
-            }
-
-            if (!set.Wynik)
-            {
-                return Refused($"{name} was not changed",
-                    new List<string> { $"{name}: Nexo refused contractor {target} as its {role}: {set.Komunikat ?? "no reason given"}" }, result);
-            }
-
-            planned = NexoRoles(data, roles, errors);
-            var plannedFields = Fields(data);
-            errors.AddRange(Rules.CheckRoles(name, roles, Rules.Effective(symbol, plannedFields), planned, "its fields"));
-
-            var plan = Rules.CheckPlanned(name, role, current, target, roles, nexoBefore, planned);
-            errors.AddRange(plan.Errors);
-            result.FollowedRoles = plan.Followed;
-            result.Warnings.AddRange(plan.Warnings);
-
-            try
-            {
-                var contentAfter = Content(data);
-                errors.AddRange(Rules.ContentChanges(name, contentBefore, contentAfter));
-                result.Warnings.AddRange(Rules.SideEffects(name, contentBefore, contentAfter));
-            }
-            catch (Exception ex) when (ex is not OutOfMemoryException)
-            {
-                errors.Add($"{name}: its amounts, lines or payments could not be read after the change ({ex.Message}); nothing was saved.");
-            }
-
-            foreach (var (id2, card) in Contractors(sfera, planned.Values.Where(v => v.HasValue && !cards.ContainsKey(v.Value))))
-            {
-                cards[id2] = card;
-            }
-
-            result.After = Map(symbol, plannedFields, cards);
-            result.Changed = true;
-
-            // A settlement must follow the document's financial party (PlatnoscDokumentuPart.UstawPodmiot); every settlement
-            // read back after the save is compared with it.
-            financialParty = SdkMember.Read<int?>(() => DokumentPodmiotExtensions.PodmiotFinansowy(data)?.Id, null);
-            if (financialParty == null && facts.Settlements.Count > 0)
-            {
-                errors.Add($"{name}: Nexo does not name its financial party (PodmiotFinansowy), so its settlement's contractor " +
-                           "cannot be checked after the save; nothing was saved.");
-            }
-
-            if (errors.Count == 0)
-            {
-                var canSave = SdkMember.Read<bool?>(() => opened.BusinessObject.MoznaZapisac, null);
-                var messages = SdkErrors.Of(opened.BusinessObject);
-                if (canSave == false)
-                {
-                    errors.AddRange(messages.Count > 0 ? messages : new List<string> { $"{name}: Nexo says it cannot be saved without naming a reason." });
-                }
-                else
-                {
-                    // MoznaZapisac: what is left are Nexo's info and warnings (e.g. the payer that followed the buyer).
-                    result.NexoMessages.AddRange(messages);
-                }
-            }
-
-            if (errors.Count > 0)
-            {
-                return Refused($"{name} was not changed", errors, result);
-            }
-
-            if (request.ValidateOnly)
-            {
-                return new Outcome
-                {
-                    Status = Status.Ok,
-                    Message = $"Validate only: {name} passes every check; nothing was saved",
-                    Result = result,
-                };
-            }
-
-            bool saved;
-            try
-            {
-                saved = opened.BusinessObject.Zapisz();
-            }
-            catch (Exception ex)
-            {
-                // Not retried: a fiscal write whose outcome is unknown.
-                logger.LogError(ex, "[DocumentParty] Zapisz() threw for document {Id} ({Role} {Before} -> {Target})", id, role, current, target);
-                var failed = new Outcome
-                {
-                    Status = Status.SaveFailed,
-                    Message = $"Saving {name} failed; read GET /api/documents/{id} before trying again",
-                    Result = result,
-                };
-                failed.Errors.Add("Zapisz() threw; the details are in the bridge log.");
-                return failed;
-            }
-
-            if (!saved)
-            {
-                var reasons = SdkErrors.Of(opened.BusinessObject);
-                if (reasons.Count == 0) reasons.Add("Nexo refused the save without naming a reason.");
-                return Refused($"Nexo refused to save {name}; nothing was saved", reasons, result);
-            }
+        if (applied.Answer != null)
+        {
+            return applied.Answer;
         }
 
         result.Saved = true;
         logger.LogInformation(
             "[DocumentParty] Document {Id} ({Number}): {Role} {Before} -> {Target}; followed: {Followed}",
             id, facts.Number, role, current, target, string.Join(", ", result.FollowedRoles));
-        return Saved(sfera, id, symbol, role, target, current, planned, financialParty, read, cards, result, name, logger);
+        return Saved(sfera, id, symbol, role, target, current, applied.Planned, applied.FinancialParty, read, cards, result, name, logger);
     }
 
-    /// <summary>Reads the saved document back in SQL and compares it with Nexo's plan.</summary>
+    /// <summary>
+    /// The role already names the card (a replay after a save): nothing is changed, but the document must still be
+    /// consistent, as after a save.
+    /// </summary>
+    private static Outcome Replayed(
+        string symbol,
+        string role,
+        int target,
+        DocumentPartyRequest request,
+        Rules.DocumentFacts facts,
+        FactsRead read,
+        DocumentPartyDto result,
+        string name,
+        ILogger logger,
+        int id)
+    {
+        result.Changed = false;
+        result.After = result.Before;
+        result.MainPartyAfter = result.MainPartyBefore;
+        result.RemainingReferences = Rules.RemainingReferences(request.ExpectedContractorId, facts.Parties, facts.Settlements);
+        result.NotKept = Rules.NotKeptOnReplay(symbol, facts.Parties, read.Printed.ContractorId, facts.Settlements);
+        if (result.NotKept.Count > 0)
+        {
+            logger.LogError("[DocumentParty] Document {Id} names contractor {Target} as its {Role} but is not consistent: {NotKept}",
+                id, target, role, string.Join(" | ", result.NotKept));
+            var notKept = new Outcome
+            {
+                Status = Status.NotKept,
+                Message = $"The {role} of {name} is already contractor {target}, but the document is not consistent; check it in Nexo",
+                Result = result,
+            };
+            notKept.Errors.AddRange(result.NotKept);
+            return notKept;
+        }
+
+        return new Outcome { Status = Status.Ok, Message = $"The {role} of {name} is already contractor {target}; nothing was changed", Result = result };
+    }
+
+    /// <summary>
+    /// Sets the role on Nexo's copy, checks the copy and saves it unless <c>validateOnly</c>. <see cref="Applied.Answer"/>
+    /// is null only when the document was saved.
+    /// </summary>
+    private static Applied Apply(
+        Uchwyt sfera,
+        Opened opened,
+        DocumentPartyRequest request,
+        string symbol,
+        string role,
+        int target,
+        int? current,
+        FactsRead read,
+        Dictionary<int, Rules.Contractor> cards,
+        DocumentPartyDto result,
+        string name,
+        ILogger logger)
+    {
+        var facts = read.Facts;
+        var roles = Rules.Roles(symbol);
+        var before = Rules.Effective(symbol, facts.Parties);
+        var errors = new List<string>();
+        var data = opened.Data;
+        if (!DocumentDatesRules.SameNumber(SdkMember.Text(() => data.NumerWewnetrzny.PelnaSygnatura), facts.Number))
+        {
+            return Applied.Refusal(Refused($"{name} was not changed",
+                new List<string> { $"{name}: it changed while it was being checked; read it again." }, result));
+        }
+
+        // The links again, on the copy Nexo will save: a link made after the SQL read still refuses.
+        errors.AddRange(CopyLinks(data, name));
+
+        // Nexo's own reading of every role must be the one the facts gave: the document did not change in between, and
+        // the role table matches Nexo.
+        var nexoBefore = NexoRoles(data, roles, errors);
+        errors.AddRange(Rules.CheckRoles(name, roles, before, nexoBefore, "the database"));
+        if (errors.Count > 0)
+        {
+            return Applied.Refusal(Refused($"{name} was not changed", errors, result));
+        }
+
+        Rules.Content contentBefore;
+        try
+        {
+            contentBefore = Content(data);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return Applied.Refusal(Refused($"{name} was not changed",
+                new List<string> { $"{name}: its amounts, VAT, lines or payments could not be read ({ex.Message}); nothing was changed." }, result));
+        }
+
+        LogicznyWynikOperacji set;
+        try
+        {
+            set = opened.Set(target);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return Applied.Refusal(Refused($"{name} was not changed",
+                new List<string> { $"{name}: Nexo refused contractor {target} as its {role}: {ex.Message}" }, result));
+        }
+
+        if (!set.Wynik)
+        {
+            return Applied.Refusal(Refused($"{name} was not changed",
+                new List<string> { $"{name}: Nexo refused contractor {target} as its {role}: {set.Komunikat ?? "no reason given"}" }, result));
+        }
+
+        var planned = NexoRoles(data, roles, errors);
+        var plannedFields = Fields(data);
+        errors.AddRange(Rules.CheckRoles(name, roles, Rules.Effective(symbol, plannedFields), planned, "its fields"));
+
+        var plan = Rules.CheckPlanned(name, role, current, target, roles, nexoBefore, planned);
+        errors.AddRange(plan.Errors);
+        result.FollowedRoles = plan.Followed;
+        result.Warnings.AddRange(plan.Warnings);
+
+        try
+        {
+            var contentAfter = Content(data);
+            errors.AddRange(Rules.ContentChanges(name, contentBefore, contentAfter));
+            result.Warnings.AddRange(Rules.SideEffects(name, contentBefore, contentAfter));
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            errors.Add($"{name}: its amounts, VAT, lines or payments could not be read after the change ({ex.Message}); nothing was saved.");
+        }
+
+        try
+        {
+            var printed = PrintedOf(data);
+            var check = Rules.CheckPrinted(name, read.Printed, printed);
+            errors.AddRange(check.Errors);
+            result.Warnings.AddRange(check.Warnings);
+            result.MainPartyAfter = HistoryOf(data, printed);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            errors.Add($"{name}: the contractor data it would print could not be read after the change ({ex.Message}); nothing was saved.");
+        }
+
+        foreach (var (id2, card) in Contractors(sfera, planned.Values.Where(v => v.HasValue && !cards.ContainsKey(v.Value))))
+        {
+            cards[id2] = card;
+        }
+
+        result.After = Map(symbol, plannedFields, cards);
+        result.Changed = true;
+
+        // A settlement must follow the document's financial party (PlatnoscDokumentuPart.UstawPodmiot); every settlement
+        // read back after the save is compared with it, and the bridge's own table must agree with Nexo here.
+        var financialParty = SdkMember.Read<int?>(() => DokumentPodmiotExtensions.PodmiotFinansowy(data)?.Id, null);
+        if (facts.Settlements.Count > 0)
+        {
+            if (financialParty == null)
+            {
+                errors.Add($"{name}: Nexo does not name its financial party (PodmiotFinansowy), so its settlement's contractor " +
+                           "cannot be checked after the save; nothing was saved.");
+            }
+            else if (financialParty != Rules.FinancialParty(symbol, plannedFields))
+            {
+                errors.Add($"{name}: Nexo names contractor {financialParty} as its financial party (PodmiotFinansowy), the " +
+                           $"bridge expects {Rules.FinancialParty(symbol, plannedFields)?.ToString() ?? "none"}; nothing was saved.");
+            }
+        }
+
+        if (errors.Count == 0)
+        {
+            var canSave = SdkMember.Read<bool?>(() => opened.BusinessObject.MoznaZapisac, null);
+            var messages = SdkErrors.Of(opened.BusinessObject);
+            if (canSave == null)
+            {
+                errors.Add($"{name}: Nexo's MoznaZapisac could not be read, so it is not known whether Nexo accepts the change; " +
+                           "nothing was saved.");
+                errors.AddRange(messages);
+            }
+            else if (canSave == false)
+            {
+                errors.AddRange(messages.Count > 0 ? messages : new List<string> { $"{name}: Nexo says it cannot be saved without naming a reason." });
+            }
+            else
+            {
+                // MoznaZapisac: what is left are Nexo's info and warnings (e.g. the payer that followed the buyer).
+                result.NexoMessages.AddRange(messages);
+            }
+        }
+
+        if (errors.Count > 0)
+        {
+            return Applied.Refusal(Refused($"{name} was not changed", errors, result));
+        }
+
+        if (request.ValidateOnly)
+        {
+            return Applied.Refusal(new Outcome
+            {
+                Status = Status.Ok,
+                Message = $"Validate only: {name} passes every check; nothing was saved",
+                Result = result,
+            });
+        }
+
+        bool saved;
+        try
+        {
+            saved = opened.BusinessObject.Zapisz();
+        }
+        catch (Exception ex)
+        {
+            // Not retried: a fiscal write whose outcome is unknown.
+            logger.LogError(ex, "[DocumentParty] Zapisz() threw for document {Id} ({Role} {Before} -> {Target})", facts.Id, role, current, target);
+            var failed = new Outcome
+            {
+                Status = Status.SaveFailed,
+                Message = $"Saving {name} failed; read GET /api/documents/{facts.Id} before trying again",
+                Result = result,
+            };
+            failed.Errors.Add("Zapisz() threw; the details are in the bridge log.");
+            return Applied.Refusal(failed);
+        }
+
+        if (!saved)
+        {
+            var reasons = SdkErrors.Of(opened.BusinessObject);
+            if (reasons.Count == 0) reasons.Add("Nexo refused the save without naming a reason.");
+            return Applied.Refusal(Refused($"Nexo refused to save {name}; nothing was saved", reasons, result));
+        }
+
+        return new Applied(null, planned, financialParty);
+    }
+
+    /// <summary>
+    /// Reads the saved document back in SQL and compares it with Nexo's plan. Anything that fails here still answers that
+    /// the document was saved.
+    /// </summary>
     private static Outcome Saved(
         Uchwyt sfera,
         int id,
@@ -340,12 +477,27 @@ public static class DocumentPartyWriter
         string name,
         ILogger logger)
     {
-        Rules.SavedState saved;
         try
         {
             var row = ReadPartyRow(sfera, id) ?? throw new InvalidOperationException("the document is gone");
-            saved = new Rules.SavedState(Fields(row), row.MainHistoryContractorId, row.Net, row.Gross, ReadSettlements(sfera, id));
+            var saved = new Rules.SavedState(Fields(row), row.MainHistoryContractorId, row.Net, row.Gross, ReadSettlements(sfera, id));
             result.MainPartyAfter = History(row);
+
+            foreach (var (id2, card) in Contractors(sfera, Rules.Effective(symbol, saved.Parties).Values.Where(v => v.HasValue && !cards.ContainsKey(v.Value))))
+            {
+                cards[id2] = card;
+            }
+
+            result.After = Map(symbol, saved.Parties, cards);
+            foreach (var settlement in result.Settlements)
+            {
+                var after = saved.Settlements.FirstOrDefault(s => s.Id == settlement.Id);
+                settlement.ContractorIdAfter = after?.ContractorId;
+                settlement.RepaymentAccountIdAfter = after?.RepaymentAccount;
+            }
+
+            result.RemainingReferences = Rules.RemainingReferences(current, saved.Parties, saved.Settlements);
+            result.NotKept = Rules.NotKept(symbol, role, target, planned, saved, financialParty, read.Net, read.Gross, read.Facts.Settlements);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -355,19 +507,6 @@ public static class DocumentPartyWriter
             return failed;
         }
 
-        foreach (var (id2, card) in Contractors(sfera, Rules.Effective(symbol, saved.Parties).Values.Where(v => v.HasValue && !cards.ContainsKey(v.Value))))
-        {
-            cards[id2] = card;
-        }
-
-        result.After = Map(symbol, saved.Parties, cards);
-        foreach (var settlement in result.Settlements)
-        {
-            settlement.ContractorIdAfter = saved.Settlements.FirstOrDefault(s => s.Id == settlement.Id)?.ContractorId;
-        }
-
-        result.RemainingReferences = Rules.RemainingReferences(current, saved.Parties, saved.Settlements);
-        result.NotKept = Rules.NotKept(symbol, role, target, planned, saved, financialParty, read.Net, read.Gross);
         if (result.NotKept.Count > 0)
         {
             logger.LogError("[DocumentParty] Document {Id} saved but not kept: {NotKept}", id, string.Join(" | ", result.NotKept));
@@ -411,13 +550,10 @@ public static class DocumentPartyWriter
             .Select(p => new Rules.Payment(p.Id, p.Kind, p.Amount, p.HasCashFlow))
             .ToList();
 
+        var links = ReadLinks(sfera, id);
         var entity = sfera.Dokumenty().Dane.Wszystkie().FirstOrDefault(d => d.Id == id);
-        var linked = entity == null
-            ? new List<Rules.LinkedDocument>()
-            : DocumentLinks.Read(entity)
-                .Select(l => new Rules.LinkedDocument(l.Id, l.Symbol, l.Number, l.RelationType ?? DocumentLinks.Related))
-                .ToList();
         var ksefStatus = entity == null ? null : SdkMember.Read<string?>(() => KSeFExtensions.StatusKSeF(entity).ToString(), null);
+        var offline = row.InvoiceForm is byte form && SdkMember.Read(() => KSeFExtensions.FormaFakturyNienatychmiastowa(form), true);
         var periodLock = PeriodLock.Read(sfera, entity);
 
         var dates = new List<Rules.DatedField>
@@ -430,12 +566,23 @@ public static class DocumentPartyWriter
             dates.Add(new Rules.DatedField(nameof(DokumentHandlowy.DataSprzedazy), typed.SaleDate));
         }
 
+        var vatFiles = ReadVatFiles(sfera, symbol, dates);
         var facts = new Rules.DocumentFacts(
             row.Id, row.Symbol, row.Number, OrganizationUnits.Symbol(row.Branch), row.Canceled, Fields(row),
             string.IsNullOrWhiteSpace(row.KsefNumber) ? null : row.KsefNumber, ksefStatus, row.ElectronicDocuments,
-            ReadSettlements(sfera, id), payments, typed.Corrections, linked, typed.BookingStatus, typed.BookingSendStatus,
-            dates, periodLock.Subiekt, periodLock.Accounting, periodLock.Unreadable);
-        return new FactsRead(facts, History(row), row.Net, row.Gross);
+            ReadSettlements(sfera, id), payments, typed.Corrections, links?.Documents ?? new List<Rules.LinkedDocument>(),
+            typed.BookingStatus, typed.BookingSendStatus, dates, periodLock.Subiekt, periodLock.Accounting, periodLock.Unreadable)
+        {
+            DeletedElectronicDocuments = row.DeletedElectronicDocuments,
+            ElectronicDocumentLink = row.ElectronicDocumentLink,
+            ManualElectronicDocument = row.ManualElectronicDocument,
+            OfflineInvoiceForm = offline,
+            LinksUnreadable = links == null,
+            LinkCount = links?.Count ?? 0,
+            VatFiles = vatFiles ?? new List<string>(),
+            VatFilesUnreadable = vatFiles == null,
+        };
+        return new FactsRead(facts, History(row), Printed(row), row.Net, row.Gross);
     }
 
     /// <summary>The party fields, printed contractor data, totals and KSeF facts of the document, read in SQL.</summary>
@@ -462,8 +609,13 @@ public static class DocumentPartyWriter
                     : d.PodmiotWybrany.PodmiotDlaKtoregoHistoria.Id,
                 MainHistoryName = d.PodmiotWybrany == null ? null : d.PodmiotWybrany.Nazwa,
                 MainHistoryNip = d.PodmiotWybrany == null ? null : d.PodmiotWybrany.NIP,
+                MainAddress = d.AdresKontrahenta == null ? null : d.AdresKontrahenta.LiniaCalosc,
                 KsefNumber = d.NumerKSeFDokumentu == null ? null : d.NumerKSeFDokumentu.Numer,
                 ElectronicDocuments = d.DokumentyElektroniczne.Count(),
+                DeletedElectronicDocuments = d.DaneUsunietychDokumentowElektronicznych.Count(),
+                ElectronicDocumentLink = d.PowiazanieZDokumentemElektronicznym != null,
+                ManualElectronicDocument = d.ReczniePowiazanyDokumentElektroniczny != null,
+                InvoiceForm = d.FormaFaktury,
                 EntryDate = d.DataWprowadzenia,
                 IssueDate = d.DataWydaniaWystawienia,
                 Net = d.Wartosc.NettoPoRabacie,
@@ -515,39 +667,165 @@ public static class DocumentPartyWriter
         _ => null,
     };
 
-    /// <summary>The document's own settlement and its payments' settlements, each once, with the contractor it names.</summary>
+    /// <summary>
+    /// Every document linked to <paramref name="id"/>, read in SQL: the document it was made with
+    /// (<c>DokumentPowiazany</c>), documents made with it, <c>DokumentyPowiazane</c>, realization both ways and
+    /// associations both ways. <see cref="Links.Count"/> counts them independently of the listing. Null when any of it
+    /// cannot be read.
+    /// </summary>
+    private static Links? ReadLinks(Uchwyt sfera, int id)
+    {
+        try
+        {
+            var documents = sfera.Dokumenty().Dane.Wszystkie();
+            var counts = documents
+                .Where(d => d.Id == id)
+                .Select(d => new LinkCounts
+                {
+                    LinkedTo = d.DokumentPowiazany == null ? 0 : 1,
+                    Related = d.DokumentyPowiazane.Count(),
+                    Realizes = d.DokumentyRealizowane.Count(),
+                    RealizedBy = d.DokumentyRealizujace.Count(),
+                    Associates = d.SkojarzeniaWKtorychGlowny.Count(),
+                    AssociatedBy = d.SkojarzeniaWKtorychSkojarzony.Count(),
+                })
+                .FirstOrDefault() ?? throw new InvalidOperationException("the document is gone");
+            var linkedFrom = documents.Count(d => d.DokumentPowiazany != null && d.DokumentPowiazany.Id == id);
+
+            var listed = LinkRows(documents.Where(d => d.Id == id && d.DokumentPowiazany != null).Select(d => d.DokumentPowiazany), Rules.LinkedTo)
+                .Concat(LinkRows(documents.Where(d => d.DokumentPowiazany != null && d.DokumentPowiazany.Id == id), Rules.LinkedFrom))
+                .Concat(LinkRows(documents.Where(d => d.Id == id).SelectMany(d => d.DokumentyPowiazane), DocumentLinks.Related))
+                .Concat(LinkRows(documents.Where(d => d.Id == id).SelectMany(d => d.DokumentyRealizowane), DocumentLinks.Realizes))
+                .Concat(LinkRows(documents.Where(d => d.Id == id).SelectMany(d => d.DokumentyRealizujace), DocumentLinks.RealizedBy))
+                .Concat(LinkRows(documents.Where(d => d.Id == id).SelectMany(d => d.SkojarzeniaWKtorychGlowny)
+                    .Where(s => s.SkojarzonyDokument != null).Select(s => s.SkojarzonyDokument), DocumentLinks.Associates))
+                .Concat(LinkRows(documents.Where(d => d.Id == id).SelectMany(d => d.SkojarzeniaWKtorychSkojarzony)
+                    .Where(s => s.GlownyDokument != null).Select(s => s.GlownyDokument), DocumentLinks.AssociatedBy))
+                .GroupBy(l => (l.Id, l.Relation))
+                .Select(g => g.First())
+                .OrderBy(l => l.Relation, StringComparer.Ordinal)
+                .ThenBy(l => l.Id)
+                .ToList();
+            var count = counts.LinkedTo + counts.Related + counts.Realizes + counts.RealizedBy + counts.Associates + counts.AssociatedBy + linkedFrom;
+            return new Links(listed, count);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return null;
+        }
+    }
+
+    private static List<Rules.LinkedDocument> LinkRows(IQueryable<Dokument> linked, string relation) =>
+        linked
+            .Select(d => new LinkRow { Id = d.Id, Symbol = d.Symbol, Number = d.NumerWewnetrzny.PelnaSygnatura })
+            .ToList()
+            .Select(r => new Rules.LinkedDocument(r.Id, r.Symbol, r.Number, relation))
+            .ToList();
+
+    /// <summary>Links on Nexo's opened copy; any, or a failure to read them, refuses.</summary>
+    private static List<string> CopyLinks(Dokument data, string name)
+    {
+        try
+        {
+            var count = (data.DokumentPowiazany != null ? 1 : 0)
+                        + data.DokumentyPowiazane.Count
+                        + data.DokumentyRealizowane.Count
+                        + data.DokumentyRealizujace.Count
+                        + data.SkojarzeniaWKtorychGlowny.Count
+                        + data.SkojarzeniaWKtorychSkojarzony.Count;
+            return count == 0
+                ? new List<string>()
+                : new List<string> { $"{name}: Nexo's copy of it has {count} linked document(s); nothing was saved." };
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return new List<string> { $"{name}: its linked documents could not be read on Nexo's copy ({ex.Message}); nothing was saved." };
+        }
+    }
+
+    /// <summary>
+    /// Exported or sent JPK_V7M/V7K files whose period covers a date of an FS or FZ (none for WZ and PZ). Null when they
+    /// cannot be read.
+    /// </summary>
+    private static List<string>? ReadVatFiles(Uchwyt sfera, string symbol, IReadOnlyList<Rules.DatedField> dates)
+    {
+        var days = dates.Where(d => d.Date.HasValue).Select(d => d.Date!.Value.Date).ToList();
+        if (symbol is not ("FS" or "FZ") || days.Count == 0)
+        {
+            return new List<string>();
+        }
+
+        var first = days.Min();
+        var last = days.Max().AddDays(1);
+        var monthly = (byte)RodzajJPK.V7M;
+        var quarterly = (byte)RodzajJPK.V7K;
+        var exported = (byte)StatusEksportuJPK.Wyeksportowany;
+        try
+        {
+            return sfera.JednolitePlikiKontrolne().Dane.Wszystkie()
+                .Where(j => (j.Rodzaj == monthly || j.Rodzaj == quarterly)
+                            && (j.StatusEksportu == exported || j.StatusWysylki != null)
+                            && j.DataOd < last && j.DataDo >= first)
+                .Select(j => new { j.Id, j.Rodzaj, j.DataOd, j.DataDo, Sent = j.StatusWysylki != null })
+                .ToList()
+                .Where(j => days.Any(day => day >= j.DataOd.Date && day <= j.DataDo.Date))
+                .OrderBy(j => j.DataOd)
+                .Select(j => $"JPK_{(j.Rodzaj == monthly ? "V7M" : "V7K")} {DocumentDatesRules.Day(j.DataOd)}–" +
+                             $"{DocumentDatesRules.Day(j.DataDo)} (id {j.Id}, {(j.Sent ? "sent" : "exported")})")
+                .ToList();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The document's own settlement and its payments' settlements, each once, with the contractor it names, its
+    /// repayment account and what else it is tied to.
+    /// </summary>
     private static List<Rules.Settlement> ReadSettlements(Uchwyt sfera, int id)
     {
-        var own = sfera.Dokumenty().Dane.Wszystkie()
+        var documents = sfera.Dokumenty().Dane.Wszystkie();
+        var own = documents
             .Where(d => d.Id == id && d.Rozrachunek != null)
-            .Select(d => new SettlementRow
-            {
-                Id = d.Rozrachunek.Id,
-                Amount = d.Rozrachunek.Kwota,
-                Remaining = d.Rozrachunek.KwotaPozostala,
-                Entries = d.Rozrachunek.Pozycje.SelectMany(h => h.Rozliczenia).Count(),
-                ContractorId = d.Rozrachunek.Podmiot == null ? (int?)null : d.Rozrachunek.Podmiot.Id,
-            })
+            .Select(d => d.Rozrachunek)
+            .Select(SettlementProjection)
             .ToList();
-        var ofPayments = sfera.Dokumenty().Dane.Wszystkie()
+        var ofPayments = documents
             .Where(d => d.Id == id)
             .SelectMany(d => d.PlatnosciDokumentow)
             .Where(p => p.Rozrachunek != null)
-            .Select(p => new SettlementRow
-            {
-                Id = p.Rozrachunek.Id,
-                Amount = p.Rozrachunek.Kwota,
-                Remaining = p.Rozrachunek.KwotaPozostala,
-                Entries = p.Rozrachunek.Pozycje.SelectMany(h => h.Rozliczenia).Count(),
-                ContractorId = p.Rozrachunek.Podmiot == null ? (int?)null : p.Rozrachunek.Podmiot.Id,
-            })
+            .Select(p => p.Rozrachunek)
+            .Select(SettlementProjection)
             .ToList();
         return own.Concat(ofPayments)
             .GroupBy(s => s.Id)
             .Select(g => g.First())
             .OrderBy(s => s.Id)
-            .Select(s => new Rules.Settlement(s.Id, s.Amount, s.Remaining, s.Entries, s.ContractorId))
+            .Select(s => new Rules.Settlement(s.Id, s.Amount, s.Remaining, s.Entries, s.ContractorId)
+            {
+                Attachments = Attachments(s),
+                RepaymentAccount = s.RepaymentAccount,
+            })
             .ToList();
+    }
+
+    private static List<string> Attachments(SettlementRow s)
+    {
+        var tied = new List<string>();
+        if (s.BankOrder) tied.Add("a bank order (DyspozycjaBankowa)");
+        if (s.CollectionDocument) tied.Add("a collection document (DokumentWindykacyjny)");
+        if (s.Assignment) tied.Add("an assignment (Cesja, RozrachunekCesyjny or SplataCesyjna)");
+        if (s.AccountingNote) tied.Add("an accounting note (NotaKsiegowa)");
+        if (s.CompensationProposal) tied.Add("a compensation proposal (KwotaPropozycjiKompensaty)");
+        if (s.VatRegisterEntry) tied.Add("a VAT register entry (BazowyZapisWEwidencjiVAT)");
+        if (s.KpirEntry) tied.Add("a KPiR entry (ZapisWKPiR)");
+        if (s.EpEntry) tied.Add("an EP entry (ZapisWEP)");
+        if (s.ZpikEntry) tied.Add("a ZPiK entry (ZapisWZPiK)");
+        if (s.OssEntry) tied.Add("a VAT OSS entry (ZapisWEwidencjiVATOSS)");
+        if (s.AccountingLines > 0) tied.Add($"{s.AccountingLines} accounting document line(s) (PozycjeDokumentowKsiegowych)");
+        return tied;
     }
 
     /// <summary>The cards <paramref name="ids"/> name, read in SQL.</summary>
@@ -638,8 +916,40 @@ public static class DocumentPartyWriter
             .ToList(),
         data.PlatnosciDokumentow
             .OrderBy(p => p.Id)
-            .Select(p => new Rules.PaymentTerms(p.Id, p.RodzajPlatnosci, p.KwotaDokumentu, p.Termin))
-            .ToList());
+            .Select(p => new Rules.PaymentTerms(p.Id, p.RodzajPlatnosci, p.KwotaDokumentu, p.Termin) { FormId = p.FormaPlatnosci?.Id })
+            .ToList())
+    {
+        TaxIdKind = data.IdentyfikatorPodatkowyKlienta,
+        JpkProcedures = data.ProceduryJpkVat,
+        JpkDocumentType = data.TypDokumentuJpkVat,
+        VatExemptionReason = data.PrzyczynaZwolnieniaVAT?.Id,
+        DocumentExchangeRate = data.KursWalutyDokumentu?.Kurs,
+        VatExchangeRate = data.KursWalutyVat?.Kurs,
+        VatCalculation = data.WyliczenieVAT,
+        Intrastat = data.PodlegaDeklaracjiIntrastat,
+        CustomerBankAccount = data.RachunekBankowyKlienta?.Id,
+    };
+
+    /// <summary>What Nexo's copy would print for the main contractor.</summary>
+    private static Rules.Printed PrintedOf(Dokument data) => new(
+        data.PodmiotWybrany?.PodmiotDlaKtoregoHistoria?.Id,
+        data.PodmiotWybrany?.Nazwa,
+        data.PodmiotWybrany?.NIP,
+        data.AdresKontrahenta?.LiniaCalosc);
+
+    private static Rules.Printed Printed(PartyRow row) =>
+        new(row.MainHistoryContractorId, row.MainHistoryName, row.MainHistoryNip, row.MainAddress);
+
+    private static DocumentPartyHistoryDto? HistoryOf(Dokument data, Rules.Printed printed) => data.PodmiotWybrany == null
+        ? null
+        : new DocumentPartyHistoryDto
+        {
+            HistoryId = data.PodmiotWybrany.Id,
+            ContractorId = printed.ContractorId,
+            Name = printed.Name,
+            Nip = printed.Nip,
+            Address = printed.Address,
+        };
 
     private static DocumentPartyHistoryDto? History(PartyRow row) => row.MainHistoryId == null
         ? null
@@ -649,6 +959,7 @@ public static class DocumentPartyWriter
             ContractorId = row.MainHistoryContractorId,
             Name = row.MainHistoryName,
             Nip = row.MainHistoryNip,
+            Address = row.MainAddress,
         };
 
     private static List<DocumentPartyRoleDto> Map(string symbol, Rules.PartyFields fields, IReadOnlyDictionary<int, Rules.Contractor> cards) =>
@@ -730,6 +1041,19 @@ public static class DocumentPartyWriter
         }
     }
 
+    /// <summary>Discards Nexo's copy; a failure is logged, never thrown, so a saved document is still reported as saved.</summary>
+    private static void Discard(Opened opened, int id, ILogger logger)
+    {
+        try
+        {
+            opened.Dispose();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            logger.LogWarning(ex, "[DocumentParty] Discarding the business object of document {Id} failed", id);
+        }
+    }
+
     private static InvalidOperationException Unsupported(string symbol, string role) =>
         new($"the {role} of a {symbol} is not changed by this endpoint");
 
@@ -754,7 +1078,15 @@ public static class DocumentPartyWriter
         public void Dispose() => owner.Dispose();
     }
 
-    private sealed record FactsRead(Rules.DocumentFacts Facts, DocumentPartyHistoryDto? MainParty, decimal Net, decimal Gross);
+    /// <summary>What <see cref="Apply"/> ended with: an answer, or (null) the save, with Nexo's plan.</summary>
+    private sealed record Applied(Outcome? Answer, IReadOnlyDictionary<string, int?> Planned, int? FinancialParty)
+    {
+        public static Applied Refusal(Outcome answer) => new(answer, new Dictionary<string, int?>(), null);
+    }
+
+    private sealed record FactsRead(Rules.DocumentFacts Facts, DocumentPartyHistoryDto? MainParty, Rules.Printed Printed, decimal Net, decimal Gross);
+
+    private sealed record Links(List<Rules.LinkedDocument> Documents, int Count);
 
     private sealed class PartyRow
     {
@@ -774,8 +1106,13 @@ public static class DocumentPartyWriter
         public int? MainHistoryContractorId { get; set; }
         public string? MainHistoryName { get; set; }
         public string? MainHistoryNip { get; set; }
+        public string? MainAddress { get; set; }
         public string? KsefNumber { get; set; }
         public int ElectronicDocuments { get; set; }
+        public int DeletedElectronicDocuments { get; set; }
+        public bool ElectronicDocumentLink { get; set; }
+        public bool ManualElectronicDocument { get; set; }
+        public byte? InvoiceForm { get; set; }
         public DateTime EntryDate { get; set; }
         public DateTime? IssueDate { get; set; }
         public decimal Net { get; set; }
@@ -790,6 +1127,23 @@ public static class DocumentPartyWriter
         public DateTime? SaleDate { get; set; }
     }
 
+    private sealed class LinkCounts
+    {
+        public int LinkedTo { get; set; }
+        public int Related { get; set; }
+        public int Realizes { get; set; }
+        public int RealizedBy { get; set; }
+        public int Associates { get; set; }
+        public int AssociatedBy { get; set; }
+    }
+
+    private sealed class LinkRow
+    {
+        public int Id { get; set; }
+        public string? Symbol { get; set; }
+        public string? Number { get; set; }
+    }
+
     private sealed class SettlementRow
     {
         public int Id { get; set; }
@@ -797,6 +1151,18 @@ public static class DocumentPartyWriter
         public decimal Remaining { get; set; }
         public int Entries { get; set; }
         public int? ContractorId { get; set; }
+        public int? RepaymentAccount { get; set; }
+        public bool BankOrder { get; set; }
+        public bool CollectionDocument { get; set; }
+        public bool Assignment { get; set; }
+        public bool AccountingNote { get; set; }
+        public bool CompensationProposal { get; set; }
+        public bool VatRegisterEntry { get; set; }
+        public bool KpirEntry { get; set; }
+        public bool EpEntry { get; set; }
+        public bool ZpikEntry { get; set; }
+        public bool OssEntry { get; set; }
+        public int AccountingLines { get; set; }
     }
 
     private sealed class PaymentRow
