@@ -819,6 +819,9 @@ public class DocumentsController : ControllerBase
     /// <c>documentDates</c> lists the document symbols <c>PUT {id}/dates</c> corrects (issue, receipt, purchase and due
     /// dates, renumbered by Nexo into the corrected period), and <c>documentDatesFields</c> its body fields; a bridge
     /// without them has no such endpoint (404).
+    /// <c>purchaseCorrection</c> lists the typed purchase correction endpoints (KFZ of an FZ, KPZ of a PZ no FZ realizes:
+    /// line plan, read-back, <c>validateOnly</c>) and <c>purchaseCorrectionFields</c> their body fields; a bridge without
+    /// them has the old dynamic <c>purchase-invoice-correction</c>, which drops line changes, and no KPZ endpoint.
     /// </remarks>
     [HttpGet("capabilities")]
     public ActionResult<ApiResponse<DocumentCapabilitiesDto>> GetCapabilities()
@@ -846,7 +849,9 @@ public class DocumentsController : ControllerBase
             PurchaseInvoiceFromReceipts = PurchaseInvoiceFromReceiptsRules.SupportedEndpoints,
             PurchaseInvoiceFromReceiptsOptions = PurchaseInvoiceFromReceiptsRules.SupportedOptions,
             DocumentDates = DocumentDatesRules.SupportedSymbols,
-            DocumentDatesFields = DocumentDatesRules.SupportedFields
+            DocumentDatesFields = DocumentDatesRules.SupportedFields,
+            PurchaseCorrection = PurchaseCorrectionRules.SupportedEndpoints,
+            PurchaseCorrectionFields = PurchaseCorrectionRules.SupportedFields
         }));
     }
 
@@ -3682,136 +3687,86 @@ public class DocumentsController : ControllerBase
     }
 
     /// <summary>
-    /// Create a purchase invoice correction (Korekta faktury zakupu)
+    /// Corrects a saved purchase invoice (KFZ of an FZ): quantities and net prices of named positions, and a product swap
+    /// (a position taken to 0 and a new line of another product). Typed, all or nothing, read back before and after the
+    /// save; <c>validateOnly</c> checks everything and lets Nexo calculate the correction without saving it.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The request needs the supplier's correcting invoice number and dates (<c>externalNumber</c>, <c>issueDate</c>,
+    /// <c>receiptDate</c>); saving also needs the FZ's current number (<c>expectedNumber</c>, 409 when it differs) and the
+    /// gross change on the supplier's correction (<c>expectedGrossChange</c>, within <c>tolerance</c>). Refused before Nexo:
+    /// an FZ outside the key's branches (404), cancelled, not in PLN, booked (<c>StatusKsiegowy</c> 3–5), in a locked period,
+    /// already corrected, or whose receipt has a KPZ; a correction dated in a locked period; a supplier correction number
+    /// already in Nexo; goods taken out that are not free on the warehouse day; a price change on a discounted line or a
+    /// document calculated from gross.
+    /// </para>
+    /// <para>
+    /// The fields of the old dynamic shape it cannot apply are refused by name (<c>customerId</c>, <c>customerNIP</c>,
+    /// <c>correctionReason</c>, <c>dryRun</c>, <c>unit</c>, ...): a correction without a corrected FZ is no longer made here.
+    /// The product swap is [unverified] on a real FZ (docs/BRIDGE-EDIT-CAPABILITIES.md §3.5): run <c>validateOnly</c> first.
+    /// </para>
+    /// </remarks>
     [HttpPost("purchase-invoice-correction")]
-    public async Task<ActionResult<ApiResponse<CorrectionDto>>> CreatePurchaseInvoiceCorrection([FromBody] CreateCorrectionRequest request)
+    [ProducesResponseType(typeof(ApiResponse<PurchaseCorrectionDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseCorrectionDto>), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseCorrectionDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseCorrectionDto>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseCorrectionDto>), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseCorrectionDto>), StatusCodes.Status500InternalServerError)]
+    public async Task<ActionResult<ApiResponse<PurchaseCorrectionDto>>> CreatePurchaseInvoiceCorrection([FromBody] PurchaseCorrectionRequest request) =>
+        await CreatePurchaseCorrection(PurchaseCorrectionRules.Kind.InvoiceCorrection, request, _sferaService, _logger, this);
+
+    /// <summary>
+    /// Shared by <c>POST /api/documents/purchase-invoice-correction</c> (KFZ) and
+    /// <c>POST /api/warehouse-documents/pz-correction</c> (KPZ): request checks, the writer on the SDK thread, and the status.
+    /// </summary>
+    internal static async Task<ActionResult<ApiResponse<PurchaseCorrectionDto>>> CreatePurchaseCorrection(
+        PurchaseCorrectionRules.Kind kind,
+        PurchaseCorrectionRequest request,
+        ISferaService sferaService,
+        ILogger logger,
+        ControllerBase controller)
     {
-        if (request.DryRun)
+        var tag = PurchaseCorrectionRules.Tag(kind);
+        var invalid = PurchaseCorrectionRules.CheckRequest(request, kind, DateTime.Today);
+        if (invalid.Count > 0)
         {
-            return BadRequest(ApiResponse<CorrectionDto>.Error(SalesCorrectionWriter.DryRunNeedsOriginal,
-                new List<string> { SalesCorrectionWriter.DryRunNeedsOriginal }));
+            return controller.BadRequest(ApiResponse<PurchaseCorrectionDto>.Error($"Invalid {tag} request; nothing was saved", invalid));
         }
 
-        // The request model required a reason before #67; this endpoint has no typed path, so it still does.
-        if (SalesCorrectionWriter.MissingReason(request) is { } missingReason)
-        {
-            return BadRequest(ApiResponse<CorrectionDto>.Error(missingReason, new List<string> { missingReason }));
-        }
-
+        var grantedBranches = RequestBranch.Granted(controller.User);
+        PurchaseCorrectionWriter.Outcome outcome;
         try
         {
-            var result = await _sferaService.ExecuteWithLockAsync<(bool Success, bool NotFound, CorrectionDto? Data, string Message, List<string> Errors)>(() =>
-            {
-                var korektyManager = _sferaService.GetManager("KorektyDokumentowZakupu");
-                if (korektyManager == null)
-                {
-                    return (false, false, null, "Failed to get KorektyDokumentowZakupu manager", new List<string>());
-                }
-
-                dynamic korekta;
-                dynamic? corrected = null;
-
-                if (request.OriginalDocumentId.HasValue)
-                {
-                    var dokumentyZakupu = _sferaService.GetManager("DokumentyZakupu");
-                    if (dokumentyZakupu == null)
-                    {
-                        return (false, false, null, "Failed to get DokumentyZakupu manager", new List<string>());
-                    }
-
-                    dynamic? oryginal = DynamicPropertyHelper.FindById(dokumentyZakupu, request.OriginalDocumentId.Value);
-
-                    if (oryginal == null)
-                    {
-                        return (false, true, null, $"Original document with ID {request.OriginalDocumentId} not found", new List<string>());
-                    }
-
-                    korekta = korektyManager.UtworzKorekteFakturyZakupu(oryginal);
-                    corrected = oryginal;
-                }
-                else
-                {
-                    korekta = korektyManager.UtworzKorekteFakturyZakupu();
-                    if (SetCustomerOnDocument((object)korekta.Dane, request.CustomerId, request.CustomerNIP) is { } supplierRefusal)
-                    {
-                        return (false, false, null, supplierRefusal, new List<string> { supplierRefusal });
-                    }
-                }
-
-                dynamic dane = korekta.Dane;
-
-                if (!string.IsNullOrEmpty(request.CorrectionReason))
-                {
-                    dane.PrzyczynaKorekty = request.CorrectionReason;
-                }
-
-                // Set notes (skip for invoices and receipts to avoid "Import ILUO" remarks)
-                if (!string.IsNullOrEmpty(request.Notes) && !ShouldSkipImportRemarks(DocumentType.PurchaseInvoiceCorrection))
-                {
-                    dane.Uwagi = request.Notes;
-                }
-                else if (!string.IsNullOrEmpty(request.Notes))
-                {
-                    _logger.LogInformation("Skipping notes for PurchaseInvoiceCorrection");
-                }
-
-                if (request.IssueDate.HasValue)
-                {
-                    if (!DynamicPropertyHelper.TrySetProperty(dane, "DataWydaniaWystawienia", request.IssueDate.Value))
-                    {
-                        DynamicPropertyHelper.TrySetProperty(dane, "DataWystawienia", request.IssueDate.Value);
-                    }
-                }
-
-                // Add correction items
-                AddCorrectionItems(korekta, request.Items, usePurchaseUnit: true);
-
-                // Nexo puts the correction in the corrected invoice's branch (DokumentPart.PrzepiszDoKorekty); anywhere else refuses it.
-                if (RequestBranch.CheckInherited((object)dane, (object?)corrected, "purchase invoice correction") is { } branchRefusal)
-                {
-                    return (false, false, null, branchRefusal, new List<string> { branchRefusal });
-                }
-
-                if ((bool)korekta.Zapisz())
-                {
-                    string? fullNumber = DynamicPropertyHelper.GetString(dane, "NumerWewnetrzny", "PelnaSygnatura");
-                    _logger.LogInformation("Created purchase invoice correction {Number}", fullNumber);
-
-                    return (true, false, MapPurchaseCorrectionToDto(dane), "Purchase invoice correction created successfully", new List<string>());
-                }
-                else
-                {
-                    var errors = GetBusinessObjectErrors(korekta);
-                    return (false, false, null, "Failed to create purchase invoice correction", errors);
-                }
-            });
-
-            if (result.NotFound)
-            {
-                return NotFound(ApiResponse<CorrectionDto>.Error(result.Message));
-            }
-            else if (result.Success)
-            {
-                return CreatedAtAction(
-                    nameof(GetDocument),
-                    new { id = result.Data!.Id },
-                    ApiResponse<CorrectionDto>.Ok(result.Data, result.Message));
-            }
-            else if (result.Errors.Any())
-            {
-                return BadRequest(ApiResponse<CorrectionDto>.Error(result.Message, result.Errors));
-            }
-            else
-            {
-                return StatusCode(500, ApiResponse<CorrectionDto>.Error(result.Message));
-            }
+            outcome = await sferaService.ExecuteWithLockAsync(() =>
+                PurchaseCorrectionWriter.Create(sferaService.GetSfera(), kind, request, grantedBranches, logger));
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error creating purchase invoice correction");
-            return StatusCode(500, ApiResponse<CorrectionDto>.Error("Error creating purchase invoice correction", new List<string> { ex.Message }));
+            logger.LogError(ex, "[{Tag}] Correction of {Id} failed", tag, request.OriginalDocumentId);
+            return controller.StatusCode(500, ApiResponse<PurchaseCorrectionDto>.Error(request.ValidateOnly
+                ? $"Checking the {tag} failed; nothing was saved"
+                : $"Creating the {tag} failed; read GET /api/documents/{request.OriginalDocumentId} (relatedDocuments) before trying again"));
         }
+
+        var response = new ApiResponse<PurchaseCorrectionDto>
+        {
+            Success = outcome.Status == PurchaseCorrectionWriter.Status.Ok,
+            Data = outcome.Result,
+            Message = outcome.Message,
+            Errors = outcome.Errors,
+        };
+        return outcome.Status switch
+        {
+            PurchaseCorrectionWriter.Status.Ok when outcome.Result is { Saved: true, DocumentId: int savedId } =>
+                controller.CreatedAtAction(nameof(GetDocument), "Documents", new { id = savedId }, response),
+            PurchaseCorrectionWriter.Status.Ok => controller.Ok(response),
+            PurchaseCorrectionWriter.Status.NotFound => controller.NotFound(response),
+            PurchaseCorrectionWriter.Status.NotAsExpected => controller.Conflict(response),
+            PurchaseCorrectionWriter.Status.SaveFailed or PurchaseCorrectionWriter.Status.NotKept => controller.StatusCode(500, response),
+            _ => controller.BadRequest(response),
+        };
     }
 
     /// <summary>

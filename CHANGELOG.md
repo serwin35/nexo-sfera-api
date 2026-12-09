@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (2026-12-09) - Typed purchase corrections: KFZ rewritten, KPZ added
+- `POST /api/documents/purchase-invoice-correction` (KFZ) is typed (`PurchaseCorrectionWriter`), all or nothing, with a
+  line plan, a read-back before and after the save and `validateOnly`. The old dynamic path bound members that do not
+  exist (`PozycjeKorygowane`, `Koryguj`, `IloscPoKorekcie`, `CenaNettoPoKorekcie`), so requested line changes were dropped
+  and the KFZ was saved anyway; it also dropped `notes`.
+- New `POST /api/warehouse-documents/pz-correction` (KPZ) for a PZ no FZ realizes, same contract.
+- A line corrects a position by id: quantity change and/or net price after. A product swap takes a position to 0 and
+  adds a line of another product (same unit, VAT rate, warehouse); [unverified] on a real FZ, refused by the read-back
+  when Nexo does not keep it.
+- A KFZ needs the supplier's correcting invoice number and dates (`externalNumber`, `issueDate`, `receiptDate`); saving
+  needs `expectedNumber` (409) and `expectedGrossChange` (KPZ: `expectedNetChange`) within `tolerance`.
+- Refused before Nexo: outside the key's branches (404), booked (`StatusKsiegowy` 3–5), locked period, cancelled, not PLN,
+  already corrected, an FZ whose PZ has a KPZ, a duplicate supplier correction number, a PZ linked with an FZ/KFZ (Nexo's
+  `SprawdzBlokujPowiazanyZHandlowym`), a price change on a discounted line or a gross document. After Nexo's calculation:
+  goods not free on the warehouse day (`IloscWolna`) or Nexo's shortages, lines not kept, the expected change missed.
+- **Breaking** for the KFZ route: the request body is `PurchaseCorrectionRequest`. A correction without a corrected FZ
+  (`customerId`/`customerNIP`) is no longer made, and `correctionReason`, `dryRun`, `warehouseSymbol`,
+  `originalDocumentNumber`, `reserveNumber`, `refundPaymentMethodId`, `unit`, `itemCorrectionReason` are refused by name
+  with the reason. The response is `PurchaseCorrectionDto`. No caller used the route (migrator, WolfFire, MCP tools).
+- Capabilities: `purchaseCorrection` (both endpoints) and `purchaseCorrectionFields`.
+- `PeriodLock` reads Nexo's period lock and the date it follows; `PUT /api/documents/{id}/dates` uses it unchanged.
+- First-use protocol and the [unverified] list: `docs/BRIDGE-EDIT-CAPABILITIES.md` §3.5.1.
+
 ### Changed (2026-12-09) - `PUT /api/documents/{id}/dates`, third review
 - Settlement: with `dueDate`, a saved settlement due date (`Rozrachunek.TerminPlatnosci`) that differs from the saved
   payment's goes into `notKept` (500). Before the save, `after.settlementDueDate` keeps the old value with

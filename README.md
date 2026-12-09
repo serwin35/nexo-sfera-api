@@ -230,7 +230,7 @@ w oddziale IT:
 - `branchSymbol` przyjmują: faktura sprzedaży, paragon (zwykły, imienny, fiskalny), faktura zaliczkowa, faktura VAT marża,
   faktura zakupu i zamówienie od klienta (`/api/documents/...`) oraz WZ, PZ, RW i PW (`/api/warehouse-documents/...`).
   Pełna lista: `GET /api/documents/capabilities` → `requestBranch`. Każdy inny endpoint odrzuca to pole (400).
-- Korekty (korekta faktury sprzedaży, zwrot do paragonu, korekta faktury zakupu) nie przyjmują `branchSymbol`: Nexo
+- Korekty (korekta faktury sprzedaży, zwrot do paragonu, korekta faktury zakupu, korekta PZ) nie przyjmują `branchSymbol`: Nexo
   zakłada je w oddziale korygowanego dokumentu. Most sprawdza to przed zapisem i odrzuca korektę, którą Nexo umieściłby
   gdzie indziej.
 - Jeszcze nieobsługiwane: MM, RW z zamówienia, realizacja ZK (dokument bierze oddział zamówienia), sprzedaż sklepu,
@@ -930,6 +930,48 @@ curl -X POST http://localhost:5000/api/documents/purchase-invoice/from-receipts 
   nienadanym kluczowi. `branchSymbol` i `documentNumber` → `400`: FZ trafia do oddziału swoich PZ, numer nadaje nexo.
 - Klient sprawdza `GET /api/documents/capabilities` → `purchaseInvoiceFromReceipts` i `purchaseInvoiceFromReceiptsOptions`.
 
+### Korekta faktury zakupu (KFZ) i korekta PZ (KPZ)
+
+`POST /api/documents/purchase-invoice-correction` koryguje zapisaną FZ (KFZ), `POST /api/warehouse-documents/pz-correction`
+zapisaną PZ, której nie realizuje żadna FZ (KPZ). Obie ścieżki są typowane (`PurchaseCorrectionWriter`), działają
+w całości albo wcale i odczytują pozycje przed zapisem i po nim. Szczegóły, lista odmów i rzeczy niesprawdzonych:
+`docs/BRIDGE-EDIT-CAPABILITIES.md` §3.5.1.
+
+```json
+{
+  "originalDocumentId": 113535,
+  "expectedNumber": "FZ 2026/11/12",
+  "externalNumber": "KOR/12/2026",
+  "issueDate": "2026-12-02",
+  "receiptDate": "2026-12-03",
+  "expectedGrossChange": -253.38,
+  "validateOnly": true,
+  "items": [
+    { "originalPositionId": 501, "quantityCorrection": -2 },
+    { "originalPositionId": 502, "priceNetCorrection": 24.00 }
+  ]
+}
+```
+
+- Pozycja: `originalPositionId` i zmiana ilości (`quantityCorrection`, -2 = dwie sztuki z powrotem) albo cena netto po
+  korekcie (`priceNetCorrection`). Zamiana asortymentu: pozycja zastępowana do 0 w tym samym żądaniu plus linia
+  z `replacesPositionId`, `productId` albo `productSymbol`, ilością i ceną netto (ta sama jednostka, stawka VAT i magazyn).
+  Zamiana nie była jeszcze sprawdzona na prawdziwej FZ: najpierw `validateOnly`.
+- KFZ wymaga numeru i dat korekty dostawcy (`externalNumber`, `issueDate`, `receiptDate`; `warehouseDate` domyślnie
+  `receiptDate`), a do zapisu `expectedNumber` (aktualny numer FZ, inny → `409`) i `expectedGrossChange` (zmiana brutto
+  z korekty dostawcy, w granicach `tolerance`). KPZ: `issueDate`, do zapisu `expectedNumber` i `expectedNetChange`.
+- Odmowa przed nexo (nic nie jest otwierane): dokument spoza oddziałów klucza (`404`), inny typ, anulowany, nie w PLN,
+  zaksięgowany (status księgowy 3–5), już korygowany, w okresie zablokowanym; FZ, której PZ ma KPZ; numer korekty
+  dostawcy już na innej KFZ; PZ zafakturowana (nexo odmawia KPZ do PZ powiązanej z dokumentem handlowym — wtedy KFZ);
+  zmiana ceny na pozycji z rabatem albo na dokumencie liczonym od brutto.
+- Odmowa po przeliczeniu przez nexo (nic nie jest zapisane): data korekty w okresie zablokowanym, pozycja inna niż
+  w żądaniu, towar do zdjęcia niewolny w dniu magazynowym (`IloscWolna`) albo braki nexo, zmiana kwoty poza tolerancją,
+  błędy nexo (`MoznaZapisac`).
+- `validateOnly: true` → `200` bez zapisu i bez rezerwacji numeru: pozycje przed i po, sumy, VAT wg stawek, numer
+  przewidywany, data ujęcia korekty, stany, komunikaty nexo i ostrzeżenia. Zapis → `201`.
+- Stary kształt żądania (`customerId`, `customerNIP`, `correctionReason`, `dryRun`, `unit`…) jest odrzucany z nazwą
+  pola i powodem: korekty zakupu bez dokumentu korygowanego nie są już tworzone.
+
 ### Odbiór faktur z KSeF (bufor) i import do Subiekta
 
 ```bash
@@ -1261,7 +1303,7 @@ Trzy odczyty, które niczego nie zapisują ani nie rezerwują (wymagają klucza 
 
 ### Pomijanie uwag importowych
 
-Pole `notes` jest **ignorowane** (i logowane) przy tworzeniu FS, FZ, PA, korekt, faktur zaliczkowych i VAT marża; działa normalnie dla dokumentów magazynowych i zamówień.
+Pole `notes` jest **ignorowane** (i logowane) przy tworzeniu FS, FZ, PA, korekt, faktur zaliczkowych i VAT marża; działa normalnie dla dokumentów magazynowych i zamówień. Wyjątek: korekty zakupu (KFZ, KPZ) zapisują `notes` w uwagach.
 
 ## 📄 Licencja
 

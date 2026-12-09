@@ -595,6 +595,15 @@ public class DocumentCapabilitiesDto
 
     /// <summary>The body fields <c>PUT /api/documents/{id}/dates</c> applies.</summary>
     public IReadOnlyList<string> DocumentDatesFields { get; set; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Typed purchase correction endpoints (line plan, read-back, <c>validateOnly</c>), as paths:
+    /// <c>/api/documents/purchase-invoice-correction</c> (KFZ) and <c>/api/warehouse-documents/pz-correction</c> (KPZ).
+    /// </summary>
+    public IReadOnlyList<string> PurchaseCorrection { get; set; } = Array.Empty<string>();
+
+    /// <summary>The body fields the purchase correction endpoints apply.</summary>
+    public IReadOnlyList<string> PurchaseCorrectionFields { get; set; } = Array.Empty<string>();
 }
 
 /// <summary>Outcome of POST /api/documents/{id}/recalculate-from-gross.</summary>
