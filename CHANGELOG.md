@@ -76,6 +76,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in SQL; one Nexo did not keep gives 500 with `notKept` (the `allowTradeCredit` pattern).
 - `GET /api/documents/capabilities` → `documentDates`, `documentDatesFields`. Analysis of every write endpoint and the
   remaining gaps: `docs/BRIDGE-EDIT-CAPABILITIES.md`.
+### Changed (2026-12-09) - NIPs compared normalised; `PUT /api/customers/{id}` writes contacts, address, active flag
+- One NIP comparison (`CustomerNipRules.Normalize`): letters and digits only (whitespace, '-', '.', '_', '/' removed),
+  upper case, a "PL" prefix before ten digits dropped; other EU VAT numbers keep their prefix. Applied to the requested and the stored NIP in
+  `GET /api/customers/by-nip/{nip}`, the duplicate check of `POST /api/customers`, the NIP change of `PUT`, and the
+  `customerNIP` / `contractorNIP` lookups of customer orders and bank payments. One SQL query of five columns
+  (`CustomerReader.NipOwners`: a `LIKE` per distinct digit, then the exact key in memory) instead of loading every card.
+  SDK 62: Nexo itself only strips ' ', '-' and '_' when the NIP is set (`Nip.UsunZnakiSpecjalne`), so a "PL" prefix,
+  dots or lower case could make the same NIP look different.
+- `by-nip` no longer returns the first of several cards: the only card, or of several the only active one (`message`
+  names the inactive ones passed over); otherwise 409 with every card in `data` (id, symbol, short name, stored NIP,
+  active). A blank NIP is 400. Customer orders and bank payments use the same rule: an inactive duplicate no longer blocks
+  them, several active cards are still refused.
+- `POST /api/customers` stores the normalised NIP and refuses it (409) when any card, active or not, holds it; `data`
+  is the only active card, else the lowest id, and `errors` names every card.
+- `PUT /api/customers/{id}` writes `email`, `phone`, `website` (made the primary contact of the kind; a different
+  previous primary contact stays as a secondary one), `address` (the main address, only the fields sent; a card without
+  one gets a new main address and needs city and postalCode, country Polska by default) and `isActive`, typed through
+  the card's business object (`CustomerUpdater`). Partial update stays: a field not sent is not touched. Blank values
+  are refused (400) instead of clearing. The NIP is written normalised and only when it changes; a NIP another card holds
+  is 409 with those cards in `data`. A whitespace-only NIP is now refused (it used to clear the NIP).
+- Every written field is compared with the card right before `Zapisz()` (400, nothing saved) and read back in SQL after
+  it (`CustomerUpdater.SavedValues`; the phone as `GET` reports it, `Podmiot.Telefon`); a value Nexo did not keep gives
+  500 with the card in `data`, as `allowTradeCredit` already did.
+- The PUT field list moved from `CustomerTradeCreditRules` to `CustomerUpdateRules`; `euTaxId`, `isOneTime`, bank,
+  terms, credit limit, VAT flags, notes and messages stay refused (400). `GET /api/documents/capabilities` adds
+  `customerUpdateFields` and `customerNipNormalized`.
+- Every document endpoint that takes a contractor NIP uses the same lookup (`CustomerReader.ContractorByIdOrNip` /
+  `ContractorByNip`): sales invoice (by id through `PodmiotyDokumentu.UstawNabywceWedlugId` instead of Nexo's raw
+  `UstawNabywceWedlugNIP`), customer order, purchase invoice, sales and purchase correction without an original, named
+  receipt, advance and VAT-margin invoice (`SetCustomerOnDocument`), WZ and PZ (`UstawOdbiorceWedlugId` /
+  `UstawDostawceWedlugId` after the bridge resolved the NIP), supplier order, offer, KP/KW. An unknown id or a NIP with
+  no card or several cards is now refused (400) before anything is saved; before, the endpoints logged it and went on
+  without a contractor, or took the first card with the raw NIP. An id wins over a NIP. The unused
+  `WarehouseDocumentsController.SetContractor` is removed. Nexo's own `Ustaw*WedlugNIP` takes the NIP with or without
+  separators, but refuses any NIP several cards hold (even with one active) and does not see a `PL` prefix.
+- When Nexo refuses the resolved contractor on a sales invoice, WZ or PZ (`Ustaw*WedlugId` throws, e.g.
+  `NieUdaloSieUstawicPodmiotuException` for an inactive or blocked card), the document is refused (400) with Nexo's
+  message; the bridge no longer assigns `Dane.Podmiot` past the refusal. `customerNipNormalized` lists every converted
+  document endpoint.
+- `PUT` address on a main address held as lines (no details, or lines edited by hand, `Adres.LiniowyAktualny`):
+  writing details makes Nexo rewrite the lines from the details alone, so the whole address must be sent
+  (buildingNumber, city, postalCode, and street, apartmentNumber, postOffice when the address has them; a village
+  address has no street) or the update is refused (400, the current lines in the message). The replacement clears a
+  stale street, apartment number and post office not sent, sets `LiniowyAktualny` to false before the country (a Polish
+  country on a lines-current address makes Nexo parse the details back from the old lines), and checks before the save
+  that Linia1-3 are what Nexo writes from the new details (`AdresFormatter.NaFormatPocztowy`, through reflection);
+  lines Nexo did not rewrite (address details filled in by hand) refuse the update (400).
+- `PUT` address takes `postOffice` (`AdresSzczegoly.Poczta`, up to 64 characters): a village whose post office is in
+  another town keeps it. It is written, checked before the save and read back like the other address fields.
+- `PUT phone`: a phone held only in `Podmiot.Telefon` (no phone contact holds it) is first kept as a secondary phone
+  contact, since Nexo overwrites `Telefon` from the primary phone contact on save.
+- `PUT email` / `website`: a contact that differs only in case is the same contact (promoted, case kept); the checks
+  compare them case-insensitively. Phones still compare exactly.
+- The 409 of an ambiguous NIP tells the operator to check whether the cards are the same buyer first: a gmina and its
+  units can share one NIP (Podmiot3 on KSeF invoices).
+- Not changed: the MCP tools `CreateCustomer` / `GetCustomerDetails` and `CreateInvoice` (`DocumentTools`, Nexo's raw
+  `UstawNabywceWedlugNIP`).
 
 ### Added (2026-12-09) - purchase invoice (FZ) realizing saved PZ
 - `POST /api/documents/purchase-invoice/from-receipts` creates an FZ that realizes saved PZ of one supplier, as

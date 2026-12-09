@@ -809,7 +809,11 @@ public class DocumentsController : ControllerBase
     /// <c>paymentMethod</c>, <c>isDeferredPayment</c>, <c>dueDate</c>/<c>dueDays</c>) instead of Nexo's default; a bridge
     /// without the entry gives every document Nexo's default payment.
     /// <c>customerTradeCredit</c> lists the customer operations that write <c>allowTradeCredit</c> (<c>create</c>,
-    /// <c>update</c>); a bridge without the entry refuses the field (400).
+    /// <c>update</c>); a bridge without the entry refuses the field (400). <c>customerUpdateFields</c> lists the fields
+    /// <c>PUT /api/customers/{id}</c> writes (a bridge without the entry writes shortName, fullName, nip, regon and, with
+    /// <c>customerTradeCredit</c>, allowTradeCredit). <c>customerNipNormalized</c> lists the operations that compare NIPs
+    /// normalised and never take one of several cards silently (<c>by-nip</c> answers 409); a bridge without the entry
+    /// compares the raw NIP and <c>by-nip</c> returns the first card.
     /// <c>purchaseInvoiceFromReceipts</c> lists the endpoint that creates a purchase invoice realizing saved PZ, and
     /// <c>purchaseInvoiceFromReceiptsOptions</c> its optional fields; a bridge without them has no such endpoint (404).
     /// <c>documentDates</c> lists the document symbols <c>PUT {id}/dates</c> corrects (issue, receipt, purchase and due
@@ -837,6 +841,8 @@ public class DocumentsController : ControllerBase
             DocumentPaymentTerms = DocumentPaymentTermsRules.SupportedSymbols,
             RequestedPayment = RequestedPaymentRules.SupportedEndpoints,
             CustomerTradeCredit = CustomerTradeCreditRules.SupportedOperations,
+            CustomerUpdateFields = CustomerUpdateRules.WritableFields,
+            CustomerNipNormalized = CustomerNipRules.NormalizedOperations,
             PurchaseInvoiceFromReceipts = PurchaseInvoiceFromReceiptsRules.SupportedEndpoints,
             PurchaseInvoiceFromReceiptsOptions = PurchaseInvoiceFromReceiptsRules.SupportedOptions,
             DocumentDates = DocumentDatesRules.SupportedSymbols,
@@ -1577,72 +1583,43 @@ public class DocumentsController : ControllerBase
                         return refusal;
                     }
 
-                    // Set customer using SDK pattern: PodmiotyDokumentu.UstawNabywceWedlug...
-                    // This is the recommended approach per SDK examples (RealizacjaBase.cs)
-                    bool customerSet = false;
-
-                    // Try PodmiotyDokumentu methods first (SDK pattern)
-                    try
+                    // The customer, resolved once by the bridge: by id, else by NIP compared normalised
+                    // (CustomerReader.ContractorByIdOrNip: the only card, or the only active one of several). Nexo's own
+                    // UstawNabywceWedlugNIP takes the NIP as stored (NIP or NIPSformatowany, with or without separators),
+                    // but it refuses every NIP held by several cards, even when only one of them is active, and it does
+                    // not see a card stored with a "PL" prefix; so the bridge resolves the card and sets it by id.
+                    // A missing or ambiguous customer refuses the invoice (400) before anything is saved; it used to be
+                    // logged and the invoice went on.
+                    var customerErrors = new List<string>();
+                    var customer = CustomerReader.ContractorByIdOrNip(
+                        _sferaService.GetSfera(), request.CustomerId, request.CustomerNIP, "customerId", "customerNIP", customerErrors);
+                    if (customerErrors.Count > 0)
                     {
-                        if (!string.IsNullOrEmpty(request.CustomerNIP))
-                        {
-                            // Try UstawNabywceWedlugNIP
-                            try
-                            {
-                                faktura.PodmiotyDokumentu.UstawNabywceWedlugNIP(request.CustomerNIP);
-                                _logger.LogInformation("[FS-v3] Set customer via PodmiotyDokumentu.UstawNabywceWedlugNIP({NIP})", request.CustomerNIP);
-                                customerSet = true;
-                            }
-                            catch (Exception nipEx)
-                            {
-                                _logger.LogDebug("[FS-v3] UstawNabywceWedlugNIP failed: {Msg}", nipEx.Message);
-                            }
-                        }
-
-                        // Try by symbol if we have customer ID and NIP didn't work
-                        if (!customerSet && request.CustomerId.HasValue)
-                        {
-                            // Find customer symbol by ID
-                            var podmiotyManager = _sferaService.GetManager("Podmioty");
-                            if (podmiotyManager != null)
-                            {
-                                string? customerSymbol = null;
-                                foreach (var p in DynamicPropertyHelper.SafeGetAll((object)podmiotyManager))
-                                {
-                                    if (DynamicPropertyHelper.GetId(p) == request.CustomerId.Value)
-                                    {
-                                        customerSymbol = DynamicPropertyHelper.GetString(p, "Sygnatura")
-                                            ?? DynamicPropertyHelper.GetString(DynamicPropertyHelper.GetProperty(p, "Sygnatura"), "PelnaSygnatura")
-                                            ?? DynamicPropertyHelper.GetString(p, "Symbol");
-                                        if (!string.IsNullOrEmpty(customerSymbol))
-                                        {
-                                            try
-                                            {
-                                                faktura.PodmiotyDokumentu.UstawNabywceWedlugSymbolu(customerSymbol);
-                                                _logger.LogInformation("[FS-v3] Set customer via PodmiotyDokumentu.UstawNabywceWedlugSymbolu({Symbol})", customerSymbol);
-                                                customerSet = true;
-                                            }
-                                            catch (Exception symEx)
-                                            {
-                                                _logger.LogDebug("[FS-v3] UstawNabywceWedlugSymbolu failed: {Msg}", symEx.Message);
-                                            }
-                                        }
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    catch (Exception podmEx)
-                    {
-                        _logger.LogDebug("[FS-v3] PodmiotyDokumentu approach failed: {Msg}", podmEx.Message);
+                        _logger.LogWarning("[FS-v3] {Refusal}", customerErrors[0]);
+                        return (false, null, customerErrors[0], customerErrors);
                     }
 
-                    // Fallback to old method if PodmiotyDokumentu didn't work
-                    if (!customerSet)
+                    if (customer != null)
                     {
-                        _logger.LogWarning("[FS-v3] PodmiotyDokumentu methods failed, falling back to dane.Podmiot assignment");
-                        SetCustomerOnDocument(dane, request.CustomerId, request.CustomerNIP);
+                        // SDK pattern (RealizacjaBase.cs): PodmiotyDokumentu, here by the resolved id. A refusal (e.g.
+                        // NieUdaloSieUstawicPodmiotuException for an inactive or blocked card) refuses the invoice: the
+                        // bridge no longer assigns dane.Podmiot past Nexo's refusal.
+                        try
+                        {
+                            faktura.PodmiotyDokumentu.UstawNabywceWedlugId(customer.Id);
+                            _logger.LogInformation("[FS-v3] Set customer via PodmiotyDokumentu.UstawNabywceWedlugId({Id})", customer.Id);
+                        }
+                        catch (Exception idEx)
+                        {
+                            var refused = CustomerNipRules.RefusedOnDocumentMessage(
+                                request.CustomerId.HasValue ? "customerId" : "customerNIP", customer.Id, idEx.Message);
+                            _logger.LogWarning(idEx, "[FS-v3] {Refusal}", refused);
+                            return (false, null, refused, new List<string> { refused });
+                        }
+                    }
+                    else
+                    {
+                        _logger.LogWarning("[FS-v3] No customer ID or NIP provided");
                     }
 
                     // Set warehouse on dane.Magazyn (SDK pattern per examples)
@@ -3182,7 +3159,10 @@ public class DocumentsController : ControllerBase
                     dynamic dane = zamowienie.Dane;
 
                     // Set customer
-                    SetCustomerOnDocument(dane, request.CustomerId, request.CustomerNIP);
+                    if (SetCustomerOnDocument((object)dane, request.CustomerId, request.CustomerNIP) is { } customerRefusal)
+                    {
+                        return (false, null, customerRefusal, new List<string> { customerRefusal });
+                    }
 
                     // CRITICAL: Set warehouse on Dokument (not Dane!) - required for document numbering
                     if (!string.IsNullOrEmpty(request.WarehouseSymbol))
@@ -3343,7 +3323,10 @@ public class DocumentsController : ControllerBase
                     dynamic dane = faktura.Dane;
 
                     // Set supplier
-                    SetCustomerOnDocument(dane, request.CustomerId, request.CustomerNIP);
+                    if (SetCustomerOnDocument((object)dane, request.CustomerId, request.CustomerNIP) is { } supplierRefusal)
+                    {
+                        return (false, null, supplierRefusal, new List<string> { supplierRefusal });
+                    }
 
                     // CRITICAL: Set warehouse on Dokument (not Dane!) - required for document numbering
                     if (!string.IsNullOrEmpty(request.WarehouseSymbol))
@@ -3622,7 +3605,10 @@ public class DocumentsController : ControllerBase
                 {
                     // Correction without original document
                     korekta = korektyManager.UtworzKorekteFakturySprzedazy();
-                    SetCustomerOnDocument(korekta.Dane, request.CustomerId, request.CustomerNIP);
+                    if (SetCustomerOnDocument((object)korekta.Dane, request.CustomerId, request.CustomerNIP) is { } customerRefusal)
+                    {
+                        return (false, false, null, customerRefusal, new List<string> { customerRefusal });
+                    }
                 }
 
                 dynamic dane = korekta.Dane;
@@ -3747,7 +3733,10 @@ public class DocumentsController : ControllerBase
                 else
                 {
                     korekta = korektyManager.UtworzKorekteFakturyZakupu();
-                    SetCustomerOnDocument(korekta.Dane, request.CustomerId, request.CustomerNIP);
+                    if (SetCustomerOnDocument((object)korekta.Dane, request.CustomerId, request.CustomerNIP) is { } supplierRefusal)
+                    {
+                        return (false, false, null, supplierRefusal, new List<string> { supplierRefusal });
+                    }
                 }
 
                 dynamic dane = korekta.Dane;
@@ -3940,9 +3929,10 @@ public class DocumentsController : ControllerBase
                 using var explicitNumber = new ExplicitDocumentNumber(_logger, "PA");
 
                 // Set customer for named receipts
-                if (request.Type == ReceiptType.Named)
+                if (request.Type == ReceiptType.Named
+                    && SetCustomerOnDocument((object)dane, request.CustomerId, request.CustomerNIP) is { } customerRefusal)
                 {
-                    SetCustomerOnDocument(dane, request.CustomerId, request.CustomerNIP);
+                    return (false, null, customerRefusal, new List<string> { customerRefusal });
                 }
 
                 // CRITICAL: Set warehouse on Dokument (not Dane!) - required for document numbering
@@ -4682,7 +4672,10 @@ public class DocumentsController : ControllerBase
                 {
                     dynamic dane = faktura.Dane;
 
-                    SetCustomerOnDocument(dane, request.CustomerId, request.CustomerNIP);
+                    if (SetCustomerOnDocument((object)dane, request.CustomerId, request.CustomerNIP) is { } customerRefusal)
+                    {
+                        return (false, null, customerRefusal, new List<string> { customerRefusal });
+                    }
 
                     if (!string.IsNullOrEmpty(request.WarehouseSymbol))
                     {
@@ -4824,7 +4817,10 @@ public class DocumentsController : ControllerBase
                 {
                     dynamic dane = faktura.Dane;
 
-                    SetCustomerOnDocument(dane, request.CustomerId, request.CustomerNIP);
+                    if (SetCustomerOnDocument((object)dane, request.CustomerId, request.CustomerNIP) is { } customerRefusal)
+                    {
+                        return (false, null, customerRefusal, new List<string> { customerRefusal });
+                    }
 
                     if (!string.IsNullOrEmpty(request.WarehouseSymbol))
                     {
@@ -5239,59 +5235,32 @@ public class DocumentsController : ControllerBase
 
     #region Helper Methods
 
-    private void SetCustomerOnDocument(dynamic dokumentDane, int? customerId, string? customerNIP)
+    /// <summary>
+    /// Puts the contractor the request names on the document (<c>Dokument.Podmiot</c>): by id, else by NIP compared
+    /// normalised (<see cref="CustomerReader.ContractorByIdOrNip"/>: the only card with the NIP, or the only active one of
+    /// several). Returns the refusal when the id does not exist or the NIP has no card or several; null when the
+    /// contractor is set or the request names none. It used to log a missing contractor and go on without one, and took
+    /// the first card with the raw NIP.
+    /// </summary>
+    private string? SetCustomerOnDocument(dynamic dokumentDane, int? customerId, string? customerNIP)
     {
-        _logger.LogDebug("SetCustomerOnDocument: CustomerId={Id}, NIP={NIP}", customerId?.ToString() ?? "(null)", customerNIP ?? "(null)");
+        var errors = new List<string>();
+        var podmiot = CustomerReader.ContractorByIdOrNip(_sferaService.GetSfera(), customerId, customerNIP, "customerId", "customerNIP", errors);
+        if (errors.Count > 0)
+        {
+            _logger.LogWarning("SetCustomerOnDocument: {Refusal}", errors[0]);
+            return errors[0];
+        }
 
-        if (!customerId.HasValue && string.IsNullOrEmpty(customerNIP))
+        if (podmiot == null)
         {
             _logger.LogWarning("SetCustomerOnDocument: No customer ID or NIP provided!");
-            return;
+            return null;
         }
 
-        var podmiotyManager = _sferaService.GetManager("Podmioty");
-        if (podmiotyManager == null)
-        {
-            _logger.LogError("SetCustomerOnDocument: Podmioty manager is null!");
-            return;
-        }
-
-        dynamic? podmiot = null;
-        if (customerId.HasValue)
-        {
-            foreach (var p in DynamicPropertyHelper.SafeGetAll((object)podmiotyManager))
-            {
-                if (DynamicPropertyHelper.GetId(p) == customerId.Value)
-                {
-                    podmiot = p;
-                    break;
-                }
-            }
-        }
-        else if (!string.IsNullOrEmpty(customerNIP))
-        {
-            foreach (var p in DynamicPropertyHelper.SafeGetAll((object)podmiotyManager))
-            {
-                string? nip = DynamicPropertyHelper.GetString(p, "NIP");
-                if (nip == customerNIP)
-                {
-                    podmiot = p;
-                    break;
-                }
-            }
-        }
-
-        if (podmiot != null)
-        {
-            int podmiotId = DynamicPropertyHelper.GetId(podmiot);
-            string? podmiotNazwa = DynamicPropertyHelper.GetString(podmiot, "Nazwa");
-            _logger.LogInformation("SetCustomerOnDocument: Found customer [{Id}] {Name}", podmiotId, podmiotNazwa ?? "(no name)");
-            dokumentDane.Podmiot = podmiot;
-        }
-        else
-        {
-            _logger.LogWarning("SetCustomerOnDocument: Customer NOT FOUND! ID={Id}, NIP={NIP}", customerId?.ToString() ?? "(null)", customerNIP ?? "(null)");
-        }
+        _logger.LogInformation("SetCustomerOnDocument: Found customer [{Id}] {Name}", podmiot.Id, podmiot.NazwaSkrocona ?? "(no name)");
+        dokumentDane.Podmiot = podmiot;
+        return null;
     }
 
     private void AddItemsToDocument(dynamic dokument, List<CreateDocumentItemRequest> items, bool usePurchaseUnit = false)

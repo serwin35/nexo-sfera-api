@@ -49,7 +49,7 @@ public sealed class CustomerTradeCreditContractTests(NexoApiFactory factory) : I
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Contains("Invalid customer update; nothing was saved", json);
-        Assert.Contains("tradeCreditLimit: not supported by PUT /api/customers/{id} (writable: shortName, fullName, nip, regon, allowTradeCredit)", json);
+        Assert.Contains("tradeCreditLimit: not supported by PUT /api/customers/{id} (writable: shortName, fullName, nip, regon, allowTradeCredit, email, phone, website, address, isActive)", json);
         Assert.DoesNotContain("allowTradeCredit: not supported", json);
     }
 

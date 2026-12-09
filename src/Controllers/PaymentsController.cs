@@ -249,26 +249,18 @@ public class PaymentsController : ControllerBase
                     // Set contractor
                     if (request.ContractorId.HasValue || !string.IsNullOrEmpty(request.ContractorNIP))
                     {
-                        var podmiotyManager = _sferaService.GetManager("Podmioty");
-                        if (podmiotyManager != null)
+                        // By id, else by NIP compared normalised (CustomerReader.ContractorByIdOrNip: the only card, or the
+                        // only active one of several). A missing id or a NIP with no card or several is refused; it used
+                        // to save the operation without a contractor, or with the first card holding the raw NIP.
+                        var contractorErrors = new List<string>();
+                        var podmiot = CustomerReader.ContractorByIdOrNip(_sferaService.GetSfera(), request.ContractorId, request.ContractorNIP,
+                            "contractorId", "contractorNIP", contractorErrors);
+                        if (podmiot == null)
                         {
-                            var podmioty = DynamicPropertyHelper.SafeGetAll((object)podmiotyManager);
-
-                            dynamic? podmiot = null;
-                            if (request.ContractorId.HasValue)
-                            {
-                                podmiot = podmioty.FirstOrDefault(p => DynamicPropertyHelper.GetId(p) == request.ContractorId.Value);
-                            }
-                            else if (!string.IsNullOrEmpty(request.ContractorNIP))
-                            {
-                                podmiot = podmioty.FirstOrDefault(p => DynamicPropertyHelper.GetString(p, "NIP") == request.ContractorNIP);
-                            }
-
-                            if (podmiot != null)
-                            {
-                                try { operacja.UstawPodmiot(podmiot); } catch { /* Method may not exist */ }
-                            }
+                            return (false, null, contractorErrors.FirstOrDefault() ?? "contractor: not found", contractorErrors);
                         }
+
+                        try { operacja.UstawPodmiot(podmiot); } catch { /* Method may not exist */ }
                     }
 
                     // Set operation type (Rodzaj)

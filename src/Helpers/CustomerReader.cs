@@ -92,6 +92,91 @@ public static class CustomerReader
         return podmioty;
     }
 
+    /// <summary>
+    /// Every contractor card whose stored NIP is the NIP of <paramref name="key"/> (a <see cref="CustomerNipRules.Normalize"/>
+    /// result), by id, active or not.
+    /// </summary>
+    /// <remarks>
+    /// One SQL query of five columns: cards with a NIP that contains every digit of the key
+    /// (<see cref="CustomerNipRules.PrefilterDigits"/>, <c>LIKE</c>), then the exact comparison of the normalised NIP in
+    /// memory. The digit filter never drops a match, and it keeps the read to a few rows of the ~11k cards instead of
+    /// loading every card. <c>Sygnatura</c> is a complex type: it is never null in SQL and cannot be compared with null.
+    /// </remarks>
+    public static List<CustomerNipOwnerDto> NipOwners(Uchwyt sfera, string key)
+    {
+        IQueryable<Podmiot> candidates = sfera.Podmioty().Dane.Wszystkie().Where(p => p.NIP != null && p.NIP != "");
+        foreach (var digit in CustomerNipRules.PrefilterDigits(key))
+        {
+            candidates = candidates.Where(p => p.NIP.Contains(digit));
+        }
+
+        return candidates
+            .Select(p => new
+            {
+                p.Id,
+                Symbol = p.Sygnatura.PelnaSygnatura,
+                p.NazwaSkrocona,
+                p.NIP,
+                p.Aktywny,
+            })
+            .AsEnumerable()
+            .Where(p => CustomerNipRules.Matches(p.NIP, key))
+            .Select(p => new CustomerNipOwnerDto
+            {
+                Id = p.Id,
+                Symbol = p.Symbol,
+                ShortName = p.NazwaSkrocona,
+                NIP = p.NIP,
+                IsActive = p.Aktywny,
+            })
+            .OrderBy(p => p.Id)
+            .ToList();
+    }
+
+    /// <summary>
+    /// The contractor a request names by id (preferred) or by NIP (<see cref="ContractorByNip"/>). Null without a message
+    /// when the request names neither; null with one message in <paramref name="errors"/> when the id does not exist or
+    /// the NIP has no card or several.
+    /// </summary>
+    public static Podmiot? ContractorByIdOrNip(Uchwyt sfera, int? id, string? nip, string idField, string nipField, List<string> errors)
+    {
+        switch (CustomerNipRules.LookupOf(id, nip))
+        {
+            case CustomerNipRules.ContractorLookup.ById:
+                var contractorId = id!.Value;
+                var byId = sfera.Podmioty().Dane.Wszystkie().FirstOrDefault(p => p.Id == contractorId);
+                if (byId == null) errors.Add(CustomerNipRules.IdNotFoundMessage(idField, contractorId));
+                return byId;
+            case CustomerNipRules.ContractorLookup.ByNip:
+                return ContractorByNip(sfera, nip!, nipField, idField, errors);
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>
+    /// The contractor a request names by NIP (<see cref="CustomerNipRules.Resolve"/>: the only card with the NIP, or the
+    /// only active one of several). Null with one message in <paramref name="errors"/> when there is none or several.
+    /// <paramref name="field"/>: the request field of the NIP; <paramref name="idField"/>: the field that names the
+    /// contractor by id instead.
+    /// </summary>
+    public static Podmiot? ContractorByNip(Uchwyt sfera, string nip, string field, string idField, List<string> errors)
+    {
+        var raw = nip.Trim();
+        var key = CustomerNipRules.Normalize(raw);
+        var resolution = key == null ? null : CustomerNipRules.Resolve(NipOwners(sfera, key));
+        if (resolution?.Customer is { } owner
+            && sfera.Podmioty().Dane.Wszystkie().FirstOrDefault(p => p.Id == owner.Id) is { } contractor)
+        {
+            return contractor;
+        }
+
+        errors.Add(resolution is { Ambiguous: true }
+            ? CustomerNipRules.AmbiguousMessage(field, raw, resolution.Owners, idField)
+            : CustomerNipRules.NipNotFoundMessage(field, raw));
+        return null;
+    }
+
     /// <summary>Overwrites the card fields the dynamic mapper cannot read and adds the delivery address and credit limits.</summary>
     public static void Enrich(CustomerDto dto, object entity, ContactKinds kinds)
     {

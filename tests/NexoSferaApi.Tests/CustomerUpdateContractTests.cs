@@ -1,0 +1,80 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using Microsoft.AspNetCore.Mvc.Testing;
+using NexoSferaApi.Helpers;
+using Xunit;
+
+namespace NexoSferaApi.Tests;
+
+/// <summary>
+/// HTTP contract of the customer NIP lookup and of <c>PUT /api/customers/{id}</c>: capabilities announce the writable
+/// fields and the normalised NIP operations, and invalid requests are refused before anything reaches Nexo. None of these
+/// requests reaches the SDK.
+/// </summary>
+public sealed class CustomerUpdateContractTests(NexoApiFactory factory) : IClassFixture<NexoApiFactory>
+{
+    [Fact]
+    public async Task CapabilitiesListTheUpdateFieldsAndTheNormalisedNipOperations()
+    {
+        var response = await Client().GetAsync("/api/documents/capabilities");
+        var json = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var document = JsonDocument.Parse(json);
+        var data = document.RootElement.GetProperty("data");
+        Assert.Equal(CustomerUpdateRules.WritableFields, Strings(data.GetProperty("customerUpdateFields")));
+        Assert.Equal(CustomerNipRules.NormalizedOperations, Strings(data.GetProperty("customerNipNormalized")));
+    }
+
+    [Fact]
+    public async Task UpdateAcceptsTheNewFieldsAndRefusesTheRest()
+    {
+        var response = await Send(HttpMethod.Put, "/api/customers/77",
+            "{\"email\":\"biuro@firma.pl\",\"phone\":\"600100200\",\"website\":\"https://firma.pl\",\"isActive\":false," +
+            "\"address\":{\"city\":\"Łódź\"},\"tradeCreditLimit\":5000}");
+        var json = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("tradeCreditLimit: not supported by PUT /api/customers/{id}", json);
+        foreach (var field in new[] { "email", "phone", "website", "isActive", "address" })
+        {
+            Assert.DoesNotContain($"{field}: not supported", json);
+        }
+    }
+
+    [Fact]
+    public async Task UpdateRefusesBlankValuesInsteadOfClearingThem()
+    {
+        var response = await Send(HttpMethod.Put, "/api/customers/77", "{\"phone\":\"  \",\"address\":{}}");
+        var json = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("Invalid customer update; nothing was saved", json);
+        Assert.Contains("phone: must not be blank; omit it to keep the current value.", json);
+        Assert.Contains("address: send at least one field", json);
+    }
+
+    [Fact]
+    public async Task ABlankNipLookupIsABadRequest()
+    {
+        var response = await Client().GetAsync("/api/customers/by-nip/%20-%20");
+        var json = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("nip: must not be blank", json);
+    }
+
+    private static string[] Strings(JsonElement array) => array.EnumerateArray().Select(element => element.GetString()!).ToArray();
+
+    private Task<HttpResponseMessage> Send(HttpMethod method, string path, string json) =>
+        Client().SendAsync(new HttpRequestMessage(method, path) { Content = new StringContent(json, Encoding.UTF8, "application/json") });
+
+    private HttpClient Client()
+    {
+        var client = factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", NexoApiFactory.ApiKey);
+        return client;
+    }
+}
