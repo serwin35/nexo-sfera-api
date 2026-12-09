@@ -408,9 +408,9 @@ public class WarehouseDocumentsController : ControllerBase
     /// all or nothing, read back before and after the save; <c>validateOnly</c> saves nothing.
     /// </summary>
     /// <remarks>
-    /// Nexo refuses a KPZ of a PZ linked with a purchase invoice or its correction
-    /// (<c>KorektaPrzyjeciaZewnetrznegoBO.SprawdzBlokujPowiazanyZHandlowym</c>); the bridge refuses it first and points to
-    /// the KFZ. A KPZ states <c>issueDate</c> and, to save, <c>expectedNumber</c> and <c>expectedNetChange</c>; the KFZ fields
+    /// An invoiced PZ is corrected through its invoice: Nexo locks editing a KPZ linked with a purchase invoice or its
+    /// correction (<c>KorektaPrzyjeciaZewnetrznegoBO.ZablokujJesliJestHandlowy</c>). The bridge refuses a KPZ of any PZ
+    /// linked with an FZ or KFZ, stricter than that lock, and points to the KFZ. A KPZ states <c>issueDate</c> and, to save, <c>expectedNumber</c> and <c>expectedNetChange</c>; the KFZ fields
     /// (<c>externalNumber</c>, <c>receiptDate</c>, <c>warehouseDate</c>, <c>expectedGrossChange</c>) are refused.
     /// </remarks>
     [HttpPost("pz-correction")]

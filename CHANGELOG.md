@@ -17,16 +17,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   adds a line of another product (same unit, VAT rate, warehouse); [unverified] on a real FZ, refused by the read-back
   when Nexo does not keep it.
 - A KFZ needs the supplier's correcting invoice number and dates (`externalNumber`, `issueDate`, `receiptDate`); saving
-  needs `expectedNumber` (409) and `expectedGrossChange` (KPZ: `expectedNetChange`) within `tolerance`.
-- Refused before Nexo: outside the key's branches (404), booked (`StatusKsiegowy` 3–5), locked period, cancelled, not PLN,
-  already corrected, an FZ whose PZ has a KPZ, a duplicate supplier correction number, a PZ linked with an FZ/KFZ (Nexo's
-  `SprawdzBlokujPowiazanyZHandlowym`), a price change on a discounted line or a gross document. After Nexo's calculation:
-  goods not free on the warehouse day (`IloscWolna`) or Nexo's shortages, lines not kept, the expected change missed.
+  needs `expectedNumber` (409) and `expectedGrossChange` (KPZ: `expectedNetChange`) within `tolerance` (at most 0.05).
+  The expected change is compared with Nexo's VAT table (`Dokument.TabeleVat`), which must agree with the lines to 0.05.
+- KFZ and KSeF: `ksefNumber` or `outsideKsefReason`, one required. A correction in KSeF is always refused with where Nexo
+  holds it and a pointer to the KSeF import (a manual KFZ has no KSeF number for JPK and a later import would duplicate
+  it); one outside KSeF is refused when the KSeF buffer holds the supplier's e-invoice with the same number.
+- Refused before Nexo: outside the key's branches (404), booked (`StatusKsiegowy` 3–5), locked period (the KFZ's warehouse
+  date included), cancelled, not PLN, already corrected, an FZ whose PZ has a KPZ, a duplicate supplier correction number,
+  a PZ linked with an FZ/KFZ (stricter than Nexo's lock on a KPZ linked with a purchase document,
+  `ZablokujJesliJestHandlowy`), a price change on a discounted line or a gross document. Linked documents in other branches
+  are counted, not named. After Nexo's calculation: goods not free on the warehouse day (`IloscWolna`), not left of the
+  delivery they came from (lots' `IloscWolna`, the delivery's `IloscDostepna`), or Nexo's shortages; lines not kept; the
+  expected change missed. A throw before `Zapisz()` answers 400 "nothing was saved".
 - **Breaking** for the KFZ route: the request body is `PurchaseCorrectionRequest`. A correction without a corrected FZ
   (`customerId`/`customerNIP`) is no longer made, and `correctionReason`, `dryRun`, `warehouseSymbol`,
   `originalDocumentNumber`, `reserveNumber`, `refundPaymentMethodId`, `unit`, `itemCorrectionReason` are refused by name
   with the reason. The response is `PurchaseCorrectionDto`. No caller used the route (migrator, WolfFire, MCP tools).
-- Capabilities: `purchaseCorrection` (both endpoints) and `purchaseCorrectionFields`.
+- Capabilities: `purchaseCorrection` (both endpoints) and `purchaseCorrectionFields`; `customerNipNormalized` no longer
+  lists `documents/purchase-invoice-correction`.
 - `PeriodLock` reads Nexo's period lock and the date it follows; `PUT /api/documents/{id}/dates` uses it unchanged.
 - First-use protocol and the [unverified] list: `docs/BRIDGE-EDIT-CAPABILITIES.md` §3.5.1.
 

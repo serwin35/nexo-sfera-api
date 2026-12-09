@@ -3694,12 +3694,15 @@ public class DocumentsController : ControllerBase
     /// <remarks>
     /// <para>
     /// The request needs the supplier's correcting invoice number and dates (<c>externalNumber</c>, <c>issueDate</c>,
-    /// <c>receiptDate</c>); saving also needs the FZ's current number (<c>expectedNumber</c>, 409 when it differs) and the
-    /// gross change on the supplier's correction (<c>expectedGrossChange</c>, within <c>tolerance</c>). Refused before Nexo:
-    /// an FZ outside the key's branches (404), cancelled, not in PLN, booked (<c>StatusKsiegowy</c> 3–5), in a locked period,
-    /// already corrected, or whose receipt has a KPZ; a correction dated in a locked period; a supplier correction number
-    /// already in Nexo; goods taken out that are not free on the warehouse day; a price change on a discounted line or a
-    /// document calculated from gross.
+    /// <c>receiptDate</c>) and whether it is in KSeF: a correction with a <c>ksefNumber</c> is refused and imported from
+    /// KSeF instead (a KFZ entered by hand has no KSeF number for JPK, and a later import would duplicate it); one outside
+    /// KSeF states <c>outsideKsefReason</c>. Saving also needs the FZ's current number (<c>expectedNumber</c>, 409 when it
+    /// differs) and the gross change on the supplier's correction (<c>expectedGrossChange</c>, against Nexo's VAT table,
+    /// within <c>tolerance</c> of at most 0.05). Refused before Nexo: an FZ outside the key's branches (404), cancelled, not
+    /// in PLN, booked (<c>StatusKsiegowy</c> 3–5), in a locked period, already corrected, or whose receipt has a KPZ; a
+    /// correction or warehouse date in a locked period; a supplier correction number already in Nexo or in its KSeF
+    /// buffer; goods taken out that are not free on the warehouse day or no longer left of their delivery; a price change
+    /// on a discounted line or a document calculated from gross.
     /// </para>
     /// <para>
     /// The fields of the old dynamic shape it cannot apply are refused by name (<c>customerId</c>, <c>customerNIP</c>,

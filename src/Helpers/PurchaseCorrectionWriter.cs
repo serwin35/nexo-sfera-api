@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using InsERT.Moria.Dokumenty.Logistyka;
 using InsERT.Moria.EgzekutorMagazynowy;
 using InsERT.Moria.ModelDanych;
@@ -19,7 +20,8 @@ namespace NexoSferaApi.Helpers;
 /// SDK 62.0.0.9537 members: <c>KorektyDokumentowZakupu().UtworzKorekteFakturyZakupu(DokumentDZ)</c> →
 /// <c>IKorektaDokumentuZakupu</c>; <c>KorektyPrzyjecZewnetrznych().UtworzKorektePrzyjeciaZewnetrznego(DokumentPZ)</c> →
 /// <c>IKorektaPrzyjeciaZewnetrznego</c>; both carry <c>Pozycje</c> (<c>IPozycjeKorektDokumentu</c>:
-/// <c>SprobujKorygowacPozycjeWedlugId(int, decimal, out PozycjaKorekty)</c>, <c>Dodaj(Asortyment, decimal,
+/// <c>SprobujKorygowacPozycjeWedlugId(int, decimal, out PozycjaKorekty)</c> and, with a new price,
+/// <c>SprobujKorygowacPozycjeWedlugId(int, string, decimal?, decimal, out PozycjaKorekty)</c>, <c>Dodaj(Asortyment, decimal,
 /// JednostkaMiaryAsortymentu)</c>), <c>Braki</c>, <c>IPrzelicz.Przelicz()</c>, <c>IObiektNumerowany</c>,
 /// <c>MoznaZapisac</c>/<c>Bledy</c>/<c>Zapisz()</c>. A line of a correction holds the state after it (<c>Ilosc</c>,
 /// <c>Cena</c>, <c>Wartosc</c>) next to the state before (<c>IloscOryginalna</c>, <c>CenaOryginalna</c>,
@@ -98,7 +100,7 @@ public static class PurchaseCorrectionWriter
         var tag = Rules.Tag(kind);
         var result = new PurchaseCorrectionDto { Kind = tag, ValidateOnly = request.ValidateOnly, CorrectedDocumentId = id };
 
-        var corrected = kind == Rules.Kind.InvoiceCorrection ? ReadInvoice(sfera, id) : ReadReceipt(sfera, id);
+        var corrected = kind == Rules.Kind.InvoiceCorrection ? ReadInvoice(sfera, id, grantedBranches) : ReadReceipt(sfera, id, grantedBranches);
         if (corrected == null)
         {
             return OtherDocument(sfera, kind, id, grantedBranches, result);
@@ -134,6 +136,16 @@ public static class PurchaseCorrectionWriter
             && Rules.DuplicateCorrection(SupplierCorrections(sfera, facts.SupplierId, grantedBranches), request.ExternalNumber) is { } duplicate)
         {
             checks.Add(duplicate);
+        }
+
+        if (kind == Rules.Kind.InvoiceCorrection)
+        {
+            if (Rules.CheckWarehouseLock(correctedLock, Rules.WarehouseDay(request)) is { } warehouseLocked)
+            {
+                checks.Add(warehouseLocked);
+            }
+
+            checks.AddRange(KsefChecks(sfera, request, corrected, grantedBranches, result));
         }
 
         if (checks.Count > 0)
@@ -198,75 +210,18 @@ public static class PurchaseCorrectionWriter
     {
         var tag = Rules.Tag(kind);
         var header = opened.Header;
-        result.Trace.Add(Snapshot("created", header));
-
         try
         {
-            SetHeader(kind, request, header);
+            if (Check(sfera, kind, request, corrected, opened, plan, originals, products, result, logger) is { } refused)
+            {
+                return refused;
+            }
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            logger.LogWarning(ex, "[{Tag}] Setting the header failed", tag);
-            return Refused($"Nexo refused the {tag}'s dates or numbers; nothing was saved", new List<string> { ex.Message }, result);
-        }
-
-        var errors = new List<string>();
-        errors.AddRange(Rules.CheckLock(tag, PeriodLock.Read(sfera, header), header.DataWydaniaWystawienia, header.DataWprowadzenia, corrected: false));
-        errors.AddRange(SetLines(opened, plan, products));
-        (opened.BusinessObject as IPrzelicz)?.Przelicz();
-        result.Trace.Add(Snapshot("corrected", header));
-
-        var held = header.Pozycje.OfType<PozycjaKorekty>().ToList();
-        Fill(result, kind, header, held, plan);
-        if (errors.Count == 0)
-        {
-            errors.AddRange(Rules.LineErrors(plan, held.Select(Held).ToList(), originals));
-            errors.AddRange(DateErrors(kind, request, header));
-        }
-
-        if (errors.Count == 0)
-        {
-            var day = Rules.WarehouseDay(request);
-            var needs = StockNeeds(sfera, corrected, held, day, result);
-            errors.AddRange(Rules.CheckStock(needs, day));
-            result.Shortages.AddRange(Shortages(opened.Shortages));
-            if (result.Shortages.Count > 0)
-            {
-                errors.Add($"stock: Nexo reports goods missing for the {tag}: {string.Join("; ", result.Shortages)}.");
-            }
-        }
-
-        var (difference, changeRefusal) = kind == Rules.Kind.InvoiceCorrection
-            ? Rules.CheckChange("expectedGrossChange", "gross", request.ExpectedGrossChange, request.Tolerance, result.GrossChange)
-            : Rules.CheckChange("expectedNetChange", "net", request.ExpectedNetChange, request.Tolerance, result.NetChange);
-        result.ChangeDifference = difference;
-        if (changeRefusal != null)
-        {
-            errors.Add(changeRefusal);
-        }
-
-        result.Warnings.AddRange(Rules.Warnings(kind, corrected.Facts, result.GrossChange, result.AmountToPay));
-
-        // Nexo puts the correction in the corrected document's branch (DokumentPart.PrzepiszDoKorekty); anywhere else refuses it.
-        if (RequestBranch.CheckInherited(header, corrected.Entity, tag) is { } branchError)
-        {
-            errors.Add(branchError);
-        }
-
-        result.NexoMessages.AddRange(SdkErrors.Of(opened.BusinessObject));
-        result.Number = SdkMember.Text(() => (opened.BusinessObject as IObiektNumerowany)?.ZrodloNumerowRezerwujace?.PodajPrzewidywanyNumer(header)?.ToString());
-        result.NumberIsPreview = true;
-
-        if (errors.Count > 0)
-        {
-            return Refused($"The {tag} does not match the request; nothing was saved", errors, result);
-        }
-
-        if (SdkMember.Read<bool?>(() => opened.BusinessObject.MoznaZapisac, null) == false)
-        {
-            var pending = SdkErrors.Of(opened.BusinessObject);
-            if (pending.Count == 0) pending.Add($"Nexo says the {tag} cannot be saved without naming a reason.");
-            return Refused($"Nexo reports errors on the {tag}; nothing was saved", pending, result);
+            // Before Zapisz(): whatever threw (Przelicz, a read), nothing was saved.
+            logger.LogWarning(ex, "[{Tag}] Calculating a correction of {Id} failed", tag, corrected.Facts.Id);
+            return Refused($"Nexo failed while calculating the {tag}; nothing was saved", new List<string> { ex.Message }, result);
         }
 
         if (request.ValidateOnly)
@@ -309,8 +264,8 @@ public static class PurchaseCorrectionWriter
         result.DocumentId = header.Id;
         result.Number = SdkMember.Text(() => header.NumerWewnetrzny?.PelnaSygnatura);
         result.NumberIsPreview = false;
-        logger.LogInformation("[{Tag}] Created {Number} ({SavedId}) correcting {Id}, {Lines} line(s), {Added} new",
-            tag, result.Number, header.Id, corrected.Facts.Id, plan.Lines.Count, plan.NewLines.Count);
+        logger.LogInformation("[{Tag}] Created {Number} ({SavedId}) correcting {Id}, {Lines} line(s), {Added} new; outside KSeF: {Reason}",
+            tag, result.Number, header.Id, corrected.Facts.Id, plan.Lines.Count, plan.NewLines.Count, result.OutsideKsefReason ?? "-");
 
         var notKept = ReadBack(sfera, header.Id, plan, originals);
         if (notKept.Count > 0)
@@ -328,16 +283,136 @@ public static class PurchaseCorrectionWriter
         return new Outcome { Status = Status.Ok, Message = $"{tag} {result.Number} created", Result = result };
     }
 
+    /// <summary>
+    /// Sets the correction, lets Nexo calculate it and checks it against the request. Returns the refusal, or null when it
+    /// may be saved. Nothing here saves.
+    /// </summary>
+    private static Outcome? Check(
+        Uchwyt sfera,
+        Rules.Kind kind,
+        PurchaseCorrectionRequest request,
+        Corrected corrected,
+        Opened opened,
+        Rules.LinePlan plan,
+        List<Rules.OriginalLine> originals,
+        Dictionary<Rules.NewLine, Asortyment> products,
+        PurchaseCorrectionDto result,
+        ILogger logger)
+    {
+        var tag = Rules.Tag(kind);
+        var header = opened.Header;
+        result.Trace.Add(Snapshot("created", header));
+
+        try
+        {
+            SetHeader(kind, request, header);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            logger.LogWarning(ex, "[{Tag}] Setting the header failed", tag);
+            return Refused($"Nexo refused the {tag}'s dates or numbers; nothing was saved", new List<string> { ex.Message }, result);
+        }
+
+        var errors = new List<string>();
+        errors.AddRange(Rules.CheckLock(tag, PeriodLock.Read(sfera, header), header.DataWydaniaWystawienia, header.DataWprowadzenia, corrected: false));
+        errors.AddRange(SetLines(opened, plan, products));
+        (opened.BusinessObject as IPrzelicz)?.Przelicz();
+        result.Trace.Add(Snapshot("corrected", header));
+
+        var held = header.Pozycje.OfType<PozycjaKorekty>().ToList();
+        Fill(result, kind, header, held, plan);
+        if (errors.Count == 0)
+        {
+            errors.AddRange(Rules.LineErrors(plan, held.Select(Held).ToList(), originals));
+            errors.AddRange(DateErrors(kind, request, header));
+        }
+
+        if (kind == Rules.Kind.InvoiceCorrection && result.ChangeSource != Rules.VatTableSource)
+        {
+            errors.Add(Rules.NoVatTable);
+        }
+        else if (result.ChangeSource == Rules.VatTableSource && (kind == Rules.Kind.InvoiceCorrection
+                     ? Rules.CheckDocumentChange("gross", result.LinesGrossChange, result.GrossChange)
+                     : Rules.CheckDocumentChange("net", result.LinesNetChange, result.NetChange)) is { } apart)
+        {
+            errors.Add(apart);
+        }
+
+        if (errors.Count == 0)
+        {
+            var day = Rules.WarehouseDay(request);
+            var (needs, deliveries) = StockNeeds(sfera, corrected, held, day, result);
+            errors.AddRange(Rules.CheckStock(needs, day));
+            errors.AddRange(Rules.CheckDeliveries(deliveries, day));
+            result.Shortages.AddRange(Shortages(opened.Shortages));
+            if (result.Shortages.Count > 0)
+            {
+                errors.Add($"stock: Nexo reports goods missing for the {tag}: {string.Join("; ", result.Shortages)}.");
+            }
+        }
+
+        var (difference, changeRefusal) = kind == Rules.Kind.InvoiceCorrection
+            ? Rules.CheckChange("expectedGrossChange", "gross", request.ExpectedGrossChange, request.Tolerance, result.GrossChange)
+            : Rules.CheckChange("expectedNetChange", "net", request.ExpectedNetChange, request.Tolerance, result.NetChange);
+        result.ChangeDifference = difference;
+        if (changeRefusal != null)
+        {
+            errors.Add(changeRefusal);
+        }
+
+        result.Warnings.AddRange(Rules.Warnings(kind, corrected.Facts, result.GrossChange, result.AmountToPay, request.OutsideKsefReason));
+
+        // Nexo puts the correction in the corrected document's branch (DokumentPart.PrzepiszDoKorekty); anywhere else refuses it.
+        if (RequestBranch.CheckInherited(header, corrected.Entity, tag) is { } branchError)
+        {
+            errors.Add(branchError);
+        }
+
+        result.NexoMessages.AddRange(SdkErrors.Of(opened.BusinessObject));
+        result.Number = SdkMember.Text(() => (opened.BusinessObject as IObiektNumerowany)?.ZrodloNumerowRezerwujace?.PodajPrzewidywanyNumer(header)?.ToString());
+        result.NumberIsPreview = true;
+
+        if (errors.Count > 0)
+        {
+            return Refused($"The {tag} does not match the request; nothing was saved", errors, result);
+        }
+
+        if (SdkMember.Read<bool?>(() => opened.BusinessObject.MoznaZapisac, null) == false)
+        {
+            var pending = SdkErrors.Of(opened.BusinessObject);
+            if (pending.Count == 0) pending.Add($"Nexo says the {tag} cannot be saved without naming a reason.");
+            return Refused($"Nexo reports errors on the {tag}; nothing was saved", pending, result);
+        }
+
+        return null;
+    }
+
     private static Opened Open(Uchwyt sfera, Rules.Kind kind, Dokument entity)
     {
         if (kind == Rules.Kind.InvoiceCorrection)
         {
             var invoice = sfera.KorektyDokumentowZakupu().UtworzKorekteFakturyZakupu((DokumentDZ)entity);
-            return new Opened { BusinessObject = invoice, Lines = invoice.Pozycje, Header = invoice.Dane, Shortages = invoice.Braki };
+            try
+            {
+                return new Opened { BusinessObject = invoice, Lines = invoice.Pozycje, Header = invoice.Dane, Shortages = invoice.Braki };
+            }
+            catch
+            {
+                (invoice as IDisposable)?.Dispose();
+                throw;
+            }
         }
 
         var receipt = sfera.KorektyPrzyjecZewnetrznych().UtworzKorektePrzyjeciaZewnetrznego((DokumentPZ)entity);
-        return new Opened { BusinessObject = receipt, Lines = receipt.Pozycje, Header = receipt.Dane, Shortages = receipt.Braki };
+        try
+        {
+            return new Opened { BusinessObject = receipt, Lines = receipt.Pozycje, Header = receipt.Dane, Shortages = receipt.Braki };
+        }
+        catch
+        {
+            (receipt as IDisposable)?.Dispose();
+            throw;
+        }
     }
 
     private static void SetHeader(Rules.Kind kind, PurchaseCorrectionRequest request, Dokument header)
@@ -370,7 +445,8 @@ public static class PurchaseCorrectionWriter
 
     /// <summary>
     /// Every line Nexo started the correction with is set to its target (the plan, else unchanged), a planned position
-    /// with no line is added by id, and the new lines of a swap are added. Returns what Nexo refused.
+    /// with no line is added by id (with a new price through the documented overload that takes it), and the new lines of a
+    /// swap are added. Returns what Nexo refused.
     /// </summary>
     private static List<string> SetLines(Opened opened, Rules.LinePlan plan, Dictionary<Rules.NewLine, Asortyment> products)
     {
@@ -394,6 +470,8 @@ public static class PurchaseCorrectionWriter
                     line.Ilosc = target;
                 }
 
+                // A line Nexo created itself cannot take the price through SprobujKorygowacPozycjeWedlugId without a second
+                // line for the position; the price is set on it [unverified] and the read-back checks what Nexo kept.
                 if (wanted?.PriceNetAfter is decimal price && line.Cena.NettoPrzedRabatem != price)
                 {
                     line.Cena.NettoPrzedRabatem = price;
@@ -402,16 +480,14 @@ public static class PurchaseCorrectionWriter
 
             foreach (var line in plan.Lines.Where(l => !heldIds.Contains(l.OriginalPositionId)))
             {
-                var wynik = opened.Lines.SprobujKorygowacPozycjeWedlugId(line.OriginalPositionId, line.QuantityAfter, out PozycjaKorekty added);
+                // With a price: "Cena na pozycji po korekcie", net or gross by the document's calculation; the plan refuses
+                // a price on a document calculated from gross, so it is the net price. Null unit: the position's.
+                var wynik = line.PriceNetAfter is decimal price
+                    ? opened.Lines.SprobujKorygowacPozycjeWedlugId(line.OriginalPositionId, null, line.QuantityAfter, price, out PozycjaKorekty _)
+                    : opened.Lines.SprobujKorygowacPozycjeWedlugId(line.OriginalPositionId, line.QuantityAfter, out PozycjaKorekty _);
                 if (wynik == null || !wynik.Wynik)
                 {
                     errors.Add($"position {line.OriginalPositionId}: {wynik?.Komunikat ?? "Nexo did not correct the position"}");
-                    continue;
-                }
-
-                if (line.PriceNetAfter is decimal price && added != null)
-                {
-                    added.Cena.NettoPrzedRabatem = price;
                 }
             }
 
@@ -459,10 +535,11 @@ public static class PurchaseCorrectionWriter
     }
 
     /// <summary>
-    /// What the correction takes out of stock, per product and warehouse (base unit, positions of stock-kept products whose
-    /// quantity goes down), against free stock on the warehouse day and on any day.
+    /// What the correction takes out of stock (base unit, positions of stock-kept products whose quantity goes down): per
+    /// product and warehouse against free stock on the warehouse day and on any day, and per line against the delivery its
+    /// goods came from.
     /// </summary>
-    private static List<Rules.StockNeed> StockNeeds(
+    private static (List<Rules.StockNeed> Products, List<Rules.DeliveryNeed> Deliveries) StockNeeds(
         Uchwyt sfera,
         Corrected corrected,
         IEnumerable<PozycjaKorekty> held,
@@ -471,6 +548,7 @@ public static class PurchaseCorrectionWriter
     {
         var positions = corrected.Positions.ToDictionary(p => p.Id);
         var takenOut = new Dictionary<(int Product, int? Warehouse), (Asortyment Product, Magazyn? Warehouse, decimal Quantity)>();
+        var lines = new List<(PozycjaDokumentu Original, Asortyment Product, Magazyn? Warehouse, decimal Quantity)>();
         foreach (var line in held)
         {
             if (CorrectedPositionId(line) is not int position || !positions.TryGetValue(position, out var original))
@@ -495,18 +573,20 @@ public static class PurchaseCorrectionWriter
             var key = (product.Id, warehouse?.Id);
             var sum = takenOut.TryGetValue(key, out var known) ? known.Quantity : 0m;
             takenOut[key] = (product, warehouse, sum + down * factor);
+            lines.Add((original, product, warehouse, down * factor));
         }
 
         if (takenOut.Count == 0)
         {
-            return new List<Rules.StockNeed>();
+            return (new List<Rules.StockNeed>(), new List<Rules.DeliveryNeed>());
         }
 
         var magazynier = sfera.PodajObiektTypu<IMagazynier>();
+        var at = day.HasValue ? StockAtDate.EndOfDay(day.Value) : (DateTime?)null;
         var needs = new List<Rules.StockNeed>();
         foreach (var (product, warehouse, quantity) in takenOut.Values)
         {
-            var onDay = StockAtDate.Free(magazynier, day.HasValue ? StockAtDate.EndOfDay(day.Value) : null, product, warehouse);
+            var onDay = StockAtDate.Free(magazynier, at, product, warehouse);
             var anyDay = StockAtDate.Free(magazynier, null, product, warehouse);
             var need = new Rules.StockNeed(product.Id, product.Symbol, warehouse?.Symbol, quantity, onDay, anyDay);
             needs.Add(need);
@@ -521,7 +601,68 @@ public static class PurchaseCorrectionWriter
             });
         }
 
-        return needs;
+        var deliveryNeeds = new List<Rules.DeliveryNeed>();
+        foreach (var (original, product, warehouse, quantity) in lines)
+        {
+            var stock = DeliveriesOf(original).Select(d => DeliveryStockOf(magazynier, at, d.Delivery, d.Warehouse)).ToList();
+            deliveryNeeds.Add(new Rules.DeliveryNeed(original.Id, product.Symbol, warehouse?.Symbol, quantity, stock));
+            if (stock.Count == 0)
+            {
+                result.Deliveries.Add(new PurchaseCorrectionDeliveryDto
+                {
+                    PositionId = original.Id, ProductSymbol = product.Symbol, WarehouseSymbol = warehouse?.Symbol, TakenOut = quantity,
+                });
+            }
+
+            result.Deliveries.AddRange(stock.Select(d => new PurchaseCorrectionDeliveryDto
+            {
+                PositionId = original.Id,
+                DeliveryId = d.DeliveryId,
+                ProductSymbol = product.Symbol,
+                WarehouseSymbol = warehouse?.Symbol,
+                TakenOut = quantity,
+                FreeOnDay = d.FreeOnDay,
+                FreeAnyDay = d.FreeAnyDay,
+                LeftOnDay = d.LeftOnDay,
+                Left = d.Left,
+            }));
+        }
+
+        return (needs, deliveryNeeds);
+    }
+
+    /// <summary>
+    /// The deliveries a corrected position's goods came from (<c>PozycjaDokumentu.Przyjecie</c>): its own (a PZ line) and
+    /// those of the lines it realizes (<c>PozycjeRealizowane</c>: the PZ lines of an FZ line), each with its line's warehouse.
+    /// </summary>
+    private static List<(Przyjecie Delivery, Magazyn? Warehouse)> DeliveriesOf(PozycjaDokumentu original)
+    {
+        var sources = new List<PozycjaDokumentu> { original };
+        sources.AddRange(SdkMember.Read(
+            () => original.PozycjeRealizowane.Select(r => r.PozycjaRealizowana).Where(p => p != null).ToList(),
+            new List<PozycjaDokumentu>()));
+        return sources
+            .Select(p => (Delivery: SdkMember.Read(() => p.Przyjecie, (Przyjecie?)null), Warehouse: SdkMember.Read(() => p.Magazyn ?? p.Dokument.Magazyn, (Magazyn?)null)))
+            .Where(d => d.Delivery != null)
+            .GroupBy(d => d.Delivery!.Id)
+            .Select(g => (g.First().Delivery!, g.First().Warehouse))
+            .ToList();
+    }
+
+    /// <summary>What is left of one delivery: its lots' <c>IloscWolna</c> and its own <c>IloscDostepna</c>, on the day and any day.</summary>
+    private static Rules.DeliveryStock DeliveryStockOf(IMagazynier magazynier, DateTime? at, Przyjecie delivery, Magazyn? warehouse)
+    {
+        var lots = SdkMember.Read(() => delivery.Partie.ToList(), new List<Partia>());
+        decimal? FreeOfLots(DateTime? when) => lots.Count == 0
+            ? null
+            : SdkMember.Read<decimal?>(() => lots.Sum(lot => StockAtDate.FreeOfLot(magazynier, when, lot, warehouse)), null);
+
+        return new Rules.DeliveryStock(
+            delivery.Id,
+            FreeOfLots(at),
+            FreeOfLots(null),
+            SdkMember.Read<decimal?>(() => StockAtDate.LeftOfDelivery(magazynier, at, delivery, warehouse), null),
+            SdkMember.Read<decimal?>(() => StockAtDate.LeftOfDelivery(magazynier, null, delivery, warehouse), null));
     }
 
     private static List<string> Shortages(IBraki shortages)
@@ -578,21 +719,40 @@ public static class PurchaseCorrectionWriter
 
         result.NetBefore = result.Lines.Sum(l => l.NetBefore);
         result.NetAfter = result.Lines.Sum(l => l.NetAfter);
-        result.NetChange = result.Lines.Sum(l => l.NetChange);
-        result.VatChange = result.Lines.Sum(l => l.VatChange);
         result.GrossBefore = result.Lines.Sum(l => l.GrossBefore);
         result.GrossAfter = result.Lines.Sum(l => l.GrossAfter);
-        result.GrossChange = result.Lines.Sum(l => l.GrossChange);
-        result.Vat.AddRange(result.Lines
-            .GroupBy(l => l.VatRate)
+        result.LinesNetChange = result.Lines.Sum(l => l.NetChange);
+        result.LinesVatChange = result.Lines.Sum(l => l.VatChange);
+        result.LinesGrossChange = result.Lines.Sum(l => l.GrossChange);
+
+        // The VAT register takes the document's VAT table, which rounds per rate and can differ from the lines by grosze.
+        var tables = SdkMember.Read(() => header.TabeleVat
+            .Select(t => new PurchaseCorrectionVatDto
+            {
+                Rate = t.StawkaVat == null ? null : t.StawkaVat.Symbol,
+                NetChange = t.WartoscNetto,
+                VatChange = t.WartoscVat,
+                GrossChange = t.WartoscBrutto,
+            })
+            .ToList(), (List<PurchaseCorrectionVatDto>?)null);
+        var fromTables = tables is { Count: > 0 };
+        var rows = fromTables
+            ? tables!
+            : result.Lines.Select(l => new PurchaseCorrectionVatDto { Rate = l.VatRate, NetChange = l.NetChange, VatChange = l.VatChange, GrossChange = l.GrossChange }).ToList();
+        result.ChangeSource = fromTables ? Rules.VatTableSource : Rules.LinesSource;
+        result.Vat.AddRange(rows
+            .GroupBy(r => r.Rate)
             .OrderBy(g => g.Key, StringComparer.Ordinal)
             .Select(g => new PurchaseCorrectionVatDto
             {
                 Rate = g.Key,
-                NetChange = g.Sum(l => l.NetChange),
-                VatChange = g.Sum(l => l.VatChange),
-                GrossChange = g.Sum(l => l.GrossChange),
+                NetChange = g.Sum(r => r.NetChange),
+                VatChange = g.Sum(r => r.VatChange),
+                GrossChange = g.Sum(r => r.GrossChange),
             }));
+        result.NetChange = result.Vat.Sum(v => v.NetChange);
+        result.VatChange = result.Vat.Sum(v => v.VatChange);
+        result.GrossChange = result.Vat.Sum(v => v.GrossChange);
 
         result.IssueDate = header.DataWydaniaWystawienia;
         result.EntryDate = header.DataWprowadzenia;
@@ -627,8 +787,9 @@ public static class PurchaseCorrectionWriter
                     ProductSymbol = p.AsortymentAktualny == null ? null : p.AsortymentAktualny.Symbol,
                     p.IloscOryginalna,
                     p.Ilosc,
-                    PriceBefore = p.CenaOryginalna.NettoPoRabacie,
-                    PriceAfter = p.Cena.NettoPoRabacie,
+                    // A new line has no CenaOryginalna: a nullable projection, not a failed cast (and a false NotKept).
+                    PriceBefore = (decimal?)p.CenaOryginalna.NettoPoRabacie,
+                    PriceAfter = (decimal?)p.Cena.NettoPoRabacie,
                     Unit = p.JednostkaMiaryAs == null ? null : p.JednostkaMiaryAs.JednostkaMiary.Symbol,
                     VatRate = p.StawkaVat == null ? null : p.StawkaVat.Symbol,
                     Warehouse = p.Magazyn == null ? null : p.Magazyn.Symbol,
@@ -641,7 +802,7 @@ public static class PurchaseCorrectionWriter
 
             var held = rows
                 .Select(r => new Rules.HeldLine(r.OriginalId ?? r.CorrectedId, r.ProductId, r.ProductSymbol, r.IloscOryginalna, r.Ilosc,
-                    r.PriceBefore, r.PriceAfter, r.Unit, r.VatRate, r.Warehouse))
+                    r.PriceBefore ?? 0m, r.PriceAfter ?? 0m, r.Unit, r.VatRate, r.Warehouse))
                 .ToList();
             return Rules.LineErrors(plan, held, originals).Select(e => "saved: " + e).ToList();
         }
@@ -697,7 +858,7 @@ public static class PurchaseCorrectionWriter
         return matches.Count == 1 ? matches[0] : null;
     }
 
-    private static Corrected? ReadInvoice(Uchwyt sfera, int id)
+    private static Corrected? ReadInvoice(Uchwyt sfera, int id, IReadOnlyCollection<string> grantedBranches)
     {
         var row = sfera.DokumentyZakupu().Dane.Wszystkie()
             .Where(d => d.Id == id)
@@ -716,7 +877,13 @@ public static class PurchaseCorrectionWriter
                 BookingStatus = d.DokumentDoKsiegowania == null ? (byte?)null : d.DokumentDoKsiegowania.StatusKsiegowy,
                 d.OperacjePrzeliczaniaPozycji,
                 d.PodmiotId,
-                Corrections = d.KorektyDokumentuZakupu.Select(k => new { k.Id, k.Symbol, Number = k.NumerWewnetrzny.PelnaSygnatura }),
+                Corrections = d.KorektyDokumentuZakupu.Select(k => new
+                {
+                    k.Id,
+                    k.Symbol,
+                    Number = k.NumerWewnetrzny.PelnaSygnatura,
+                    Branch = k.MiejsceWprowadzenia == null ? null : k.MiejsceWprowadzenia.Symbol,
+                }),
             })
             .FirstOrDefault();
         if (row == null)
@@ -731,7 +898,8 @@ public static class PurchaseCorrectionWriter
             .Concat(entity.DokumentyRealizujace)
             .OfType<DokumentPZ>()
             .SelectMany(p => p.DokumentyKPZ)
-            .Select(k => new Rules.LinkedDocument(k.Id, k.Symbol, k.NumerWewnetrzny?.PelnaSygnatura))
+            .Select(k => new Rules.LinkedDocument(k.Id, k.Symbol, k.NumerWewnetrzny?.PelnaSygnatura,
+                Visible(grantedBranches, k.MiejsceWprowadzenia?.Symbol)))
             .GroupBy(k => k.Id)
             .Select(g => g.First())
             .ToList(), (List<Rules.LinkedDocument>?)null);
@@ -741,12 +909,12 @@ public static class PurchaseCorrectionWriter
             row.Currency, OrganizationUnits.Symbol(row.Branch),
             string.IsNullOrWhiteSpace(row.KsefNumber) ? null : row.KsefNumber, row.BookingStatus,
             row.OperacjePrzeliczaniaPozycji == OperacjePrzeliczaniaPozycji.Brutto_ID, row.PodmiotId,
-            row.Corrections.Select(k => new Rules.LinkedDocument(k.Id, k.Symbol, k.Number)).ToList(),
+            row.Corrections.Select(k => new Rules.LinkedDocument(k.Id, k.Symbol, k.Number, Visible(grantedBranches, k.Branch))).ToList(),
             receiptCorrections);
         return new Corrected(facts, entity, entity.Pozycje.ToList());
     }
 
-    private static Corrected? ReadReceipt(Uchwyt sfera, int id)
+    private static Corrected? ReadReceipt(Uchwyt sfera, int id, IReadOnlyCollection<string> grantedBranches)
     {
         var row = sfera.PrzyjeciaZewnetrzne().Dane.Wszystkie()
             .Where(d => d.Id == id)
@@ -763,7 +931,13 @@ public static class PurchaseCorrectionWriter
                 BookingStatus = d.DokumentDoKsiegowania == null ? (byte?)null : d.DokumentDoKsiegowania.StatusKsiegowy,
                 d.OperacjePrzeliczaniaPozycji,
                 d.PodmiotId,
-                Corrections = d.DokumentyKPZ.Select(k => new { k.Id, k.Symbol, Number = k.NumerWewnetrzny.PelnaSygnatura }),
+                Corrections = d.DokumentyKPZ.Select(k => new
+                {
+                    k.Id,
+                    k.Symbol,
+                    Number = k.NumerWewnetrzny.PelnaSygnatura,
+                    Branch = k.MiejsceWprowadzenia == null ? null : k.MiejsceWprowadzenia.Symbol,
+                }),
             })
             .FirstOrDefault();
         if (row == null)
@@ -773,13 +947,15 @@ public static class PurchaseCorrectionWriter
 
         var entity = sfera.PrzyjeciaZewnetrzne().Dane.Wszystkie().First(d => d.Id == id);
 
-        // Nexo's KorektaPrzyjeciaZewnetrznegoBO.SprawdzBlokujPowiazanyZHandlowym: a purchase invoice or its correction
-        // realizing or realized by the PZ (PodajPowiazaneDokumenty), or a purchase invoice as its DokumentPowiazany.
+        // The links Nexo's KPZ lock looks at (KorektaPrzyjeciaZewnetrznegoBO.ZablokujJesliJestHandlowy: PodajPowiazaneDokumenty
+        // of types DokumentZakupu/KorektaDokumentuZakupu), here on the PZ: a purchase invoice or its correction realizing or
+        // realized by it, or a purchase invoice as its DokumentPowiazany. Stricter than Nexo's lock on the KPZ itself.
         var invoices = SdkMember.Read(() => entity.DokumentyRealizujace
             .Concat(entity.DokumentyRealizowane)
             .Concat(entity.DokumentPowiazany is DokumentDZ linked ? new Dokument[] { linked } : Array.Empty<Dokument>())
             .Where(d => d is DokumentDZ || d is DokumentKDZ)
-            .Select(d => new Rules.LinkedDocument(d.Id, d.Symbol, d.NumerWewnetrzny?.PelnaSygnatura))
+            .Select(d => new Rules.LinkedDocument(d.Id, d.Symbol, d.NumerWewnetrzny?.PelnaSygnatura,
+                Visible(grantedBranches, d.MiejsceWprowadzenia?.Symbol)))
             .GroupBy(d => d.Id)
             .Select(g => g.First())
             .ToList(), (List<Rules.LinkedDocument>?)null);
@@ -788,7 +964,7 @@ public static class PurchaseCorrectionWriter
             row.Id, row.Symbol, row.Number, row.DataWydaniaWystawienia, row.DataWprowadzenia, null, row.Canceled,
             row.Currency, OrganizationUnits.Symbol(row.Branch), null, row.BookingStatus,
             row.OperacjePrzeliczaniaPozycji == OperacjePrzeliczaniaPozycji.Brutto_ID, row.PodmiotId,
-            row.Corrections.Select(k => new Rules.LinkedDocument(k.Id, k.Symbol, k.Number)).ToList(),
+            row.Corrections.Select(k => new Rules.LinkedDocument(k.Id, k.Symbol, k.Number, Visible(grantedBranches, k.Branch))).ToList(),
             invoices);
         return new Corrected(facts, entity, entity.Pozycje.ToList());
     }
@@ -832,10 +1008,106 @@ public static class PurchaseCorrectionWriter
                 Branch = d.MiejsceWprowadzenia == null ? null : d.MiejsceWprowadzenia.Symbol,
             })
             .ToList()
-            .Select(d => new Rules.SupplierCorrection(d.Id, d.Number, d.NumerZewnetrzny, d.Canceled,
-                RequestBranch.Grants(grantedBranches, OrganizationUnits.Symbol(d.Branch))))
+            .Select(d => new Rules.SupplierCorrection(d.Id, d.Number, d.NumerZewnetrzny, d.Canceled, Visible(grantedBranches, d.Branch)))
             .ToList();
     }
+
+    /// <summary>
+    /// KFZ: a correction in KSeF (<c>ksefNumber</c>) is refused with where Nexo holds it; one said to be outside KSeF is
+    /// refused when the supplier's e-invoice with the same number is in Nexo's KSeF buffer.
+    /// </summary>
+    private static List<string> KsefChecks(
+        Uchwyt sfera,
+        PurchaseCorrectionRequest request,
+        Corrected corrected,
+        IReadOnlyCollection<string> grantedBranches,
+        PurchaseCorrectionDto result)
+    {
+        var checks = new List<string>();
+        if (!string.IsNullOrWhiteSpace(request.KsefNumber))
+        {
+            var ksef = request.KsefNumber.Trim();
+            checks.Add(Rules.KsefRefusal(ksef, DocumentsWithKsefNumber(sfera, ksef, grantedBranches),
+                KsefBuffer(sfera, grantedBranches, e => e.NumerKSeF == ksef)));
+            return checks;
+        }
+
+        result.OutsideKsefReason = request.OutsideKsefReason?.Trim();
+        var supplierId = corrected.Facts.SupplierId;
+        var nip = SdkMember.Text(() => corrected.Entity.Podmiot?.NIP);
+        var digits = nip == null ? null : new string(nip.Where(char.IsDigit).ToArray());
+        var hasNip = !string.IsNullOrEmpty(digits);
+        var entries = supplierId == null && !hasNip
+            ? new List<Rules.KsefBufferEntry>()
+            : KsefBuffer(sfera, grantedBranches, e => (supplierId != null && e.PodmiotId == supplierId)
+                                                      || (hasNip && (e.NIPSprzedawcy == digits || e.NIPSprzedawcy == nip)));
+        var (refusal, warning) = Rules.KsefBufferDuplicate(entries, request.ExternalNumber);
+        if (refusal != null) checks.Add(refusal);
+        if (warning != null) result.Warnings.Add(warning);
+        return checks;
+    }
+
+    /// <summary>Documents carrying a KSeF number (<c>NumerKSeFDokumentu.Numer</c>); null when they could not be read.</summary>
+    private static List<Rules.LinkedDocument>? DocumentsWithKsefNumber(Uchwyt sfera, string ksefNumber, IReadOnlyCollection<string> grantedBranches)
+    {
+        try
+        {
+            return sfera.Dokumenty().Dane.Wszystkie()
+                .Where(d => d.NumerKSeFDokumentu != null && d.NumerKSeFDokumentu.Numer == ksefNumber)
+                .Select(d => new
+                {
+                    d.Id,
+                    d.Symbol,
+                    Number = d.NumerWewnetrzny.PelnaSygnatura,
+                    Branch = d.MiejsceWprowadzenia == null ? null : d.MiejsceWprowadzenia.Symbol,
+                })
+                .ToList()
+                .Select(d => new Rules.LinkedDocument(d.Id, d.Symbol, d.Number, Visible(grantedBranches, d.Branch)))
+                .ToList();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// E-invoices received from KSeF (<c>DokumentElektroniczny</c>, <c>RodzajDokumentuElektronicznego.Importowany</c>) that
+    /// match <paramref name="filter"/>; null when the buffer could not be read.
+    /// </summary>
+    private static List<Rules.KsefBufferEntry>? KsefBuffer(
+        Uchwyt sfera,
+        IReadOnlyCollection<string> grantedBranches,
+        Expression<Func<DokumentElektroniczny, bool>> filter)
+    {
+        try
+        {
+            var imported = (byte)RodzajDokumentuElektronicznego.Importowany;
+            return sfera.DokumentyElektroniczne().Dane.Wszystkie()
+                .Where(e => e.Rodzaj == imported)
+                .Where(filter)
+                .Select(e => new
+                {
+                    e.Id,
+                    e.NumerKSeF,
+                    e.NumerDokumentu,
+                    e.StatusPrzetworzenia,
+                    e.DokumentPowiazanyId,
+                    Branch = e.Oddzial == null ? null : e.Oddzial.Symbol,
+                })
+                .ToList()
+                .Select(e => new Rules.KsefBufferEntry(e.Id, e.NumerKSeF, e.NumerDokumentu, e.StatusPrzetworzenia, e.DokumentPowiazanyId,
+                    Visible(grantedBranches, e.Branch)))
+                .ToList();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return null;
+        }
+    }
+
+    private static bool Visible(IReadOnlyCollection<string> grantedBranches, string? branch) =>
+        RequestBranch.Grants(grantedBranches, OrganizationUnits.Symbol(branch));
 
     private static DocumentPeriodLockDto LockDto(PeriodLock.State state) => new()
     {

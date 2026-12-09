@@ -942,6 +942,7 @@ w całości albo wcale i odczytują pozycje przed zapisem i po nim. Szczegóły,
   "originalDocumentId": 113535,
   "expectedNumber": "FZ 2026/11/12",
   "externalNumber": "KOR/12/2026",
+  "outsideKsefReason": "korekta faktury sprzed KSeF",
   "issueDate": "2026-12-02",
   "receiptDate": "2026-12-03",
   "expectedGrossChange": -253.38,
@@ -959,16 +960,27 @@ w całości albo wcale i odczytują pozycje przed zapisem i po nim. Szczegóły,
   Zamiana nie była jeszcze sprawdzona na prawdziwej FZ: najpierw `validateOnly`.
 - KFZ wymaga numeru i dat korekty dostawcy (`externalNumber`, `issueDate`, `receiptDate`; `warehouseDate` domyślnie
   `receiptDate`), a do zapisu `expectedNumber` (aktualny numer FZ, inny → `409`) i `expectedGrossChange` (zmiana brutto
-  z korekty dostawcy, w granicach `tolerance`). KPZ: `issueDate`, do zapisu `expectedNumber` i `expectedNetChange`.
+  z korekty dostawcy; porównywana z tabelą VAT nexo, `tolerance` najwyżej 0.05). KPZ: `issueDate`, do zapisu
+  `expectedNumber` i `expectedNetChange`.
+- KFZ i KSeF: wymagane jedno z dwóch. `ksefNumber` (korekta jest w KSeF) → zawsze `400`: korekty z KSeF nie wpisuje się
+  ręcznie (bez numeru KSeF w JPK, a późniejszy import z KSeF zrobiłby drugą KFZ); odpowiedź mówi, gdzie nexo ją ma
+  (dokument z tym numerem KSeF, bufor KSeF) i odsyła do importu (Subiekt albo `POST /api/ksef/inbox/{id}/import`).
+  `outsideKsefReason` (dlaczego korekty nie ma w KSeF, np. korekta faktury sprzed KSeF, dostawca zagraniczny) → odmowa,
+  gdy w buforze KSeF jest e-faktura dostawcy z tym samym numerem.
 - Odmowa przed nexo (nic nie jest otwierane): dokument spoza oddziałów klucza (`404`), inny typ, anulowany, nie w PLN,
-  zaksięgowany (status księgowy 3–5), już korygowany, w okresie zablokowanym; FZ, której PZ ma KPZ; numer korekty
-  dostawcy już na innej KFZ; PZ zafakturowana (nexo odmawia KPZ do PZ powiązanej z dokumentem handlowym — wtedy KFZ);
-  zmiana ceny na pozycji z rabatem albo na dokumencie liczonym od brutto.
+  zaksięgowany (status księgowy 3–5), już korygowany, w okresie zablokowanym; data magazynowa KFZ w okresie
+  zablokowanym; FZ, której PZ ma KPZ; numer korekty dostawcy już na innej KFZ albo w buforze KSeF; PZ powiązana z FZ
+  lub KFZ (PZ zafakturowaną koryguje się przez fakturę — wtedy KFZ; nexo blokuje edycję KPZ powiązanej z dokumentem
+  handlowym); zmiana ceny na pozycji z rabatem albo na dokumencie liczonym od brutto. Dokumenty z oddziałów, których
+  klucz nie widzi, są tylko liczone, nigdy nazwane.
 - Odmowa po przeliczeniu przez nexo (nic nie jest zapisane): data korekty w okresie zablokowanym, pozycja inna niż
-  w żądaniu, towar do zdjęcia niewolny w dniu magazynowym (`IloscWolna`) albo braki nexo, zmiana kwoty poza tolerancją,
-  błędy nexo (`MoznaZapisac`).
-- `validateOnly: true` → `200` bez zapisu i bez rezerwacji numeru: pozycje przed i po, sumy, VAT wg stawek, numer
-  przewidywany, data ujęcia korekty, stany, komunikaty nexo i ostrzeżenia. Zapis → `201`.
+  w żądaniu, towar do zdjęcia niewolny w dniu magazynowym (`IloscWolna`) albo braki nexo, towar, którego nie zostało
+  już w dostawie, z której przyszedł (PZ korygowanej pozycji: `IloscWolna` partii i `IloscDostepna` przyjęcia, od dnia
+  magazynowego do dziś), KFZ bez tabeli VAT albo z tabelą VAT różną od sumy pozycji o więcej niż 0.05, zmiana kwoty
+  poza tolerancją, błędy nexo (`MoznaZapisac`).
+- `validateOnly: true` → `200` bez zapisu i bez rezerwacji numeru: pozycje przed i po, zmiana dokumentu (tabela VAT,
+  `changeSource`) i suma zmian pozycji, VAT wg stawek, numer przewidywany, data ujęcia korekty, stany i dostawy,
+  komunikaty nexo i ostrzeżenia. Zapis → `201`.
 - Stary kształt żądania (`customerId`, `customerNIP`, `correctionReason`, `dryRun`, `unit`…) jest odrzucany z nazwą
   pola i powodem: korekty zakupu bez dokumentu korygowanego nie są już tworzone.
 

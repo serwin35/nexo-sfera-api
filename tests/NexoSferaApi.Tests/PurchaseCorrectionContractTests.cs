@@ -65,6 +65,7 @@ public sealed class PurchaseCorrectionContractTests(NexoApiFactory factory) : IC
         Assert.Contains("externalNumber: required (the supplier's correcting invoice number)", json);
         Assert.Contains("issueDate: required (the date of the supplier's correcting invoice).", json);
         Assert.Contains("receiptDate: required", json);
+        Assert.Contains("ksefNumber or outsideKsefReason: required on a KFZ.", json);
     }
 
     [Fact]
@@ -92,6 +93,12 @@ public sealed class PurchaseCorrectionContractTests(NexoApiFactory factory) : IC
         Assert.Contains("Invalid KPZ request; nothing was saved", json);
         Assert.Contains("externalNumber: a KFZ field", json);
         Assert.DoesNotContain("originalDocumentId", json);
+
+        var ksef = await Post(ReceiptPath,
+            "{\"originalDocumentId\":2201,\"validateOnly\":true,\"issueDate\":\"2026-12-05\",\"ksefNumber\":\"5260250274-20261202-0A1B2C3D4E5F-AB\"," +
+            "\"items\":[{\"originalPositionId\":501,\"quantityCorrection\":-1}]}");
+        Assert.Equal(HttpStatusCode.BadRequest, ksef.StatusCode);
+        Assert.Contains("ksefNumber: a KFZ field", Text(await ksef.Content.ReadAsStringAsync()));
     }
 
     [Fact]

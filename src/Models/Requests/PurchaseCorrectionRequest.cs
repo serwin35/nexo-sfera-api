@@ -26,6 +26,21 @@ public class PurchaseCorrectionRequest
     public string? ExternalNumber { get; set; }
 
     /// <summary>
+    /// KFZ: the supplier's correction's KSeF number. A correction in KSeF is not entered by hand: it is refused (400) with
+    /// where it is in Nexo (a document carrying the number, the KSeF buffer) and a pointer to Nexo's KSeF import, which
+    /// keeps the KSeF number for JPK and does not make a second KFZ. One of this and <see cref="OutsideKsefReason"/> is
+    /// required on a KFZ; refused on a KPZ.
+    /// </summary>
+    public string? KsefNumber { get; set; }
+
+    /// <summary>
+    /// KFZ: why the supplier's correction is not in KSeF (e.g. a correction of a pre-KSeF invoice, a foreign supplier), up
+    /// to 500 characters. The KFZ is then refused when Nexo's KSeF buffer holds an e-invoice of the supplier with the same
+    /// number. One of this and <see cref="KsefNumber"/> is required on a KFZ; refused on a KPZ.
+    /// </summary>
+    public string? OutsideKsefReason { get; set; }
+
+    /// <summary>
     /// KFZ: the supplier's correcting invoice date (<c>DataWydaniaWystawienia</c>). KPZ: the correction's date. Required; not
     /// after today, not before the corrected document's date.
     /// </summary>
@@ -48,8 +63,9 @@ public class PurchaseCorrectionRequest
 
     /// <summary>
     /// KFZ: the gross change the supplier's correction states (negative: the supplier owes us; e.g. -123.00). Required to
-    /// save, optional with <see cref="ValidateOnly"/>. Compared with the sum of Nexo's line differences within
-    /// <see cref="Tolerance"/>. Refused on a KPZ.
+    /// save, optional with <see cref="ValidateOnly"/>. Compared within <see cref="Tolerance"/> with the change of Nexo's VAT
+    /// table (<c>Dokument.TabeleVat</c>, what the VAT register takes), which must itself agree with the sum of the line
+    /// differences to the grosz rounding. Refused on a KPZ.
     /// </summary>
     public decimal? ExpectedGrossChange { get; set; }
 
@@ -59,7 +75,7 @@ public class PurchaseCorrectionRequest
     /// </summary>
     public decimal? ExpectedNetChange { get; set; }
 
-    /// <summary>Allowed difference against the expected change, 0.00 to 10.00. Null: 0.00.</summary>
+    /// <summary>Allowed difference against the expected change, 0.00 to 0.05 (grosz rounding). Null: 0.00.</summary>
     public decimal? Tolerance { get; set; }
 
     /// <summary>

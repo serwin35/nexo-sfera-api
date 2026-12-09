@@ -30,7 +30,7 @@ public static class CustomerNipRules
     {
         "by-nip", "create", "update", "customer-order", "bank-payment",
         "documents/sales-invoice", "documents/customer-order", "documents/purchase-invoice",
-        "documents/sales-invoice-correction", "documents/purchase-invoice-correction", "documents/receipt",
+        "documents/sales-invoice-correction", "documents/receipt",
         "documents/advance-invoice", "documents/vat-margin-invoice",
         "warehouse-documents/wz", "warehouse-documents/pz",
         "orders/supplier", "orders/offers",
