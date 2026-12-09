@@ -1580,8 +1580,11 @@ public class DocumentsController : ControllerBase
 
                     // The customer, resolved once by the bridge: by id, else by NIP compared normalised
                     // (CustomerReader.ContractorByIdOrNip: the only card, or the only active one of several). Nexo's own
-                    // UstawNabywceWedlugNIP compares the raw NIP, so it is no longer used. A missing or ambiguous customer
-                    // refuses the invoice (400) before anything is saved; it used to be logged and the invoice went on.
+                    // UstawNabywceWedlugNIP takes the NIP as stored (NIP or NIPSformatowany, with or without separators),
+                    // but it refuses every NIP held by several cards, even when only one of them is active, and it does
+                    // not see a card stored with a "PL" prefix; so the bridge resolves the card and sets it by id.
+                    // A missing or ambiguous customer refuses the invoice (400) before anything is saved; it used to be
+                    // logged and the invoice went on.
                     var customerErrors = new List<string>();
                     var customer = CustomerReader.ContractorByIdOrNip(
                         _sferaService.GetSfera(), request.CustomerId, request.CustomerNIP, "customerId", "customerNIP", customerErrors);
@@ -1593,7 +1596,9 @@ public class DocumentsController : ControllerBase
 
                     if (customer != null)
                     {
-                        // SDK pattern (RealizacjaBase.cs): PodmiotyDokumentu, here by the resolved id.
+                        // SDK pattern (RealizacjaBase.cs): PodmiotyDokumentu, here by the resolved id. A refusal (e.g.
+                        // NieUdaloSieUstawicPodmiotuException for an inactive or blocked card) refuses the invoice: the
+                        // bridge no longer assigns dane.Podmiot past Nexo's refusal.
                         try
                         {
                             faktura.PodmiotyDokumentu.UstawNabywceWedlugId(customer.Id);
@@ -1601,9 +1606,10 @@ public class DocumentsController : ControllerBase
                         }
                         catch (Exception idEx)
                         {
-                            _logger.LogWarning("[FS-v3] UstawNabywceWedlugId({Id}) failed ({Msg}); falling back to dane.Podmiot assignment",
-                                customer.Id, idEx.Message);
-                            dane.Podmiot = customer;
+                            var refused = CustomerNipRules.RefusedOnDocumentMessage(
+                                request.CustomerId.HasValue ? "customerId" : "customerNIP", customer.Id, idEx.Message);
+                            _logger.LogWarning(idEx, "[FS-v3] {Refusal}", refused);
+                            return (false, null, refused, new List<string> { refused });
                         }
                     }
                     else

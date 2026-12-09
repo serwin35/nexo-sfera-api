@@ -140,14 +140,18 @@ public static class CustomerReader
     /// </summary>
     public static Podmiot? ContractorByIdOrNip(Uchwyt sfera, int? id, string? nip, string idField, string nipField, List<string> errors)
     {
-        if (id is int contractorId)
+        switch (CustomerNipRules.LookupOf(id, nip))
         {
-            var byId = sfera.Podmioty().Dane.Wszystkie().FirstOrDefault(p => p.Id == contractorId);
-            if (byId == null) errors.Add($"{idField}: contractor {contractorId} not found.");
-            return byId;
+            case CustomerNipRules.ContractorLookup.ById:
+                var contractorId = id!.Value;
+                var byId = sfera.Podmioty().Dane.Wszystkie().FirstOrDefault(p => p.Id == contractorId);
+                if (byId == null) errors.Add(CustomerNipRules.IdNotFoundMessage(idField, contractorId));
+                return byId;
+            case CustomerNipRules.ContractorLookup.ByNip:
+                return ContractorByNip(sfera, nip!, nipField, idField, errors);
+            default:
+                return null;
         }
-
-        return string.IsNullOrWhiteSpace(nip) ? null : ContractorByNip(sfera, nip, nipField, idField, errors);
     }
 
     /// <summary>
@@ -169,7 +173,7 @@ public static class CustomerReader
 
         errors.Add(resolution is { Ambiguous: true }
             ? CustomerNipRules.AmbiguousMessage(field, raw, resolution.Owners, idField)
-            : $"{field}: no contractor with NIP {raw}.");
+            : CustomerNipRules.NipNotFoundMessage(field, raw));
         return null;
     }
 

@@ -22,12 +22,51 @@ public static class CustomerNipRules
 {
     /// <summary>
     /// Operations that compare NIPs by <see cref="Normalize"/> and never pick one of several cards silently
-    /// (<c>GET /api/documents/capabilities</c> → <c>customerNipNormalized</c>).
+    /// (<c>GET /api/documents/capabilities</c> → <c>customerNipNormalized</c>): the customer card operations, the customer
+    /// order and bank payment lookups, then every document endpoint that takes a contractor NIP, as its path under
+    /// <c>/api</c>.
     /// </summary>
     public static readonly IReadOnlyList<string> NormalizedOperations = new[]
     {
         "by-nip", "create", "update", "customer-order", "bank-payment",
+        "documents/sales-invoice", "documents/customer-order", "documents/purchase-invoice",
+        "documents/sales-invoice-correction", "documents/purchase-invoice-correction", "documents/receipt",
+        "documents/advance-invoice", "documents/vat-margin-invoice",
+        "warehouse-documents/wz", "warehouse-documents/pz",
+        "orders/supplier", "orders/offers",
+        "payments/cash/kp", "payments/cash/kw",
     };
+
+    /// <summary>How a request names its contractor.</summary>
+    public enum ContractorLookup
+    {
+        /// <summary>Neither an id nor a NIP: the endpoint goes on without one, as before.</summary>
+        None,
+
+        /// <summary>By id; an id wins over a NIP sent with it.</summary>
+        ById,
+
+        /// <summary>By NIP, compared normalised (<see cref="Resolve"/>).</summary>
+        ByNip,
+    }
+
+    /// <summary>Which lookup a request that may name its contractor by id and/or NIP takes.</summary>
+    public static ContractorLookup LookupOf(int? id, string? nip) =>
+        id.HasValue ? ContractorLookup.ById : string.IsNullOrWhiteSpace(nip) ? ContractorLookup.None : ContractorLookup.ByNip;
+
+    /// <summary>The refusal of a contractor id that does not exist.</summary>
+    public static string IdNotFoundMessage(string idField, int id) => $"{idField}: contractor {id} not found.";
+
+    /// <summary>The refusal of a NIP no card holds.</summary>
+    public static string NipNotFoundMessage(string field, string nip) => $"{field}: no contractor with NIP {nip.Trim()}.";
+
+    /// <summary>
+    /// The refusal of a resolved contractor that Nexo would not put on the document (its <c>Ustaw*WedlugId</c> threw, e.g.
+    /// <c>NieUdaloSieUstawicPodmiotuException</c> for an inactive card or a card blocked for documents). Nothing is saved:
+    /// the bridge does not assign <c>Dokument.Podmiot</c> past Nexo's refusal.
+    /// </summary>
+    public static string RefusedOnDocumentMessage(string field, int contractorId, string reason) =>
+        $"{field}: Nexo refused contractor {contractorId} on the document ({reason.Trim()}); nothing was saved.";
 
     /// <summary>
     /// The comparison key of a NIP: letters and digits only (whitespace, '-', '.', '_', '/' and every other separator

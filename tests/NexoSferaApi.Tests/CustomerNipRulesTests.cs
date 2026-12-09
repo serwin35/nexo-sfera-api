@@ -172,6 +172,44 @@ public class CustomerNipRulesTests
     [Fact]
     public void TheCapabilityListsTheNormalisedOperations()
     {
-        Assert.Equal(new[] { "by-nip", "create", "update", "customer-order", "bank-payment" }, CustomerNipRules.NormalizedOperations);
+        Assert.Equal(new[]
+        {
+            "by-nip", "create", "update", "customer-order", "bank-payment",
+            "documents/sales-invoice", "documents/customer-order", "documents/purchase-invoice",
+            "documents/sales-invoice-correction", "documents/purchase-invoice-correction", "documents/receipt",
+            "documents/advance-invoice", "documents/vat-margin-invoice",
+            "warehouse-documents/wz", "warehouse-documents/pz",
+            "orders/supplier", "orders/offers",
+            "payments/cash/kp", "payments/cash/kw",
+        }, CustomerNipRules.NormalizedOperations);
+    }
+
+    [Theory]
+    [InlineData(7, "1234567890", CustomerNipRules.ContractorLookup.ById)] // an id wins over a NIP sent with it
+    [InlineData(7, null, CustomerNipRules.ContractorLookup.ById)]
+    [InlineData(null, "PL 123-456-78-90", CustomerNipRules.ContractorLookup.ByNip)]
+    [InlineData(null, " ", CustomerNipRules.ContractorLookup.None)]
+    [InlineData(null, null, CustomerNipRules.ContractorLookup.None)]
+    public void ADocumentNamesItsContractorByIdFirst(int? id, string? nip, CustomerNipRules.ContractorLookup lookup)
+    {
+        Assert.Equal(lookup, CustomerNipRules.LookupOf(id, nip));
+    }
+
+    [Fact]
+    public void DocumentEndpointsNameTheContractorTheyRefuse()
+    {
+        Assert.Equal("customerId: contractor 77 not found.", CustomerNipRules.IdNotFoundMessage("customerId", 77));
+        Assert.Equal("contractorNIP: no contractor with NIP 123-456-78-90.", CustomerNipRules.NipNotFoundMessage("contractorNIP", " 123-456-78-90 "));
+        Assert.Equal(
+            "contractorNIP: NIP 5890010583 belongs to 2 contractors (102480, 110914); send contractorId.",
+            CustomerNipRules.AmbiguousMessage("contractorNIP", "5890010583", new[] { Card(102480), Card(110914) }, "contractorId"));
+    }
+
+    [Fact]
+    public void NexosRefusalOfAResolvedContractorIsPassedOnNotOverridden()
+    {
+        Assert.Equal(
+            "customerNIP: Nexo refused contractor 110914 on the document (Podmiot jest nieaktywny.); nothing was saved.",
+            CustomerNipRules.RefusedOnDocumentMessage("customerNIP", 110914, " Podmiot jest nieaktywny. "));
     }
 }

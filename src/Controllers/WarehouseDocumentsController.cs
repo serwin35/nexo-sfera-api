@@ -2087,8 +2087,9 @@ public class WarehouseDocumentsController : ControllerBase
         }
 
         // Pattern 2: by NIP when no id is sent, resolved by the bridge (CustomerReader.ContractorByNip: compared normalised;
-        // the only card, or the only active one of several), then set by id. Nexo's UstawOdbiorceWedlugNIP compares the raw
-        // NIP and took no part in the bridge's duplicate handling. No card or several: refused (it used to be logged).
+        // the only card, or the only active one of several), then set by id. Nexo's UstawOdbiorceWedlugNIP takes the NIP as
+        // stored (with or without separators) but refuses every NIP held by several cards, even when only one is active,
+        // and does not see a card stored with a "PL" prefix. No card or several: refused (it used to be logged).
         if (!success && !string.IsNullOrEmpty(contractorNIP) && !contractorId.HasValue)
         {
             var nipErrors = new List<string>();
@@ -2108,17 +2109,11 @@ public class WarehouseDocumentsController : ControllerBase
             }
             catch (Exception ex)
             {
-                _logger.LogDebug("[WZ] UstawOdbiorceWedlugId failed: {Msg}", ex.Message);
-                try
-                {
-                    wz.Dane.Podmiot = contractor;
-                    _logger.LogInformation("[WZ] Set contractor via direct Dane.Podmiot (fallback)");
-                    success = true;
-                }
-                catch (Exception ex2)
-                {
-                    _logger.LogWarning("[WZ] Direct Dane.Podmiot assignment also failed: {Msg}", ex2.Message);
-                }
+                // Nexo's refusal (e.g. NieUdaloSieUstawicPodmiotuException for an inactive or blocked card) refuses the
+                // document; the bridge no longer assigns Dane.Podmiot past it.
+                var refused = CustomerNipRules.RefusedOnDocumentMessage("contractorNIP", contractor.Id, ex.Message);
+                _logger.LogWarning(ex, "[WZ] {Refusal}", refused);
+                return refused;
             }
         }
 
@@ -2200,8 +2195,9 @@ public class WarehouseDocumentsController : ControllerBase
         }
 
         // Pattern 2: by NIP when no id is sent, resolved by the bridge (CustomerReader.ContractorByNip: compared normalised;
-        // the only card, or the only active one of several), then set by id. Nexo's UstawDostawceWedlugNIP compares the raw
-        // NIP and took no part in the bridge's duplicate handling. No card or several: refused (it used to be logged).
+        // the only card, or the only active one of several), then set by id. Nexo's UstawDostawceWedlugNIP takes the NIP as
+        // stored (with or without separators) but refuses every NIP held by several cards, even when only one is active,
+        // and does not see a card stored with a "PL" prefix. No card or several: refused (it used to be logged).
         if (!success && !string.IsNullOrEmpty(contractorNIP) && !contractorId.HasValue)
         {
             var nipErrors = new List<string>();
@@ -2221,17 +2217,11 @@ public class WarehouseDocumentsController : ControllerBase
             }
             catch (Exception ex)
             {
-                _logger.LogDebug("[PZ] UstawDostawceWedlugId failed: {Msg}", ex.Message);
-                try
-                {
-                    pz.Dane.Podmiot = contractor;
-                    _logger.LogInformation("[PZ] Set contractor via direct Dane.Podmiot (fallback)");
-                    success = true;
-                }
-                catch (Exception ex2)
-                {
-                    _logger.LogWarning("[PZ] Direct Dane.Podmiot assignment also failed: {Msg}", ex2.Message);
-                }
+                // Nexo's refusal (e.g. NieUdaloSieUstawicPodmiotuException for an inactive or blocked card) refuses the
+                // document; the bridge no longer assigns Dane.Podmiot past it.
+                var refused = CustomerNipRules.RefusedOnDocumentMessage("contractorNIP", contractor.Id, ex.Message);
+                _logger.LogWarning(ex, "[PZ] {Refusal}", refused);
+                return refused;
             }
         }
 
