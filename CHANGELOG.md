@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-09) - Unsafe document endpoints refuse instead of guessing
+- `GET /api/documents/by-number/{number}`, `/api/offers/by-number/{number}`, `/api/customer-orders/by-number/{number}`:
+  the full number (`NumerWewnetrzny.PelnaSygnatura`) is compared exactly, letter case and surrounding blanks aside, in one
+  typed query instead of a scan with `Contains` (`FS 2024/07/7` could answer `FS 2024/07/77`). Several documents with the
+  number: 409 listing their ids, nothing picked. None, or only outside the API key's branches: 404. Blank: 400. `%2F` in
+  the route reads as '/'. A failed query is a 500, no longer a 404.
+- `PATCH /api/documents/{id}`: typed (`DocumentHeaderWriter`), all or nothing, `validateOnly`, read-back, branch-scoped
+  (404). Every field is checked before the document is opened; a field that cannot be written refuses the request (400,
+  nothing saved) instead of 200 "with some warnings". Refused: `dueDate` (the term is the payment's: `PUT {id}/payment-terms`
+  or, for an FZ, `PUT {id}/dates`), `description` (no `Opis`; it used to overwrite `Tytul`), `wystawilaOsobaId` (never
+  bound), unknown fields, `saleDate` on an FZ (`PUT {id}/dates`) or on a document without one, and `statusId` of another
+  document type, a cancel status (`Uniewazniony`), on a cancelled document, or one that changes the stock effect or
+  reservation (`issue-stock`, `reservations`). `notes`-only requests behave as before.
+- `PATCH /api/warehouse-documents/{id}`: opens a WZ, PZ, RW, PW or MMW through the manager of its kind and writes
+  `wystawil`, `odebral`, `notes`, `externalNumber` the same way; it used to call `manager.Edytuj`, which does not exist, so
+  every request failed. `externalDocumentDate`, `description` and `wystawilaOsobaId` are refused (no SDK 62 member).
+- `POST /api/documents/{id}/associate` writes a `Skojarzenie` through `DocumentSkojarzenie` and reads it back; it used to
+  add to `DokumentyPowiazane` on an entity and answer success without saving (`saved = true`). Only `relationType: related`;
+  `realization`, `correction` and others are refused (400). Both documents are branch-scoped (404).
+- `DELETE /api/documents/{id}/associations/{targetId}` deletes the `Skojarzenie` between the two documents (either way
+  round) and reads back that none is left (500 otherwise); a link Nexo keeps itself (`DokumentyPowiazane`,
+  `DokumentyRealizujace`) is refused (400). It used to answer success without saving.
+- `POST /api/documents/purchase-invoice` (FZ) and `POST /api/documents/customer-order` (ZK): every line is matched to its
+  card (two SQL queries) before the document is created. A line without `productId`/`productSymbol`, an unknown product,
+  a symbol of several cards, an id whose card has another symbol, a unit the card lacks, both prices, or a field these
+  endpoints never applied (`discountPercent` other than 0, `vatRate`, `name`, `description`, `warehouseSymbol`) refuses the
+  whole request (400, items listed by index). A line Nexo does not add, or whose price binds to no member, aborts the
+  request unsaved (a reserved number is given back). Lines used to be skipped and the document saved with the rest.
+- `GET /api/documents/capabilities`: `documentUpdateFields`, `warehouseDocumentUpdateFields`, `numberLookup`.
+- `SavedSalesDocuments.Open` removed (its only caller was the old `PATCH`).
+
 ### Changed (2026-12-09) - `PUT /api/documents/{id}/dates`, third review
 - Settlement: with `dueDate`, a saved settlement due date (`Rozrachunek.TerminPlatnosci`) that differs from the saved
   payment's goes into `notKept` (500). Before the save, `after.settlementDueDate` keeps the old value with

@@ -241,44 +241,43 @@ public class CustomerOrdersController : ControllerBase
     }
 
     /// <summary>
-    /// Get customer order by number
+    /// The customer order whose full number (<c>NumerWewnetrzny.PelnaSygnatura</c>) is <paramref name="number"/>.
     /// </summary>
+    /// <remarks>
+    /// Exact (<see cref="DocumentByNumber"/>): letter case and surrounding blanks are ignored, nothing else. Send '/' as
+    /// <c>%2F</c>. 404: no order of the API key's branches has that number. 409: several do (their ids are listed).
+    /// </remarks>
     [HttpGet("by-number/{number}")]
+    [ProducesResponseType(typeof(ApiResponse<CustomerOrderDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<CustomerOrderDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<CustomerOrderDto>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<CustomerOrderDto>), StatusCodes.Status409Conflict)]
     public async Task<ActionResult<ApiResponse<CustomerOrderDto>>> GetCustomerOrderByNumber(string number)
     {
+        var normalized = DocumentByNumber.Normalize(number);
+        if (normalized == null)
+        {
+            return BadRequest(ApiResponse<CustomerOrderDto>.Error(DocumentByNumber.Blank));
+        }
+
+        var grantedBranches = RequestBranch.Granted(User);
         try
         {
             var result = await _sferaService.ExecuteWithLockAsync(() =>
             {
-                var zamowienia = _sferaService.GetManager("ZamowieniaOdKlientow");
-                if (zamowienia == null) return (CustomerOrderDto?)null;
-
-                dynamic? zamowienie = null;
-                foreach (var z in DynamicPropertyHelper.SafeGetAll((object)zamowienia))
-                {
-                    var numerWewn = DynamicPropertyHelper.GetProperty(z, "NumerWewnetrzny");
-                    var fullNumber = numerWewn != null ? DynamicPropertyHelper.GetString(numerWewn, "PelnaSygnatura") : null;
-                    if (fullNumber == number)
-                    {
-                        zamowienie = z;
-                        break;
-                    }
-                }
-
-                if (zamowienie == null) return (CustomerOrderDto?)null;
-                return (CustomerOrderDto?)MapToDto(zamowienie);
+                var found = DocumentByNumber.Find(_sferaService.GetSfera(), DocumentByNumber.Kind.CustomerOrder, normalized);
+                var lookup = DocumentByNumber.Decide(normalized, found.Select(DocumentByNumber.CandidateOf), grantedBranches);
+                CustomerOrderDto? dto = lookup.Status == DocumentByNumber.Status.Found
+                    ? (CustomerOrderDto)MapToDto(found.First(d => d.Id == lookup.Id))
+                    : null;
+                return (lookup, dto);
             });
 
-            if (result == null)
-            {
-                return NotFound(ApiResponse<CustomerOrderDto>.Error($"Customer order with number {number} not found"));
-            }
-
-            return Ok(ApiResponse<CustomerOrderDto>.Ok(result));
+            return DocumentByNumber.Answer(result.lookup, DocumentByNumber.Kind.CustomerOrder, normalized, result.dto);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error getting customer order by number {Number}", number);
+            _logger.LogError(ex, "Error getting customer order by number {Number}", normalized);
             return StatusCode(500, ApiResponse<CustomerOrderDto>.Error("Error retrieving customer order", new List<string> { ex.Message }));
         }
     }

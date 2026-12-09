@@ -15,14 +15,6 @@ public static class SavedSalesDocuments
 {
     private static readonly string[] GrossSymbols = { "FS", "PA" };
 
-    /// <summary>The business object of a saved document of any kind (<c>IDokumenty.Znajdz</c>), or null when absent.</summary>
-    public static object? Open(Uchwyt sfera, int id)
-    {
-        var documents = sfera.PodajObiektTypu<IDokumenty>();
-        var entity = documents.Dane.Wszystkie().FirstOrDefault(d => d.Id == id);
-        return entity == null ? null : documents.Znajdz(entity);
-    }
-
     /// <summary>
     /// Recalculates a saved FS or PA from gross: <c>OperacjePrzeliczaniaPozycji.Brutto_ID</c>, the VAT rate of a line that
     /// names one, the gross price of every line, <c>Przelicz()</c>, the single payment set to the new total

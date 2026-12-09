@@ -224,51 +224,43 @@ public class OffersController : ControllerBase
     }
 
     /// <summary>
-    /// Get offer by number
+    /// The offer whose full number (<c>NumerWewnetrzny.PelnaSygnatura</c>) is <paramref name="number"/>.
     /// </summary>
+    /// <remarks>
+    /// Exact (<see cref="DocumentByNumber"/>): letter case and surrounding blanks are ignored, nothing else. Send '/' as
+    /// <c>%2F</c>. 404: no offer of the API key's branches has that number. 409: several do (their ids are listed).
+    /// </remarks>
     [HttpGet("by-number/{number}")]
     [ProducesResponseType(typeof(ApiResponse<OfferDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<OfferDto>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<OfferDto>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<OfferDto>), StatusCodes.Status409Conflict)]
     public async Task<ActionResult<ApiResponse<OfferDto>>> GetOfferByNumber(string number, [FromQuery] bool includeItems = true)
     {
+        var normalized = DocumentByNumber.Normalize(number);
+        if (normalized == null)
+        {
+            return BadRequest(ApiResponse<OfferDto>.Error(DocumentByNumber.Blank));
+        }
+
+        var grantedBranches = RequestBranch.Granted(User);
         try
         {
             var result = await _sferaService.ExecuteWithLockAsync(() =>
             {
-                var ofertyManager = _sferaService.GetManager("Oferty");
-                if (ofertyManager == null)
-                    return (Found: false, ManagerMissing: true, Dto: (OfferDto?)null);
-
-                dynamic? oferta = null;
-                foreach (dynamic o in DynamicPropertyHelper.SafeGetAll((object)ofertyManager))
-                {
-                    try
-                    {
-                        string? sygnatura = o.NumerWewnetrzny?.PelnaSygnatura;
-                        if (sygnatura != null && sygnatura.Contains(number))
-                        {
-                            oferta = o;
-                            break;
-                        }
-                    }
-                    catch { }
-                }
-
-                if (oferta == null)
-                    return (Found: false, ManagerMissing: false, Dto: (OfferDto?)null);
-
-                return (Found: true, ManagerMissing: false, Dto: (OfferDto?)MapOffer(oferta, includeItems));
+                var found = DocumentByNumber.Find(_sferaService.GetSfera(), DocumentByNumber.Kind.Offer, normalized);
+                var lookup = DocumentByNumber.Decide(normalized, found.Select(DocumentByNumber.CandidateOf), grantedBranches);
+                OfferDto? dto = lookup.Status == DocumentByNumber.Status.Found
+                    ? (OfferDto)MapOffer(found.First(d => d.Id == lookup.Id), includeItems)
+                    : null;
+                return (lookup, dto);
             });
 
-            if (result.ManagerMissing)
-                return StatusCode(500, ApiResponse<OfferDto>.Error("Failed to get Oferty manager"));
-            if (!result.Found)
-                return NotFound(ApiResponse<OfferDto>.Error($"Offer with number {number} not found"));
-            return Ok(ApiResponse<OfferDto>.Ok(result.Dto!));
+            return DocumentByNumber.Answer(result.lookup, DocumentByNumber.Kind.Offer, normalized, result.dto);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error getting offer by number {Number}", number);
+            _logger.LogError(ex, "Error getting offer by number {Number}", normalized);
             return StatusCode(500, ApiResponse<OfferDto>.Error("Error retrieving offer", new List<string> { ex.Message }));
         }
     }
