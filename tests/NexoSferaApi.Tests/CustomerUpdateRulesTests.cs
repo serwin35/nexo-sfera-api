@@ -76,7 +76,7 @@ public class CustomerUpdateRulesTests
     public void AnEmptyOrBlankAddressIsRefused()
     {
         Assert.Equal(
-            "address: send at least one field (street, buildingNumber, apartmentNumber, city, postalCode, country).",
+            "address: send at least one field (street, buildingNumber, apartmentNumber, city, postalCode, postOffice, country).",
             Assert.Single(CustomerUpdateRules.Validate(Parse("""{"address":{}}"""))));
         Assert.Equal(
             new[] { "address.city: must not be blank; omit it to keep the current value.", "address.postalCode: at most 10 characters." },
@@ -104,8 +104,11 @@ public class CustomerUpdateRulesTests
         Assert.Null(CustomerUpdateRules.AddressRefusal(cityAndCode, CustomerUpdateRules.AddressState.None, null));
     }
 
+    private const string LinesRefusal =
+        "writing details rewrites the lines from the details alone, so send the whole address: buildingNumber, city and " +
+        "postalCode, and street, apartmentNumber and postOffice when the address has them. Nothing was saved.";
+
     [Theory]
-    [InlineData(null, "5", "Łódź", "90-001")]
     [InlineData("Długa", null, "Łódź", "90-001")]
     [InlineData("Długa", "5", null, "90-001")]
     [InlineData("Długa", "5", "Łódź", null)]
@@ -116,28 +119,80 @@ public class CustomerUpdateRulesTests
         var partial = new UpdateAddressRequest { Street = street, BuildingNumber = building, City = city, PostalCode = postalCode };
 
         Assert.Equal(
-            "address: the main address is held as lines in Nexo (\"ul. Długa 5 m. 3, 90-001 Łódź\"); writing details rewrites " +
-            "the lines from the details alone, so send the whole address: street, buildingNumber, apartmentNumber if there " +
-            "is one, city and postalCode. Nothing was saved.",
+            "address: the main address is held as lines in Nexo (\"ul. Długa 5 m. 3, 90-001 Łódź\"); " + LinesRefusal,
             CustomerUpdateRules.AddressRefusal(partial, CustomerUpdateRules.AddressState.Lines, " ul. Długa 5 m. 3, 90-001 Łódź "));
     }
 
     [Fact]
-    public void AWholeAddressReplacesLinesAndExpectsNoApartmentUnlessSent()
+    public void AWholeAddressReplacesLinesAndExpectsTheUnsentPartsEmpty()
     {
         var whole = new UpdateAddressRequest { Street = "Długa", BuildingNumber = "5", City = "Łódź", PostalCode = "90-001" };
         var request = new UpdateCustomerRequest { Address = whole };
 
         Assert.Null(CustomerUpdateRules.AddressRefusal(whole, CustomerUpdateRules.AddressState.Lines, "ul. Długa 5 m. 3, 90-001 Łódź"));
-        Assert.Equal(string.Empty, CustomerUpdateRules.Expected(request, CustomerUpdateRules.AddressState.Lines).ApartmentNumber);
-        Assert.Null(CustomerUpdateRules.Expected(request, CustomerUpdateRules.AddressState.Details).ApartmentNumber);
+        var replaced = CustomerUpdateRules.Expected(request, CustomerUpdateRules.AddressState.Lines);
+        Assert.Equal(string.Empty, replaced.ApartmentNumber);
+        Assert.Equal(string.Empty, replaced.PostOffice);
+        Assert.Equal("Długa", replaced.Street);
+        var partial = CustomerUpdateRules.Expected(request, CustomerUpdateRules.AddressState.Details);
+        Assert.Null(partial.ApartmentNumber);
+        Assert.Null(partial.PostOffice);
 
         whole.ApartmentNumber = "3";
         Assert.Equal("3", CustomerUpdateRules.Expected(request, CustomerUpdateRules.AddressState.Lines).ApartmentNumber);
-        Assert.Equal("address: the main address is held as lines in Nexo; writing details rewrites the lines from the details " +
-                     "alone, so send the whole address: street, buildingNumber, apartmentNumber if there is one, city and " +
-                     "postalCode. Nothing was saved.",
+        Assert.Equal("address: the main address is held as lines in Nexo; " + LinesRefusal,
             CustomerUpdateRules.AddressRefusal(new UpdateAddressRequest { City = "Łódź" }, CustomerUpdateRules.AddressState.Lines, null));
+    }
+
+    [Fact]
+    public void AVillageAddressNeedsNoStreetAndKeepsItsPostOffice()
+    {
+        // "Wysoka 12, 55-200 Oława": no street, the post office in another town.
+        var village = new UpdateAddressRequest { BuildingNumber = "12", City = "Wysoka", PostalCode = "55-200", PostOffice = " Oława " };
+        var request = new UpdateCustomerRequest { Address = village };
+
+        Assert.Null(CustomerUpdateRules.AddressRefusal(village, CustomerUpdateRules.AddressState.Lines, "Wysoka 12, 55-200 Oława"));
+        Assert.Empty(CustomerUpdateRules.Validate(request));
+        var expected = CustomerUpdateRules.Expected(request, CustomerUpdateRules.AddressState.Lines);
+        Assert.Equal(string.Empty, expected.Street);
+        Assert.Equal("Oława", expected.PostOffice);
+
+        var held = new CustomerUpdateRules.CardValues { BuildingNumber = "12", City = "Wysoka", PostalCode = "55-200", PostOffice = "Olawa" };
+        expected.Street = null;
+        Assert.Equal(new[] { "address.postOffice" }, CustomerUpdateRules.Mismatches(expected, held).Select(m => m.Field));
+    }
+
+    [Fact]
+    public void ABlankOrTooLongPostOfficeIsRefused()
+    {
+        Assert.Equal("address.postOffice: must not be blank; omit it to keep the current value.",
+            Assert.Single(CustomerUpdateRules.Validate(new UpdateCustomerRequest { Address = new UpdateAddressRequest { PostOffice = " " } })));
+        Assert.Equal("address.postOffice: at most 64 characters.",
+            Assert.Single(CustomerUpdateRules.Validate(new UpdateCustomerRequest
+            {
+                Address = new UpdateAddressRequest { PostOffice = new string('p', 65) },
+            })));
+    }
+
+    [Fact]
+    public void LinesRewrittenFromTheDetailsPass()
+    {
+        Assert.Null(CustomerUpdateRules.LinesNotRewritten(new[] { "ul. Długa 5/3", "90-001 Łódź" }, "ul. Długa 5/3 ", "90-001 Łódź", null));
+        Assert.Null(CustomerUpdateRules.LinesNotRewritten(new[] { "Wysoka 12", "55-200 Oława" }, "Wysoka 12", "55-200 Oława", ""));
+    }
+
+    [Fact]
+    public void LinesNexoDidNotRewriteAreRefused()
+    {
+        Assert.Equal(
+            "address: Nexo did not rewrite the address lines from the new details (lines \"ul. Długa 5 m. 3 | 90-001 Łódź\", " +
+            "the details give \"ul. Długa 5 | 90-001 Łódź\"); nothing was saved. Address details may be filled in by hand for " +
+            "this card: correct the address in Subiekt.",
+            CustomerUpdateRules.LinesNotRewritten(new[] { "ul. Długa 5", "90-001 Łódź" }, "ul. Długa 5 m. 3", "90-001 Łódź", null));
+        Assert.Equal(
+            "address: the bridge could not compute the address lines Nexo writes from the details " +
+            "(AdresFormatter.NaFormatPocztowy); nothing was saved.",
+            CustomerUpdateRules.LinesNotRewritten(null, "ul. Długa 5", "90-001 Łódź", null));
     }
 
     [Fact]

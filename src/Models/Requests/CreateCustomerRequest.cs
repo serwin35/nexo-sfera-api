@@ -317,8 +317,10 @@ public class CustomerQueryRequest
 
 /// <summary>
 /// The main address in <c>PUT /api/customers/{id}</c>: every field is optional and only the fields sent change. A card
-/// without a main address, or with an address held as lines only, needs <c>city</c> and <c>postalCode</c>; a new address
-/// gets <c>country</c> Polska unless another one is sent. Blank values are refused.
+/// without a main address needs <c>city</c> and <c>postalCode</c>, and the new address gets <c>country</c> Polska unless
+/// another one is sent. An address Nexo holds as lines is replaced only whole: <c>buildingNumber</c>, <c>city</c>,
+/// <c>postalCode</c>, plus <c>street</c>, <c>apartmentNumber</c> and <c>postOffice</c> when the address has them (a village
+/// address has no street: "Wysoka 12"). Blank values are refused.
 /// </summary>
 public class UpdateAddressRequest
 {
@@ -336,6 +338,12 @@ public class UpdateAddressRequest
 
     [MaxLength(10)]
     public string? PostalCode { get; set; }
+
+    /// <summary>
+    /// Post office (<c>AdresSzczegoly.Poczta</c>), when it is in another town than <see cref="City"/>, as for many villages.
+    /// </summary>
+    [MaxLength(64)]
+    public string? PostOffice { get; set; }
 
     /// <summary>Country name as Nexo lists it (<c>Panstwo.Nazwa</c>, e.g. Polska, Niemcy).</summary>
     [MaxLength(50)]

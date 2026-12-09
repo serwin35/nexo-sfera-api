@@ -1,3 +1,4 @@
+using System.Reflection;
 using InsERT.Moria.Klienci;
 using InsERT.Moria.ModelDanych;
 using InsERT.Moria.Sfera;
@@ -218,6 +219,7 @@ public static class CustomerUpdater
                 ApartmentNumber = p.AdresPodstawowy.Szczegoly.NrLokalu,
                 City = p.AdresPodstawowy.Szczegoly.Miejscowosc,
                 PostalCode = p.AdresPodstawowy.Szczegoly.KodPocztowy,
+                PostOffice = p.AdresPodstawowy.Szczegoly.Poczta,
                 Country = p.AdresPodstawowy.Panstwo.Nazwa,
             })
             .FirstOrDefault();
@@ -235,6 +237,7 @@ public static class CustomerUpdater
             ApartmentNumber = row.ApartmentNumber,
             City = row.City,
             PostalCode = row.PostalCode,
+            PostOffice = row.PostOffice,
             Country = row.Country,
             Nip = CustomerNipRules.Normalize(row.NIP),
         };
@@ -259,6 +262,7 @@ public static class CustomerUpdater
             ApartmentNumber = szczegoly == null ? null : SdkMember.Read(() => szczegoly.NrLokalu, null),
             City = szczegoly == null ? null : SdkMember.Read(() => szczegoly.Miejscowosc, null),
             PostalCode = szczegoly == null ? null : SdkMember.Read(() => szczegoly.KodPocztowy, null),
+            PostOffice = szczegoly == null ? null : SdkMember.Read(() => szczegoly.Poczta, null),
             Country = adres == null ? null : SdkMember.Read(() => adres.Panstwo == null ? null : adres.Panstwo.Nazwa, null),
             Nip = CustomerNipRules.Normalize(SdkMember.Read(() => dane.NIP, null)),
         };
@@ -310,8 +314,9 @@ public static class CustomerUpdater
     /// The main address. Details current: only the fields sent change. No main address: a new one
     /// (<c>IPodmiot.DodajAdres</c>, country <see cref="CustomerUpdateRules.DefaultCountry"/> unless one is sent). Lines
     /// current (no details, or <c>Adres.LiniowyAktualny</c>): the whole address must be sent
-    /// (<see cref="CustomerUpdateRules.AddressRefusal"/>) and replaces it; an apartment number or post office the request
-    /// does not send is cleared, so nothing left over from stale details goes into the lines Nexo regenerates. Returns how
+    /// (<see cref="CustomerUpdateRules.AddressRefusal"/>) and replaces it: a street, apartment number or post office the
+    /// request does not send is cleared, <c>LiniowyAktualny</c> is set to false, and the lines must then be what Nexo writes
+    /// from the new details (<see cref="CustomerUpdateRules.LinesNotRewritten"/>), else the update is refused. Returns how
     /// the card held the address before.
     /// </summary>
     private static CustomerUpdateRules.AddressState ApplyAddress(Uchwyt sfera, IPodmiot podmiot, UpdateAddressRequest request, Panstwo? country,
@@ -367,18 +372,24 @@ public static class CustomerUpdater
         SetText(errors, "address.apartmentNumber", request.ApartmentNumber, details.NrLokalu, value => details.NrLokalu = value);
         SetText(errors, "address.city", request.City, details.Miejscowosc, value => details.Miejscowosc = value);
         SetText(errors, "address.postalCode", request.PostalCode, details.KodPocztowy, value => details.KodPocztowy = value);
+        SetText(errors, "address.postOffice", request.PostOffice, details.Poczta, value => details.Poczta = value);
 
-        if (state == CustomerUpdateRules.AddressState.Lines)
+        var replacesLines = state == CustomerUpdateRules.AddressState.Lines;
+        if (replacesLines)
         {
-            if (request.ApartmentNumber == null && !string.IsNullOrWhiteSpace(details.NrLokalu))
-            {
-                Set(errors, "address.apartmentNumber", () => details.NrLokalu = null);
-            }
+            // The request is the whole address: a street (village addresses have none), apartment number or post office it
+            // does not send is cleared, so nothing left over from stale details goes into the lines.
+            ClearUnsent(errors, "address.street", request.Street, details.Ulica, () => details.Ulica = null);
+            ClearUnsent(errors, "address.apartmentNumber", request.ApartmentNumber, details.NrLokalu, () => details.NrLokalu = null);
+            ClearUnsent(errors, "address.postOffice", request.PostOffice, details.Poczta, () => details.Poczta = null);
 
-            if (!string.IsNullOrWhiteSpace(details.Poczta))
+            // The details are now the address: said explicitly, before the country, because setting a Polish country on an
+            // address whose lines are current makes Nexo parse the details back from the old lines
+            // (AdresPart.PanstwoOfAdresSet → WygenerujSzczegolyZLinii).
+            Set(errors, "address", () =>
             {
-                Set(errors, "address", () => details.Poczta = null);
-            }
+                if (address.LiniowyAktualny) address.LiniowyAktualny = false;
+            });
         }
 
         if (country != null && SdkMember.Read<int?>(() => address.Panstwo == null ? null : address.Panstwo.Id, null) != country.Id)
@@ -386,7 +397,61 @@ public static class CustomerUpdater
             Set(errors, "address.country", () => address.Panstwo = country);
         }
 
+        // Nexo rewrites the lines from the details only while it reconciles them automatically
+        // (AdresPart.AutomatyczneUzgadnianieSzczegolowAdresu); a replaced address whose lines still say something else is
+        // refused, so the card never keeps details and lines that disagree.
+        if (replacesLines && errors.Count == 0
+            && CustomerUpdateRules.LinesNotRewritten(PostalLines(details), address.Linia1, address.Linia2, address.Linia3) is { } stale)
+        {
+            errors.Add(stale);
+        }
+
         return state;
+    }
+
+    private static void ClearUnsent(List<string> errors, string field, string? requested, string? current, Action clear)
+    {
+        if (requested == null && !string.IsNullOrWhiteSpace(current)) Set(errors, field, clear);
+    }
+
+    private static MethodInfo? _postalFormatter;
+
+    /// <summary>
+    /// The lines Nexo writes from the details: <c>InsERT.Moria.Narzedzia.Klienci.AdresFormatter.NaFormatPocztowy(ulica,
+    /// nrDomu, nrLokalu, kodPocztowy, miasto, poczta)</c>, the method <c>AdresPart.WygenerujLinieZeSzczegolow</c> calls.
+    /// Through reflection: the bridge does not reference InsERT.Moria.Narzedzia at build time (it is an SDK runtime
+    /// dependency). Null when it cannot be found or fails.
+    /// </summary>
+    private static List<string>? PostalLines(AdresSzczegoly details)
+    {
+        try
+        {
+            var formatter = _postalFormatter ??= FindPostalFormatter();
+            if (formatter == null) return null;
+
+            var lines = formatter.Invoke(null, new object?[]
+            {
+                details.Ulica, details.NrDomu, details.NrLokalu, details.KodPocztowy, details.Miejscowosc, details.Poczta,
+            }) as IEnumerable<string>;
+            return lines?.ToList();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // Not found, not loadable or failing: the caller refuses the update rather than guess the lines.
+            return null;
+        }
+    }
+
+    private static MethodInfo? FindPostalFormatter()
+    {
+        const string typeName = "InsERT.Moria.Narzedzia.Klienci.AdresFormatter";
+        var type = AppDomain.CurrentDomain.GetAssemblies()
+                       .Where(assembly => assembly.GetName().Name == "InsERT.Moria.Narzedzia")
+                       .Select(assembly => assembly.GetType(typeName, throwOnError: false))
+                       .FirstOrDefault(found => found != null)
+                   ?? Type.GetType(typeName + ", InsERT.Moria.Narzedzia", throwOnError: false);
+        return type?.GetMethod("NaFormatPocztowy", BindingFlags.Public | BindingFlags.Static, null,
+            new[] { typeof(string), typeof(string), typeof(string), typeof(string), typeof(string), typeof(string) }, null);
     }
 
     private static CustomerUpdateRules.AddressState AddressStateOf(AdresPodmiotu? adres)

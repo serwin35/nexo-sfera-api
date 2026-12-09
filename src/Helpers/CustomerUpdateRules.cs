@@ -23,6 +23,7 @@ public static class CustomerUpdateRules
     public const int MaxCityLength = 64;
     public const int MaxPostalCodeLength = 10;
     public const int MaxCountryLength = 50;
+    public const int MaxPostOfficeLength = 64;
 
     /// <summary>
     /// Fields <c>PUT</c> writes (JSON names), as its refusals list them (<c>GET /api/documents/capabilities</c> →
@@ -85,9 +86,10 @@ public static class CustomerUpdateRules
         if (r.Address is { } a)
         {
             if (a.Street == null && a.BuildingNumber == null && a.ApartmentNumber == null && a.City == null
-                && a.PostalCode == null && a.Country == null)
+                && a.PostalCode == null && a.PostOffice == null && a.Country == null)
             {
-                errors.Add("address: send at least one field (street, buildingNumber, apartmentNumber, city, postalCode, country).");
+                errors.Add("address: send at least one field (street, buildingNumber, apartmentNumber, city, postalCode, " +
+                           "postOffice, country).");
             }
 
             CheckText(errors, "address.street", a.Street, MaxStreetLength);
@@ -95,6 +97,7 @@ public static class CustomerUpdateRules
             CheckText(errors, "address.apartmentNumber", a.ApartmentNumber, MaxApartmentNumberLength);
             CheckText(errors, "address.city", a.City, MaxCityLength);
             CheckText(errors, "address.postalCode", a.PostalCode, MaxPostalCodeLength);
+            CheckText(errors, "address.postOffice", a.PostOffice, MaxPostOfficeLength);
             CheckText(errors, "address.country", a.Country, MaxCountryLength);
         }
 
@@ -121,8 +124,9 @@ public static class CustomerUpdateRules
     /// <summary>
     /// The refusal of an address update that would lose data or cannot make an address; null when it may be written.
     /// No main address: <c>city</c> and <c>postalCode</c> are needed. Lines current: the request replaces the address and
-    /// must send it whole (<c>street</c>, <c>buildingNumber</c>, <c>city</c>, <c>postalCode</c>; <c>apartmentNumber</c>
-    /// when there is one, else none is kept). <paramref name="currentLines"/>: the lines as Nexo holds them, for the
+    /// must send it whole: <c>buildingNumber</c>, <c>city</c>, <c>postalCode</c>, and <c>street</c>,
+    /// <c>apartmentNumber</c>, <c>postOffice</c> when the address has them (a village address has no street, "Wysoka 12";
+    /// any of the three not sent is kept empty). <paramref name="currentLines"/>: the lines as Nexo holds them, for the
     /// message.
     /// </summary>
     public static string? AddressRefusal(UpdateAddressRequest address, AddressState state, string? currentLines)
@@ -131,12 +135,11 @@ public static class CustomerUpdateRules
         {
             case AddressState.None when address.City == null || address.PostalCode == null:
                 return $"address: the card has no main address; send city and postalCode (country defaults to {DefaultCountry}).";
-            case AddressState.Lines when address.Street == null || address.BuildingNumber == null || address.City == null
-                                         || address.PostalCode == null:
+            case AddressState.Lines when address.BuildingNumber == null || address.City == null || address.PostalCode == null:
                 var lines = string.IsNullOrWhiteSpace(currentLines) ? string.Empty : $" (\"{currentLines.Trim()}\")";
                 return $"address: the main address is held as lines in Nexo{lines}; writing details rewrites the lines from the " +
-                       "details alone, so send the whole address: street, buildingNumber, apartmentNumber if there is one, " +
-                       "city and postalCode. Nothing was saved.";
+                       "details alone, so send the whole address: buildingNumber, city and postalCode, and street, " +
+                       "apartmentNumber and postOffice when the address has them. Nothing was saved.";
             default:
                 return null;
         }
@@ -157,6 +160,7 @@ public static class CustomerUpdateRules
         public string? ApartmentNumber { get; set; }
         public string? City { get; set; }
         public string? PostalCode { get; set; }
+        public string? PostOffice { get; set; }
         public string? Country { get; set; }
 
         /// <summary>The NIP's <see cref="CustomerNipRules.Normalize"/> key.</summary>
@@ -165,14 +169,14 @@ public static class CustomerUpdateRules
         /// <summary>True when any value is set: as an expected set, the request writes a field the read-back compares.</summary>
         public bool Writes => IsActive != null || Email != null || Phone != null || Website != null || Street != null
                               || BuildingNumber != null || ApartmentNumber != null || City != null || PostalCode != null
-                              || Country != null || Nip != null;
+                              || PostOffice != null || Country != null || Nip != null;
     }
 
     /// <summary>
     /// The values the request writes (trimmed; the NIP as its key). <paramref name="addressBefore"/>: with
     /// <see cref="AddressState.None"/> the update creates the main address, whose country is <see cref="DefaultCountry"/>
-    /// unless one is sent; with <see cref="AddressState.Lines"/> it replaces the address, so an apartment number not sent
-    /// is expected to be empty ("" = no value).
+    /// unless one is sent; with <see cref="AddressState.Lines"/> it replaces the address, so a street, apartment number or
+    /// post office not sent is expected to be empty ("" = no value).
     /// </summary>
     public static CardValues Expected(UpdateCustomerRequest r, AddressState addressBefore = AddressState.Details)
     {
@@ -183,11 +187,12 @@ public static class CustomerUpdateRules
             Email = Trimmed(r.Email),
             Phone = Trimmed(r.Phone),
             Website = Trimmed(r.Website),
-            Street = Trimmed(a?.Street),
+            Street = Trimmed(a?.Street) ?? EmptyWhenReplaced(a, addressBefore),
             BuildingNumber = Trimmed(a?.BuildingNumber),
-            ApartmentNumber = Trimmed(a?.ApartmentNumber) ?? (a != null && addressBefore == AddressState.Lines ? string.Empty : null),
+            ApartmentNumber = Trimmed(a?.ApartmentNumber) ?? EmptyWhenReplaced(a, addressBefore),
             City = Trimmed(a?.City),
             PostalCode = Trimmed(a?.PostalCode),
+            PostOffice = Trimmed(a?.PostOffice) ?? EmptyWhenReplaced(a, addressBefore),
             Country = Trimmed(a?.Country) ?? (a != null && addressBefore == AddressState.None ? DefaultCountry : null),
             Nip = string.IsNullOrEmpty(r.NIP) ? null : CustomerNipRules.Normalize(r.NIP),
         };
@@ -229,11 +234,36 @@ public static class CustomerUpdateRules
         Text("address.apartmentNumber", expected.ApartmentNumber, held.ApartmentNumber);
         Text("address.city", expected.City, held.City);
         Text("address.postalCode", expected.PostalCode, held.PostalCode);
+        Text("address.postOffice", expected.PostOffice, held.PostOffice);
         // Nexo finds the country by name in SQL (case-insensitive collation), so "polska" sets Polska.
         Text("address.country", expected.Country, held.Country, StringComparison.OrdinalIgnoreCase);
         Text("nip", expected.Nip, held.Nip);
 
         return mismatches;
+    }
+
+    /// <summary>
+    /// The refusal of a replaced address whose lines Nexo did not rewrite from the new details; null when they match.
+    /// <paramref name="expected"/>: the lines Nexo writes from the details (<c>AdresFormatter.NaFormatPocztowy</c>, what
+    /// <c>AdresPart.WygenerujLinieZeSzczegolow</c> puts in Linia1-3, "" past the last), or null when the bridge could not
+    /// compute them. Lines compare trimmed and exact.
+    /// </summary>
+    public static string? LinesNotRewritten(IReadOnlyList<string>? expected, string? linia1, string? linia2, string? linia3)
+    {
+        if (expected == null)
+        {
+            return "address: the bridge could not compute the address lines Nexo writes from the details " +
+                   "(AdresFormatter.NaFormatPocztowy); nothing was saved.";
+        }
+
+        var want = Enumerable.Range(0, 3).Select(i => i < expected.Count ? (expected[i] ?? string.Empty).Trim() : string.Empty).ToArray();
+        var have = new[] { linia1, linia2, linia3 }.Select(line => (line ?? string.Empty).Trim()).ToArray();
+        if (want.SequenceEqual(have, StringComparer.Ordinal)) return null;
+
+        static string Show(IEnumerable<string> lines) => string.Join(" | ", lines.Where(line => line.Length > 0));
+        return $"address: Nexo did not rewrite the address lines from the new details (lines \"{Show(have)}\", the details " +
+               $"give \"{Show(want)}\"); nothing was saved. Address details may be filled in by hand for this card: " +
+               "correct the address in Subiekt.";
     }
 
     /// <summary>A value Nexo did not take: checked on the card right before <c>Zapisz()</c>, so nothing was saved.</summary>
@@ -257,6 +287,9 @@ public static class CustomerUpdateRules
         if (trimmed.Length == 0) errors.Add($"{field}: must not be blank; omit it to keep the current value.");
         else if (trimmed.Length > maxLength) errors.Add($"{field}: at most {maxLength} characters.");
     }
+
+    private static string? EmptyWhenReplaced(UpdateAddressRequest? address, AddressState addressBefore) =>
+        address != null && addressBefore == AddressState.Lines ? string.Empty : null;
 
     private static string? Trimmed(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
