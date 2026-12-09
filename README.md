@@ -916,15 +916,21 @@ curl -X POST http://localhost:5000/api/documents/purchase-invoice/from-receipts 
 - `additionalItems`: pozycje, których nie ma na PZ (transport, usługi). Tylko asortyment bez stanów magazynowych
   (`RodzajAsortymentu.StanyMagazynowe` = false); cena netto i stawka VAT wymagane.
 - Pozycje z PZ mają ceny z PZ i nie da się ich tu zmienić. PZ skorygowane (z KPZ) nie są jeszcze obsługiwane.
-- Każda linia PZ musi być zrealizowana przez dokładnie jedną pozycję FZ i w całej ilości (rekordy realizacji nexo; ilość
-  w jednostce linii albo bazowej). FZ bez tych powiązań albo z realizacją częściową nigdy nie jest zapisywana.
+- Każda linia PZ musi być zrealizowana przez dokładnie jedną pozycję FZ (rekordy realizacji nexo) i w całej ilości:
+  ilość pozycji FZ w jednostce bazowej (`lines[].baseQuantity`) musi równać się ilości linii PZ w jednostce bazowej.
+  Rekordy realizacji PZ→FZ nexo tworzy bez ilości (0), więc przed zapisem ich ilość nie jest brana pod uwagę. FZ bez
+  powiązań albo z realizacją częściową (albo większą niż PZ) nigdy nie jest zapisywana.
 - `validateOnly: true` → `200`: FZ jest wypełniona i sprawdzona, ale nie zapisana i bez rezerwacji numeru. Odpowiedź
   pokazuje pozycje (`lines`, z której PZ każda), sumy, płatność, transakcję i numer przewidywany przez nexo
   (`PodajPrzewidywanyNumer`, `numberIsPreview`; inny dokument zapisany w międzyczasie może go zająć). Odmowa w trybie
   `validateOnly` → `400` z tym samym opisem i listą przyczyn.
 - Zapis → `201` z tym samym opisem oraz `document` (kształt `GET /api/documents/{id}`), `payments` i `settlement`
-  odczytanymi z bazy i `realizedReceiptIds`. Jeśli odczyt po zapisie albo zwolnienie obiektu nexo się nie uda, odpowiedź
-  i tak ma `201`, id i numer, a problem trafia do `warnings`.
+  odczytanymi z bazy, `realizedReceiptIds` i `savedRealization` (dla każdej linii PZ: ilość bazowa, pozycje FZ, ilość
+  bazowa pozycji FZ, ilość w rekordach realizacji). Jeśli odczyt płatności lub dokumentu albo zwolnienie obiektu nexo się
+  nie uda, odpowiedź i tak ma `201`, id i numer, a problem trafia do `warnings`.
+- Zapis, po którym odczyt z bazy nie pokazuje każdej linii PZ zrealizowanej w całości przez nową FZ (albo odczytu
+  realizacji nie da się wykonać) → `500` z `notKept`, id i numerem zapisanej FZ. FZ jest zapisana: sprawdź ją w
+  Subiekcie, zanim pójdziesz dalej.
 - Odmowa `400`, nic nie jest zapisane: każda niezgodność (oddział, dostawca, magazyn, daty, numer obcy, transakcja,
   realizacja linii PZ, płatność, kwoty) albo błąd nexo. `404` z jednym komunikatem: PZ nie istnieje albo jest w oddziale
   nienadanym kluczowi. `branchSymbol` i `documentNumber` → `400`: FZ trafia do oddziału swoich PZ, numer nadaje nexo.

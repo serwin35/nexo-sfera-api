@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-09) - `POST /api/documents/purchase-invoice/from-receipts` refused every request
+- Every request was refused before `Zapisz()` with "lines: line … of PZ … is realized for 0 of 1; a partial realization
+  is refused" (production 9.12, PZ MG/2023/01/2, `validateOnly`). The partial-realization check of the #112 review
+  follow-up read `RealizacjaPozycji.Ilosc` before the save. On a PZ→FZ realization Nexo creates the record without a
+  quantity: in SDK 62.0.0.9537 `KreatorRealizacji.Utworz` hands the quantity to the strategy, and
+  `StrategiaRealizacjiPrzyjeciaDoDZ.ObsluzDodawanieOverride` only adds the document links and never calls the base
+  override that sets `Ilosc`.
+- Before the save, each PZ line is covered by the invoice line that realizes it: the invoice line's
+  `IloscWJednostceBazowej` (Nexo sets it with the line's quantity and unit) against the PZ line's, to the 6 decimals Nexo
+  stores; a consolidated line against the sum of its PZ lines. Less refuses (partial realization), more refuses, a
+  base-unit quantity that cannot be read refuses. The records' quantity is no longer read before the save. Each line of
+  the response carries `baseQuantity`.
+- After the save, the saved lines and realization records (`RealizacjaPozycji` with `Istnieje`) are read back in SQL into
+  `savedRealization` (per PZ line: base quantity, invoice lines, the invoiced base quantity, what the records hold). A PZ
+  line the saved invoice does not realize, realizes twice or for less or more than the line, records holding a quantity
+  other than 0 and the line's, or a realization read-back that fails, answer 500 with `notKept`, the saved invoice's id
+  and `document`.
+- Not verified: whether Nexo writes `RealizacjaPozycji.Ilosc` for a PZ→FZ realization during the save. No code or SQL of
+  SDK 62.0.0.9537 sets it on that path, so 0 passes; the first save shows it in `savedRealization[].recordQuantity`.
+
 ### Changed (2026-12-09) - `PUT /api/documents/{id}/dates`, third review
 - Settlement: with `dueDate`, a saved settlement due date (`Rozrachunek.TerminPlatnosci`) that differs from the saved
   payment's goes into `notKept` (500). Before the save, `after.settlementDueDate` keeps the old value with
@@ -156,7 +176,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Refused last before `Zapisz()`: an invoice whose branch, supplier, warehouse, dates, external number or transaction
   differ from the request; a line from the receipts without its realization record (`RealizacjaPozycji` in
   `PozycjeRealizowane`; an unlinked FZ is never saved), PZ lines not realized exactly once or not for their whole
-  quantity (`RealizacjaPozycji.Ilosc` against the line's quantity or its base-unit quantity); a payment that is not the
+  quantity (in the base unit; how it is measured: see the fix of 2026-12-09 above); a payment that is not the
   one requested; an FZ of the same supplier with the same invoice number (case and every whitespace ignored); an amount
   outside `tolerance` (default 0.00) of `expectedTotalGross` / `expectedAmountToPay`. An FZ of a supplier with the same
   NIP issued the same day for the same gross is a warning, not a refusal. A PZ that is missing or outside the API key's branches: 404, one message.
@@ -165,7 +185,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`ZrodloNumerowRezerwujace.PodajPrzewidywanyNumer`, nothing reserved), and saves nothing. A save returns 201 with the
   same description, the invoice as `GET /api/documents/{id}` shows it, `payments` and `settlement` read back in SQL, and
   `realizedReceiptIds`; a read-back or a `Dispose()` that fails after the save is a warning, never an error without the
-  id.
+  id (the realization read-back added by the fix of 2026-12-09 above is `notKept`, 500, with the id).
 - `GET /api/documents/capabilities` → `purchaseInvoiceFromReceipts`, `purchaseInvoiceFromReceiptsOptions`.
 
 ### Fixed (2026-12-08) - sales invoices and receipts get the requested payment (supersedes #34)
