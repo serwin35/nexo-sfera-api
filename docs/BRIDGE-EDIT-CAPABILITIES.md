@@ -197,8 +197,9 @@ Locks that recur below, and where the bridge reads them:
    `IZrodloNumerow.DostepneNumery(encja, rozszerzenie)` → `PrzedzialDostepnychNumerow` (`Poczatek`, `Koniec`,
    `PierwszaData`, `OstatniaData`) [doc].
 5. Giving a reservation back without saving: `IObiektNumerowany.ZwolnijNumer()` [doc: "Zwalnia zarezerwowany numer"]. On
-   a saved document it is `ZwolnijNumer(false, false, true)`, which releases only the current reservation and never the
-   original number [IL].
+   a saved document it is `ZwolnijNumer(false, false, true)`, which, read from the IL, releases only the current
+   reservation and not the original number [IL; **unverified at runtime**: compiled-code reading only, not observed on a
+   database].
 
 Severities come from `[DefaultSeverity]` on the error classes (`DataErrorSeverity`: 1 Info, 2 Warning, 3 Error) [meta]:
 they appear in `IObiektBiznesowy.Bledy` but do not stop `MoznaZapisac`.
@@ -207,7 +208,8 @@ Other effects of a date change on a purchase document [IL, `DokumentPart.DataWyd
 the issue date moves to another year Nexo checks that the supplier's invoice number is unique in the new context
 (`CzyWalidowacNumerOryginaluWKontekscieDostawcy` → `WalidujUnikalnoscNumeruOryginalu`); for DZ/KDZ it re-evaluates the
 split-payment flag, VAT deductibility and the VAT exemption reason (`UstawZnacznikWymaganejPodzielonejPlatnosci`,
-`UstawVatPodlegaOdliczeniu`, `UstawPrzyczyneZwolnieniaVat`). `PUT {id}/dates` reports the first two flags in `changes`.
+`UstawVatPodlegaOdliczeniu`, `UstawPrzyczyneZwolnieniaVat`). `PUT {id}/dates` refuses a change of the first two unless
+the request sets `acceptVatFlagChanges: true`, and reports a changed exemption reason in `changes`.
 A receipt-date change also updates the Intrastat date of a document that is subject to it and, on a correction, its
 recognition date (`DataWprowadzeniaOfDokumentChanged`).
 
@@ -298,15 +300,41 @@ validation, a stated current number, refusals before anything is opened and a re
 `PATCH`'s contract unchanged.
 
 Body: `issueDate`, `entryDate`, `saleDate`, `dueDate`, optional `number`, `expectedNumber` (required to save),
-`validateOnly`. Flow (one `ExecuteWithLockAsync`): SQL facts → checks → `DokumentyZakupu().Znajdz` → receipt date, issue
-date, purchase date, stated number, due date on the business object → the number Nexo shows → the bridge's checks
-(`DocumentDatesRules.CheckPlanned`) → `MoznaZapisac` → `Zapisz()` → read-back in SQL. Nothing is saved on any refusal; a
-number reserved for the change is given back when nothing is saved.
+`acceptVatFlagChanges`, `validateOnly`. Flow (one `ExecuteWithLockAsync`):
+1. SQL facts and checks, including the period lock (refused when it cannot be read) and the supplier's other purchase
+   invoices with the same supplier invoice number (any year; an active one gives 409 and is listed in `duplicateInvoices`).
+2. `DokumentyZakupu().Znajdz`, then the receipt, issue and purchase dates on the business object.
+3. A stated `number` only when Nexo already moved the invoice to another counter
+   (`DocumentDatesRules.CheckBeforeReserve`: the in-memory number changed, its `IdLicznika` changed and it carries the
+   corrected period); otherwise refused and nothing is reserved. So `ZarezerwujNumer(int)`, which releases the
+   reservation held before it, can only release Nexo's new reservation.
+4. The due date, then the number Nexo shows, the bridge's checks (`CheckPlanned`), `MoznaZapisac`, `Zapisz()`.
+5. Read-back in SQL; `changes`, `vat` and `warnings` are recomputed from what was saved.
+
+Nothing is saved on any refusal; a number reserved for the change is given back when nothing is saved.
 
 Refused (400): not an FZ; cancelled; not PLN; a KSeF number or a sent KSeF status; corrections; settled fully or in part;
 an immediate payment or a prepayment; `StatusKsiegowy` 3–5; a date (old or new) on or before `BlokadaOkresowObrachunkowych.DoSubiekt`;
-a receipt date before the issue date; a number not in the period of the corrected date; a renumber the bridge cannot place;
-a warehouse date Nexo would move on an invoice with its own stock document; Nexo's `MoznaZapisac`.
+the period lock cannot be read; a receipt date before the issue date; a number not in the period of the corrected date; a
+stated number while the invoice stays in its counter; a renumber the bridge cannot place; a warehouse date Nexo would move
+on an invoice with its own stock document; a change of `VatPodlegaOdliczeniu` or `WymagaPodzielonejPlatnosci` without
+`acceptVatFlagChanges: true`; Nexo's `MoznaZapisac`. 409: `expectedNumber` differs, or a duplicate supplier invoice
+number.
+
+Warnings (not refusals): an old or new date on or before the accounting lock (`Do`); a date still after today; a purchase or
+warehouse date more than 90 days from the issue date; a payment or settlement due date more than 365 days from the issue
+date or from today (a leftover 2924); a changed VAT exemption reason shows in `changes`; a cancelled invoice with the same
+supplier number; a replay whose number still carries another period.
+
+### 4.0 First use: protocol
+
+The write path has never run against Nexo. For the first invoices:
+1. `validateOnly: true` only.
+2. A person reads `after` (number and every date), `changes` (especially `requested: false` rows), `nexoMessages`,
+   `warnings`, `vat`, `duplicateInvoices`, `booking` and `periodLock`, and compares them with the paper invoice.
+3. Only then the same body without `validateOnly`, and `GET /api/documents/{id}` afterwards.
+4. Any surprise (a number outside the expected series, an unrequested change, a Nexo message not understood): stop and
+   check in Subiekt before the next invoice.
 
 ### 4.1 The two invoices
 
@@ -319,25 +347,30 @@ a warehouse date Nexo would move on an invoice with its own stock document; Nexo
    `vat.periodAfter` "2024-11". Read `changes` and `warnings`: if the purchase or due date also carries 2924, add
    `saleDate` / `dueDate`. To place the number chronologically, pick one from `chronologicalNumbers` whose
    `firstDate`..`lastDate` covers 2024-11-08 and send it as `number` (manual numbering must be allowed). Then the same
-   body without `validateOnly`.
+   body without `validateOnly`. If `changes` shows a VAT flag Nexo re-evaluates, the save needs
+   `"acceptVatFlagChanges": true`, after the accountant agrees.
 2. FZ 2024/04/62 (id 115622):
    ```
    PUT /api/documents/115622/dates
    {"issueDate":"2024-04-23","dueDate":"2024-05-07","expectedNumber":"FZ 2024/04/62","validateOnly":true}
    ```
-   The number stays (the receipt date does not move). A `saleDate` of 2023 shows up as a warning; send it too if so. Then
-   without `validateOnly`.
+   The number stays (the receipt date does not move). A `saleDate` of 2023 shows up as a warning; send it too if so. The
+   issue year moves from 2023 to 2024, so a duplicate entry of "F/000189/04/24" for the supplier is answered with 409
+   before anything is opened. Then without `validateOnly`.
 
 ### 4.2 VAT period (JPK_V7)
 
 By default an FZ belongs to the VAT purchase register of the month it was received (`DataWprowadzenia`; art. 86 ust. 10b
-pkt 1 of the VAT Act; the deduction may also be made in one of the next three periods, art. 86 ust. 11). The response
-states the period before and after and what JPK_V7 shows (`DataZakupu` = issue date, `DataWplywu` = receipt date, field
-names of the JPK_V7M(2) schema). The bridge does not decide.
+pkt 1 of the VAT Act). Art. 86 ust. 11 allows the deduction in that period or one of the next three; after that only by
+correcting the declaration for the period of the right or one of the three following ones (art. 86 ust. 13, within five
+years). The response states the period before and after, whether the ust. 11 window has passed on the day of the call,
+and what JPK_V7 shows (`DataZakupu` = issue date, `DataWplywu` = receipt date, field names of the JPK_V7M(2) schema). The
+bridge does not decide.
 
-- FZ 2924/11/1 moves from 2924-11 to **2024-11**. If JPK_V7 for 11/2024 was filed without this invoice, deducting its VAT
-  there needs a corrected JPK_V7 for 11/2024, or the deduction in a later open period (art. 86 ust. 11 and 13). If the
-  accountant filed it from the paper copy, Nexo only catches up.
+- FZ 2924/11/1 moves from 2924-11 to **2024-11**. Today (December 2026) the ust. 11 window for 11/2024 (JPK_V7 up to
+  02/2025, due 2025-03-25) has long passed: deducting this invoice's VAT needs a JPK_V7 correction for 11/2024, or for one
+  of the three following periods, 12/2024–02/2025 (art. 86 ust. 11 and 13). If the VAT was already deducted from the
+  paper invoice, Nexo only catches up with what was filed. The decision belongs to the accountant.
 - FZ 2024/04/62 stays in **2024-04**; only the purchase row's date changes (2023-04-23 → 2024-04-23). If JPK_V7 for
   04/2024 was filed with the old date, the accountant decides whether to correct it.
 
@@ -354,6 +387,10 @@ Whether Nexo's JPK generator takes exactly `DataWprowadzenia` was not read from 
   does). The bridge gives it back either way.
 - Whether changing the dates of an FZ realizing a PZ touches the PZ (#112 says no stock moves; not observed for edits).
 - Whether Nexo itself refuses editing a booked document (no such rule found; the bridge refuses status 3–5).
-- For FZ 2024/04/62 the issue year moves from 2023 to 2024, so Nexo checks the uniqueness of "F/000189/04/24" for the
-  supplier in the new context; a duplicate entry would come back as Nexo's own refusal.
+- For FZ 2024/04/62 the issue year moves from 2023 to 2024, and the IL shows Nexo re-checking the uniqueness of
+  "F/000189/04/24" for the supplier (`WalidujUnikalnoscNumeruOryginalu`). That a duplicate would come back as Nexo's own
+  refusal is **unverified** (the rule body was not read). The bridge no longer relies on it: it checks the supplier's
+  other purchase invoices with the same normalised number itself, any year, and answers 409.
+- That `ZwolnijNumer()` on a saved document never frees the original number is read from compiled code only
+  (`ObslugaNumeracji.ZwolnijNumer()` = `ZwolnijNumer(false, false, true)`), **unverified at runtime**.
 - Everything marked [unverified] above.
