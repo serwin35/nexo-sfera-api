@@ -7,7 +7,8 @@ namespace NexoSferaApi.Tests;
 
 /// <summary>
 /// <c>allowTradeCredit</c> (merchant credit, <c>Podmiot.ZezwalajNaKredytKupiecki</c>) on <c>POST /api/customers</c> and
-/// <c>PUT /api/customers/{id}</c> (<see cref="CustomerTradeCreditRules"/>, <see cref="CustomerCreator.Validate"/>).
+/// <c>PUT /api/customers/{id}</c> (<see cref="CustomerTradeCreditRules"/>, <see cref="CustomerCreator.Validate"/>,
+/// <see cref="CustomerUpdateRules"/>).
 /// </summary>
 public class CustomerTradeCreditRulesTests
 {
@@ -53,7 +54,7 @@ public class CustomerTradeCreditRulesTests
     {
         var request = new UpdateCustomerRequest { AllowTradeCredit = value };
 
-        Assert.Empty(CustomerTradeCreditRules.UnsupportedUpdateFields(request));
+        Assert.Empty(CustomerUpdateRules.UnsupportedFields(request));
     }
 
     [Fact]
@@ -71,15 +72,15 @@ public class CustomerTradeCreditRulesTests
     {
         var request = new UpdateCustomerRequest { AllowTradeCredit = true, TradeCreditLimit = 5000m, PaymentTermSales = 14, Notes = "x" };
 
-        Assert.Equal(new[] { "paymentTermSales", "tradeCreditLimit", "notes" }, CustomerTradeCreditRules.UnsupportedUpdateFields(request));
+        Assert.Equal(new[] { "paymentTermSales", "tradeCreditLimit", "notes" }, CustomerUpdateRules.UnsupportedFields(request));
     }
 
     [Fact]
     public void TheUpdateRefusalListsTheWritableFields()
     {
         Assert.Equal(
-            "tradeCreditLimit: not supported by PUT /api/customers/{id} (writable: shortName, fullName, nip, regon, allowTradeCredit)",
-            CustomerTradeCreditRules.UnsupportedUpdateField("tradeCreditLimit"));
+            "tradeCreditLimit: not supported by PUT /api/customers/{id} (writable: shortName, fullName, nip, regon, allowTradeCredit, email, phone, website, address, isActive)",
+            CustomerUpdateRules.UnsupportedField("tradeCreditLimit"));
     }
 
     [Fact]

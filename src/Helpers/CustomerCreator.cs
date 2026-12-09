@@ -20,7 +20,8 @@ namespace NexoSferaApi.Helpers;
 /// </para>
 /// <para>
 /// A symbol or NIP that another contractor already has is refused with that contractor's id
-/// (<see cref="CreateOutcome.ExistingCustomerId"/>): a retried request never creates a second card. Must run on the SDK
+/// (<see cref="CreateOutcome.ExistingCustomerId"/>): a retried request never creates a second card. NIPs are compared
+/// by <see cref="CustomerNipRules.Normalize"/> on both sides, and the card gets the normalised NIP. Must run on the SDK
 /// thread.
 /// </para>
 /// </remarks>
@@ -79,8 +80,7 @@ public static class CustomerCreator
 
         var nip = NormalizeNip(r.NIP);
         if (r.NIP != null && nip == null) errors.Add("nip: must not be blank.");
-        if (nip != null && nip.Length == 10 && nip.All(char.IsDigit) && !IsValidPolishNip(nip))
-            errors.Add($"nip: {nip} is not a valid NIP (check digit).");
+        if (InvalidPolishNip(nip) is { } invalidNip) errors.Add(invalidNip);
         if (r.EuTaxId != null && string.IsNullOrWhiteSpace(r.EuTaxId)) errors.Add("euTaxId: must not be blank.");
 
         CheckText(errors, "email", r.Email, MaxContactLength);
@@ -137,15 +137,13 @@ public static class CustomerCreator
 
         if (nip != null)
         {
-            var original = request.NIP!.Trim();
-            var owner = podmioty.Dane.Wszystkie()
-                .Where(p => p.NIP == nip || p.NIP == original)
-                .Select(p => (int?)p.Id)
-                .FirstOrDefault();
-            if (owner.HasValue)
+            // Normalised on both sides: "123-456-78-90" or "PL1234567890" on a card is the same NIP. Inactive cards count
+            // too (reactivate the card instead of creating a second one).
+            var owners = CustomerReader.NipOwners(sfera, nip);
+            if (owners.Count > 0)
             {
-                outcome.ExistingCustomerId ??= owner;
-                outcome.Errors.Add($"nip: {nip} already belongs to contractor {owner}.");
+                outcome.ExistingCustomerId ??= (CustomerNipRules.Resolve(owners).Customer ?? owners[0]).Id;
+                outcome.Errors.Add(CustomerNipRules.TakenMessage(nip, owners));
             }
         }
 
@@ -274,13 +272,17 @@ public static class CustomerCreator
             .Select(p => (bool?)p.ZezwalajNaKredytKupiecki)
             .FirstOrDefault();
 
-    /// <summary>NIP without spaces and dashes, or null when none was sent.</summary>
-    public static string? NormalizeNip(string? nip)
-    {
-        if (nip == null) return null;
-        var normalized = new string(nip.Where(c => !char.IsWhiteSpace(c) && c != '-').ToArray());
-        return normalized.Length == 0 ? null : normalized;
-    }
+    /// <summary>
+    /// The NIP the card gets: <see cref="CustomerNipRules.Normalize"/> (the duplicate check compares the same key), or null
+    /// when none was sent.
+    /// </summary>
+    public static string? NormalizeNip(string? nip) => CustomerNipRules.Normalize(nip);
+
+    /// <summary>The refusal of a ten-digit NIP with a wrong check digit; null for any other value.</summary>
+    public static string? InvalidPolishNip(string? normalizedNip) =>
+        normalizedNip is { Length: 10 } && normalizedNip.All(char.IsAsciiDigit) && !IsValidPolishNip(normalizedNip)
+            ? $"nip: {normalizedNip} is not a valid NIP (check digit)."
+            : null;
 
     /// <summary>Check digit of a 10-digit Polish NIP (weights 6,5,7,2,3,4,5,6,7, modulo 11).</summary>
     public static bool IsValidPolishNip(string nip)

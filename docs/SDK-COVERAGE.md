@@ -92,14 +92,15 @@ The SDK group is flat: `Nazwa` (1-50 characters) only, with no symbol, parent or
 
 | Capability | SDK (verified) | Bridge | Status | WolfFire |
 |---|---|---|---|---|
-| Read card | addresses, delivery address (`DomyslnyAdresDostaw`), contacts, bank account, limits | `GET /api/customers`, `/{id}`, `/by-nip` (typed `CustomerReader`) | read. Not exposed: groups, price level, discount, representatives | H: contractor and address sync |
+| Read card | addresses, delivery address (`DomyslnyAdresDostaw`), contacts, bank account, limits | `GET /api/customers`, `/{id}`, `/by-nip` (typed `CustomerReader`; NIP normalised on both sides, 409 when several cards hold it) | read. Not exposed: groups, price level, discount, representatives | H: contractor and address sync |
 | Create | `UtworzFirme()` / `UtworzOsobe()`, `AutoSymbol()`, `Firma.Nazwa`, `DodajAdres(ITypyAdresu.DaneDomyslne.*)`, `Kontakty.Add` | `POST /api/customers` | **broken: always 500** (`Symbol`); generic `Utworz()`; wrong `Typ` values; address, e-mail, phone and bank account silently dropped | **H: `EnsureNexoCustomer` calls it for every shop order** (behind the write flag, which is off today) |
-| Update | entity setters, `Firma.*` | `PUT /api/customers/{id}` | write: shortName, fullName, nip, regon. No KRS, GLN, terms, price level | M: `PushContractorToNexoJob` keeps KRS/GLN as local overrides |
+| Update | `IPodmioty.Znajdz(Podmiot)`, entity setters, `Firma.*`, `Kontakt.Podstawowy`, `IPodmiot.DodajAdres`, `AdresSzczegoly`, `Podmiot.Aktywny` | `PUT /api/customers/{id}` (typed `CustomerUpdater`) | write: shortName, fullName, nip (normalised; 409 when another card holds it), regon, allowTradeCredit, email/phone/website (primary contact), main address, isActive; checked before and read back after the save. No KRS, GLN, terms, price level | M: `PushContractorToNexoJob` keeps KRS/GLN as local overrides; duplicate-card merge |
 | Addresses / contacts | `DodajAdres`, `UsunAdres`, `Kontakty.Add`, `UsunKontakt` | - | - | M-H: delivery addresses only local, ZK `deliveryAddress` always null |
 | Bank accounts | `Rachunki` (`ICollection<RachunekBankowy>`) | read | - | L |
 | Representatives | `IPodmiot.Przedstawiciele` (explicit `IPrzedstawicieleFirmy`) | - | - | L |
 | Terms | `TerminPlatnosciSprzedaz/Zakup`, `PoziomCen`, `Rabat`, `CennikDodatkowy` | read partly (dynamic) | partial | M: payment deadlines for dunning |
 | Delete | `Usun()` | `DELETE /api/customers/{id}` | write (hard delete attempt) | L |
+| Merge ("Połącz") | `IPodmioty.Dolacz(Podmiot, ICollection<Podmiot>)`; right `KlienciCheckPoints.Laczenie` | - | not exposed. Joining deletes each joined card through `PodmiotBO.Delete()` (`WykonajOperacjePoLancuchuUsuniec`) and only then moves addresses, contacts, groups, accounts (`DolaczJakoPodmioty`); `PodmiotBO.Deleting` still refuses a card used on documents (`CzyPowiazany`: `DokumentyNabywcy`, `DokumentyOdbiorcy`, `DokumentyPodmiotu`, ...) or with settlements (`Rozrachunki`). Documents are never moved | duplicate cards with documents: copy fields with `PUT`, deactivate the duplicate |
 
 ### 2.4 Contractor groups (`Grupa`, `IGrupy`)
 

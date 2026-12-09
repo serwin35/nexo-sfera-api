@@ -218,7 +218,10 @@ public static class CustomerOrderCreator
         if (item.DiscountPercent is decimal discount) line.Cena.RabatProcent = discount / 100m;
     }
 
-    /// <summary>The customer by id, or the single contractor with the NIP (raw or without separators).</summary>
+    /// <summary>
+    /// The customer by id, or the contractor with the NIP (<see cref="CustomerReader.ContractorByNip"/>: compared normalised;
+    /// the only card, or the only active one of several).
+    /// </summary>
     private static Podmiot? ResolveCustomer(Uchwyt sfera, CreateCustomerOrderRequest request, List<string> errors)
     {
         var podmioty = sfera.Podmioty().Dane.Wszystkie();
@@ -231,15 +234,7 @@ public static class CustomerOrderCreator
 
         if (string.IsNullOrWhiteSpace(request.CustomerNIP)) return null;
 
-        var raw = request.CustomerNIP.Trim();
-        var compact = new string(raw.Where(char.IsLetterOrDigit).ToArray());
-        var matches = podmioty.Where(p => p.NIP == raw || p.NIP == compact).Take(3).ToList();
-        if (matches.Count == 1) return matches[0];
-
-        errors.Add(matches.Count == 0
-            ? $"customerNIP: no contractor with NIP {raw}."
-            : $"customerNIP: NIP {raw} belongs to several contractors ({string.Join(", ", matches.Select(p => p.Id))}); send customerId.");
-        return null;
+        return CustomerReader.ContractorByNip(sfera, request.CustomerNIP, "customerNIP", "customerId", errors);
     }
 
     private static Magazyn? ResolveWarehouse(Uchwyt sfera, CreateCustomerOrderRequest request, List<string> errors)
