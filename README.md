@@ -425,6 +425,11 @@ porównują `GET /api/customers/by-nip/{nip}`, kontrola duplikatu w `POST` i `PU
   nieaktywne). `409`, gdy kilka kartotek ma ten NIP i nie dokładnie jedna jest aktywna: `data` to lista wszystkich
   (`id`, `symbol`, `shortName`, zapisany `nip`, `isActive`), most żadnej nie wybiera. Pusty NIP: `400`.
 - `POST`: NIP, który ma już jakakolwiek kartoteka (także nieaktywna), daje `409`; kartoteka dostaje NIP po normalizacji.
+- Dokumenty (FS, ZK, FZ, korekty bez oryginału, paragon imienny, zaliczkowa, VAT marża, WZ, PZ, ZD, oferta, KP/KW):
+  kontrahent po `id` albo NIP-ie tą samą regułą; nieznane `id`, NIP bez kartoteki albo z kilkoma daje `400`, nic nie
+  jest zapisywane (wcześniej dokument szedł bez kontrahenta albo z pierwszą kartoteką).
+- Kilka kartotek z jednym NIP-em nie zawsze jest duplikatem: gmina i jej jednostki mogą mieć wspólny NIP (Podmiot3 w
+  KSeF). Przed dezaktywacją sprawdź, czy to ten sam nabywca.
 
 **Edycja kartoteki (`PUT /api/customers/{id}`)** — zapisuje tylko wysłane pola (`customerUpdateFields`): `shortName`,
 `fullName`, `nip`, `regon`, `allowTradeCredit`, `email`, `phone`, `website`, `address`, `isActive`.
@@ -441,9 +446,14 @@ curl -X PUT http://localhost:5000/api/customers/102480 \
 ```
 
 - `email`, `phone`, `website` stają się podstawowym kontaktem danego rodzaju; poprzedni podstawowy (inny) zostaje na
-  kartotece jako dodatkowy, nic nie jest kasowane. Pusta wartość: `400` (most nie czyści kontaktów).
-- `address`: główny adres, zmieniane są tylko wysłane pola. Kartoteka bez adresu głównego (albo z adresem zapisanym
-  tylko liniami) wymaga `city` i `postalCode`; nowy adres dostaje kraj Polska, chyba że wysłano `country`.
+  kartotece jako dodatkowy, nic nie jest kasowane. Telefon zapisany tylko w polu `Telefon` kartoteki (bez kontaktu) też
+  zostaje jako dodatkowy kontakt. E-mail i strona różniące się tylko wielkością liter to ten sam kontakt. Pusta wartość:
+  `400` (most nie czyści kontaktów).
+- `address`: główny adres, zmieniane są tylko wysłane pola. Kartoteka bez adresu głównego wymaga `city` i `postalCode`;
+  nowy adres dostaje kraj Polska, chyba że wysłano `country`. Adres trzymany w nexo liniami (bez szczegółów albo z
+  liniami poprawionymi ręcznie) da się tylko zastąpić w całości: `street`, `buildingNumber`, `city`, `postalCode` i
+  `apartmentNumber`, jeśli jest; inaczej `400` z obecnymi liniami w komunikacie (nexo przepisuje linie ze szczegółów,
+  więc niewysłana część adresu by zginęła).
 - `isActive: false` dezaktywuje kartotekę (w nexo wymaga uprawnienia „Aktywacja i dezaktywacja” klientów).
 - `nip`: zapisywany po normalizacji i tylko wtedy, gdy się zmienia; NIP innej kartoteki daje `409` z listą w `data`.
 - Każde zapisane pole most sprawdza na kartotece tuż przed `Zapisz()` (`400`, nic nie zapisane) i odczytuje z bazy po

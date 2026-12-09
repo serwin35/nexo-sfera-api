@@ -512,7 +512,10 @@ public class WarehouseDocumentsController : ControllerBase
                 using (var wz = inBranch.Document ?? wydania.UtworzWydanieZewnetrzne())
                 {
                     // SDK Pattern: Set contractor (Odbiorca) using PodmiotyDokumentu
-                    SetWZContractor(wz, request.ContractorSymbol, request.ContractorNIP, request.ContractorId);
+                    if (SetWZContractor((object)wz, request.ContractorSymbol, request.ContractorNIP, request.ContractorId) is { } contractorRefusal)
+                    {
+                        return (false, null, contractorRefusal, new List<string> { contractorRefusal });
+                    }
 
                     // CRITICAL: Set warehouse on Dokument (not Dane!) - required for document numbering
                     var magazynyManager = _sferaService.GetManager("Magazyny");
@@ -796,7 +799,10 @@ public class WarehouseDocumentsController : ControllerBase
                     }
 
                     // SDK Pattern: Set contractor (Dostawca) using PodmiotyDokumentu
-                    SetPZContractor(pz, request.ContractorSymbol, request.ContractorNIP, request.ContractorId);
+                    if (SetPZContractor((object)pz, request.ContractorSymbol, request.ContractorNIP, request.ContractorId) is { } contractorRefusal)
+                    {
+                        return (false, null, contractorRefusal, new List<string> { contractorRefusal });
+                    }
 
                     // CRITICAL: Set warehouse on Dokument (not Dane!) - required for document numbering
                     var magazynyManager = _sferaService.GetManager("Magazyny");
@@ -2057,49 +2063,11 @@ public class WarehouseDocumentsController : ControllerBase
         }
     }
 
-    private void SetContractor(dynamic dokumentDane, int? contractorId, string? contractorNIP)
-    {
-        if (!contractorId.HasValue && string.IsNullOrEmpty(contractorNIP))
-            return;
-
-        var podmiotyManager = _sferaService.GetManager("Podmioty");
-        if (podmiotyManager == null)
-            return;
-
-        dynamic? podmiot = null;
-        if (contractorId.HasValue)
-        {
-            foreach (var p in DynamicPropertyHelper.SafeGetAll((object)podmiotyManager))
-            {
-                if (DynamicPropertyHelper.GetId(p) == contractorId.Value)
-                {
-                    podmiot = p;
-                    break;
-                }
-            }
-        }
-        else if (!string.IsNullOrEmpty(contractorNIP))
-        {
-            foreach (var p in DynamicPropertyHelper.SafeGetAll((object)podmiotyManager))
-            {
-                if (DynamicPropertyHelper.GetString(p, "NIP") == contractorNIP)
-                {
-                    podmiot = p;
-                    break;
-                }
-            }
-        }
-
-        if (podmiot != null)
-        {
-            dokumentDane.Podmiot = podmiot;
-        }
-    }
-
     /// <summary>
-    /// SDK Pattern: Set WZ contractor (Odbiorca) using PodmiotyDokumentu.UstawOdbiorceWedlugSymbolu/NIP
+    /// SDK Pattern: Set WZ contractor (Odbiorca) using PodmiotyDokumentu.UstawOdbiorceWedlugSymbolu, or by id after the
+    /// bridge resolved the NIP. Returns the refusal of a NIP with no card or several; null otherwise.
     /// </summary>
-    private void SetWZContractor(dynamic wz, string? contractorSymbol, string? contractorNIP, int? contractorId)
+    private string? SetWZContractor(dynamic wz, string? contractorSymbol, string? contractorNIP, int? contractorId)
     {
         bool success = false;
 
@@ -2118,18 +2086,39 @@ public class WarehouseDocumentsController : ControllerBase
             }
         }
 
-        // Pattern 2: UstawOdbiorceWedlugNIP
-        if (!success && !string.IsNullOrEmpty(contractorNIP))
+        // Pattern 2: by NIP when no id is sent, resolved by the bridge (CustomerReader.ContractorByNip: compared normalised;
+        // the only card, or the only active one of several), then set by id. Nexo's UstawOdbiorceWedlugNIP compares the raw
+        // NIP and took no part in the bridge's duplicate handling. No card or several: refused (it used to be logged).
+        if (!success && !string.IsNullOrEmpty(contractorNIP) && !contractorId.HasValue)
         {
+            var nipErrors = new List<string>();
+            var contractor = CustomerReader.ContractorByNip(_sferaService.GetSfera(), contractorNIP, "contractorNIP", "contractorId", nipErrors);
+            if (contractor == null)
+            {
+                var refusal = nipErrors.FirstOrDefault() ?? $"contractorNIP: no contractor with NIP {contractorNIP.Trim()}.";
+                _logger.LogWarning("[WZ] {Refusal}", refusal);
+                return refusal;
+            }
+
             try
             {
-                wz.PodmiotyDokumentu.UstawOdbiorceWedlugNIP(contractorNIP);
-                _logger.LogInformation("[WZ] Set contractor via PodmiotyDokumentu.UstawOdbiorceWedlugNIP({NIP})", contractorNIP);
+                wz.PodmiotyDokumentu.UstawOdbiorceWedlugId(contractor.Id);
+                _logger.LogInformation("[WZ] Set contractor via PodmiotyDokumentu.UstawOdbiorceWedlugId({Id}) for NIP {NIP}", contractor.Id, contractorNIP);
                 success = true;
             }
             catch (Exception ex)
             {
-                _logger.LogDebug("[WZ] UstawOdbiorceWedlugNIP failed: {Msg}", ex.Message);
+                _logger.LogDebug("[WZ] UstawOdbiorceWedlugId failed: {Msg}", ex.Message);
+                try
+                {
+                    wz.Dane.Podmiot = contractor;
+                    _logger.LogInformation("[WZ] Set contractor via direct Dane.Podmiot (fallback)");
+                    success = true;
+                }
+                catch (Exception ex2)
+                {
+                    _logger.LogWarning("[WZ] Direct Dane.Podmiot assignment also failed: {Msg}", ex2.Message);
+                }
             }
         }
 
@@ -2183,12 +2172,15 @@ public class WarehouseDocumentsController : ControllerBase
         {
             _logger.LogWarning("[WZ] Failed to set contractor - all patterns failed");
         }
+
+        return null;
     }
 
     /// <summary>
-    /// SDK Pattern: Set PZ contractor (Dostawca) using PodmiotyDokumentu.UstawDostawceWedlugSymbolu/NIP
+    /// SDK Pattern: Set PZ contractor (Dostawca) using PodmiotyDokumentu.UstawDostawceWedlugSymbolu, or by id after the
+    /// bridge resolved the NIP. Returns the refusal of a NIP with no card or several; null otherwise.
     /// </summary>
-    private void SetPZContractor(dynamic pz, string? contractorSymbol, string? contractorNIP, int? contractorId)
+    private string? SetPZContractor(dynamic pz, string? contractorSymbol, string? contractorNIP, int? contractorId)
     {
         bool success = false;
 
@@ -2207,18 +2199,39 @@ public class WarehouseDocumentsController : ControllerBase
             }
         }
 
-        // Pattern 2: UstawDostawceWedlugNIP
-        if (!success && !string.IsNullOrEmpty(contractorNIP))
+        // Pattern 2: by NIP when no id is sent, resolved by the bridge (CustomerReader.ContractorByNip: compared normalised;
+        // the only card, or the only active one of several), then set by id. Nexo's UstawDostawceWedlugNIP compares the raw
+        // NIP and took no part in the bridge's duplicate handling. No card or several: refused (it used to be logged).
+        if (!success && !string.IsNullOrEmpty(contractorNIP) && !contractorId.HasValue)
         {
+            var nipErrors = new List<string>();
+            var contractor = CustomerReader.ContractorByNip(_sferaService.GetSfera(), contractorNIP, "contractorNIP", "contractorId", nipErrors);
+            if (contractor == null)
+            {
+                var refusal = nipErrors.FirstOrDefault() ?? $"contractorNIP: no contractor with NIP {contractorNIP.Trim()}.";
+                _logger.LogWarning("[PZ] {Refusal}", refusal);
+                return refusal;
+            }
+
             try
             {
-                pz.PodmiotyDokumentu.UstawDostawceWedlugNIP(contractorNIP);
-                _logger.LogInformation("[PZ] Set contractor via PodmiotyDokumentu.UstawDostawceWedlugNIP({NIP})", contractorNIP);
+                pz.PodmiotyDokumentu.UstawDostawceWedlugId(contractor.Id);
+                _logger.LogInformation("[PZ] Set contractor via PodmiotyDokumentu.UstawDostawceWedlugId({Id}) for NIP {NIP}", contractor.Id, contractorNIP);
                 success = true;
             }
             catch (Exception ex)
             {
-                _logger.LogDebug("[PZ] UstawDostawceWedlugNIP failed: {Msg}", ex.Message);
+                _logger.LogDebug("[PZ] UstawDostawceWedlugId failed: {Msg}", ex.Message);
+                try
+                {
+                    pz.Dane.Podmiot = contractor;
+                    _logger.LogInformation("[PZ] Set contractor via direct Dane.Podmiot (fallback)");
+                    success = true;
+                }
+                catch (Exception ex2)
+                {
+                    _logger.LogWarning("[PZ] Direct Dane.Podmiot assignment also failed: {Msg}", ex2.Message);
+                }
             }
         }
 
@@ -2272,6 +2285,8 @@ public class WarehouseDocumentsController : ControllerBase
         {
             _logger.LogWarning("[PZ] Failed to set contractor - all patterns failed");
         }
+
+        return null;
     }
 
     private void AddWarehouseDocumentItems(dynamic dokument, List<CreateWarehouseDocumentItemRequest> items)

@@ -134,6 +134,23 @@ public static class CustomerReader
     }
 
     /// <summary>
+    /// The contractor a request names by id (preferred) or by NIP (<see cref="ContractorByNip"/>). Null without a message
+    /// when the request names neither; null with one message in <paramref name="errors"/> when the id does not exist or
+    /// the NIP has no card or several.
+    /// </summary>
+    public static Podmiot? ContractorByIdOrNip(Uchwyt sfera, int? id, string? nip, string idField, string nipField, List<string> errors)
+    {
+        if (id is int contractorId)
+        {
+            var byId = sfera.Podmioty().Dane.Wszystkie().FirstOrDefault(p => p.Id == contractorId);
+            if (byId == null) errors.Add($"{idField}: contractor {contractorId} not found.");
+            return byId;
+        }
+
+        return string.IsNullOrWhiteSpace(nip) ? null : ContractorByNip(sfera, nip, nipField, idField, errors);
+    }
+
+    /// <summary>
     /// The contractor a request names by NIP (<see cref="CustomerNipRules.Resolve"/>: the only card with the NIP, or the
     /// only active one of several). Null with one message in <paramref name="errors"/> when there is none or several.
     /// <paramref name="field"/>: the request field of the NIP; <paramref name="idField"/>: the field that names the

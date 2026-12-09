@@ -33,7 +33,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The PUT field list moved from `CustomerTradeCreditRules` to `CustomerUpdateRules`; `euTaxId`, `isOneTime`, bank,
   terms, credit limit, VAT flags, notes and messages stay refused (400). `GET /api/documents/capabilities` adds
   `customerUpdateFields` and `customerNipNormalized`.
-- Not changed: the MCP tools `CreateCustomer` / `GetCustomerDetails` (dynamic, raw NIP equality).
+- Every document endpoint that takes a contractor NIP uses the same lookup (`CustomerReader.ContractorByIdOrNip` /
+  `ContractorByNip`): sales invoice (by id through `PodmiotyDokumentu.UstawNabywceWedlugId` instead of Nexo's raw
+  `UstawNabywceWedlugNIP`), customer order, purchase invoice, sales and purchase correction without an original, named
+  receipt, advance and VAT-margin invoice (`SetCustomerOnDocument`), WZ and PZ (`UstawOdbiorceWedlugId` /
+  `UstawDostawceWedlugId` after the bridge resolved the NIP), supplier order, offer, KP/KW. An unknown id or a NIP with
+  no card or several cards is now refused (400) before anything is saved; before, the endpoints logged it and went on
+  without a contractor, or took the first card with the raw NIP. An id wins over a NIP. The unused
+  `WarehouseDocumentsController.SetContractor` is removed.
+- `PUT` address on a main address held as lines (no details, or lines edited by hand, `Adres.LiniowyAktualny`):
+  writing details makes Nexo rewrite the lines from the details alone, so the whole address must be sent (street,
+  buildingNumber, city, postalCode, apartmentNumber if any) or the update is refused (400, the current lines in the
+  message). The replacement clears a stale apartment number and post office, and expects no apartment unless sent.
+- `PUT phone`: a phone held only in `Podmiot.Telefon` (no phone contact holds it) is first kept as a secondary phone
+  contact, since Nexo overwrites `Telefon` from the primary phone contact on save.
+- `PUT email` / `website`: a contact that differs only in case is the same contact (promoted, case kept); the checks
+  compare them case-insensitively. Phones still compare exactly.
+- The 409 of an ambiguous NIP tells the operator to check whether the cards are the same buyer first: a gmina and its
+  units can share one NIP (Podmiot3 on KSeF invoices).
+- Not changed: the MCP tools `CreateCustomer` / `GetCustomerDetails` and `CreateInvoice` (`DocumentTools`, Nexo's raw
+  `UstawNabywceWedlugNIP`).
 
 ### Added (2026-12-09) - purchase invoice (FZ) realizing saved PZ
 - `POST /api/documents/purchase-invoice/from-receipts` creates an FZ that realizes saved PZ of one supplier, as

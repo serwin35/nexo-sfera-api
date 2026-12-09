@@ -185,21 +185,18 @@ public class OrdersController : ControllerBase
                             zamowienie.Dane.Podmiot = podmiot;
                         }
                     }
-                    else if (!string.IsNullOrEmpty(request.SupplierNIP) && podmioty != null)
+                    else if (!string.IsNullOrEmpty(request.SupplierNIP))
                     {
-                        dynamic? podmiot = null;
-                        foreach (var p in DynamicPropertyHelper.SafeGetAll((object)podmioty))
+                        // Compared normalised; the only card, or the only active one of several (CustomerReader.ContractorByNip).
+                        // No card or several: refused (it used to save the order without a supplier, or with the first card).
+                        var supplierErrors = new List<string>();
+                        var supplier = CustomerReader.ContractorByNip(_sferaService.GetSfera(), request.SupplierNIP, "supplierNIP", "supplierId", supplierErrors);
+                        if (supplier == null)
                         {
-                            if (DynamicPropertyHelper.GetString(p, "NIP") == request.SupplierNIP)
-                            {
-                                podmiot = p;
-                                break;
-                            }
+                            return (success: false, dto: (SupplierOrderDto?)null, errors: (List<string>?)supplierErrors, id: 0, managerMissing: false);
                         }
-                        if (podmiot != null)
-                        {
-                            zamowienie.Dane.Podmiot = podmiot;
-                        }
+
+                        zamowienie.Dane.Podmiot = supplier;
                     }
 
                     // Set warehouse
@@ -439,21 +436,18 @@ public class OrdersController : ControllerBase
                             oferta.Dane.Podmiot = podmiot;
                         }
                     }
-                    else if (!string.IsNullOrEmpty(request.CustomerNIP) && podmioty != null)
+                    else if (!string.IsNullOrEmpty(request.CustomerNIP))
                     {
-                        dynamic? podmiot = null;
-                        foreach (var p in DynamicPropertyHelper.SafeGetAll((object)podmioty))
+                        // Compared normalised; the only card, or the only active one of several (CustomerReader.ContractorByNip).
+                        // No card or several: refused (it used to save the offer without a customer, or with the first card).
+                        var customerErrors = new List<string>();
+                        var customer = CustomerReader.ContractorByNip(_sferaService.GetSfera(), request.CustomerNIP, "customerNIP", "customerId", customerErrors);
+                        if (customer == null)
                         {
-                            if (DynamicPropertyHelper.GetString(p, "NIP") == request.CustomerNIP)
-                            {
-                                podmiot = p;
-                                break;
-                            }
+                            return (success: false, dto: (CommercialOfferDto?)null, errors: (List<string>?)customerErrors, managerMissing: false);
                         }
-                        if (podmiot != null)
-                        {
-                            oferta.Dane.Podmiot = podmiot;
-                        }
+
+                        oferta.Dane.Podmiot = customer;
                     }
 
                     if (request.IssueDate.HasValue)
