@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-09) - purchase invoice (FZ) realizing saved PZ
+- `POST /api/documents/purchase-invoice/from-receipts` creates an FZ that realizes saved PZ of one supplier, as
+  Subiekt's "Faktura zakupu do PZ": the lines and prices come from the PZ and no stock moves. For the ILUO migration,
+  where every purchase invoice was moved as a PZ and the FZ are still missing (2023: 606 PZ, 2 FZ).
+- SDK 62.0.0.9537, typed: default FZ configuration in the PZ's branch and warehouse
+  (`DokumentyZakupu().Utworz(FakturaZakupuVAT, ParametryTworzeniaDokumentu)`), then
+  `IDokumentZakupu.WypelnijNaPodstawiePZ(IEnumerable<DokumentPZ>, DokumentPZ, ParametryGrupowaniaDZ)` with no grouping,
+  no immediate payments or prepayments carried over and no PZ remarks (the rest copied from Nexo's own
+  `ParametryGrupowaniaDZ.BezKonsolidacji`). Then the requested `issueDate`, `entryDate` (the FZ number's month),
+  `saleDate`, `externalNumber`, `notes`, optional `tradeTransactionSymbol` (e.g. WNT), optional non-stock
+  `additionalItems` (transport, services; a stock product is refused), `Przelicz()`, and one deferred payment through the
+  typed `IPlatnosciNaDokumencie` (`Usun` what the fill added, `CzyMoznaDodacPlatnosc`, `DodajPlatnoscOdroczona`, `Termin`
+  or `TerminDni`).
+- Refused with 400 and nothing saved: PZ of different suppliers, warehouses or branches, not in PLN, without lines,
+  already realized or linked to an FZ; an inactive, immediate or non-purchase form; an unknown transaction, product or
+  VAT rate; and, last before `Zapisz()`, an invoice whose branch, supplier, dates, external number or transaction differ
+  from the request, whose lines do not realize every PZ line exactly once, whose payment is not the one requested, or
+  whose gross total is outside `totalGrossTolerance` (default 0.00) of `expectedTotalGross`. A PZ that is missing or
+  outside the API key's branches: 404, one message. `branchSymbol` and `documentNumber` are refused.
+- `validateOnly` fills and checks the invoice, returns its lines, totals, payment and the number Nexo would give it, and
+  saves nothing (no number taken). A save returns 201 with the same description, the invoice as `GET /api/documents/{id}`
+  shows it, `payments` and `settlement` read back in SQL, and `realizedReceiptIds`.
+- `GET /api/documents/capabilities` → `purchaseInvoiceFromReceipts`, `purchaseInvoiceFromReceiptsOptions`.
+
 ### Fixed (2026-12-08) - sales invoices and receipts get the requested payment (supersedes #34)
 - `POST /api/documents/sales-invoice` (FS) and `POST /api/documents/receipt` (PA) ignored `paymentMethodId`,
   `paymentMethod`, `isDeferredPayment` and `dueDate` and always saved Nexo's default payment (the buyer's default terms or

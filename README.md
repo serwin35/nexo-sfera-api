@@ -769,6 +769,50 @@ curl -X PUT http://localhost:5000/api/documents/4711/payment-terms \
   `removedFinanceDocument.stillExists` sprawdza, czy KP/KW lub operacja bankowa zniknęły.
 - Klient sprawdza `GET /api/documents/capabilities` → `documentPaymentTerms` (obsługiwane symbole).
 
+### Faktura zakupu do PZ (`purchase-invoice/from-receipts`)
+
+`POST /api/documents/purchase-invoice/from-receipts` tworzy fakturę zakupu (FZ), która realizuje zapisane PZ jednego
+dostawcy, tak jak „Faktura zakupu do PZ” w Subiekcie. FZ bierze pozycje i ceny z PZ i nie rusza magazynu (towar przyjęły
+już PZ). Powiązanie widać potem w `relatedDocuments` obu dokumentów (`realizes` / `realized-by`).
+
+```bash
+curl -X POST http://localhost:5000/api/documents/purchase-invoice/from-receipts \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer your-api-key" \
+  -d '{
+    "receiptIds": [103210, 103211],
+    "issueDate": "2023-12-28",
+    "entryDate": "2023-12-29",
+    "externalNumber": "F/000252/12/23",
+    "paymentMethod": "Przelew",
+    "dueDate": "2024-01-11",
+    "additionalItems": [ { "productSymbol": "TRANSPORT", "quantity": 1, "priceNet": 25.00, "vatRate": "23" } ],
+    "expectedTotalGross": 2170.95,
+    "validateOnly": true
+  }'
+```
+
+- Wymagane: `receiptIds` (1–50 PZ: jeden dostawca, magazyn i oddział, PLN, żadna jeszcze niezrealizowana ani
+  niepowiązana z FZ), `issueDate` (data faktury dostawcy), forma odroczona dla zakupu (`paymentMethodId` albo
+  `paymentMethod`) i termin (`dueDate` albo `dueDays`, 0–3650).
+- Opcjonalne: `mainReceiptId` (PZ, z której idzie nagłówek; domyślnie pierwsza), `entryDate` (data wprowadzenia; od niej
+  miesiąc w numerze FZ; domyślnie `issueDate`), `saleDate` (data zakupu), `externalNumber` (numer faktury dostawcy, do 64
+  znaków), `tradeTransactionSymbol` (transakcja, np. WNT; bez niej nexo bierze ją od dostawcy i z PZ), `notes`.
+- `additionalItems`: pozycje, których nie ma na PZ (transport, usługi). Tylko asortyment bez stanów magazynowych
+  (`RodzajAsortymentu.StanyMagazynowe` = false); cena netto i stawka VAT wymagane.
+- Pozycje z PZ mają ceny z PZ. Inna cena na fakturze to najpierw korekta PZ, nie zmiana ceny na FZ.
+- `expectedTotalGross` + `totalGrossTolerance` (domyślnie 0.00, maks. 10.00): FZ zapisuje się tylko, gdy brutto nexo
+  mieści się w tolerancji; odpowiedź podaje `totalGrossDifference`.
+- `validateOnly: true` → `200`: FZ jest wypełniona i sprawdzona, ale nie zapisana i bez numeru. Odpowiedź pokazuje
+  pozycje (`lines`, z której PZ każda), sumy, płatność, transakcję i numer, który nexo nadałby teraz (`numberIsPreview`).
+- Zapis → `201` z tym samym opisem oraz `document` (kształt `GET /api/documents/{id}`), `payments` i `settlement`
+  odczytanymi z bazy i `realizedReceiptIds`.
+- Odmowa `400`, nic nie jest zapisane: każda niezgodność z żądaniem (oddział, dostawca, daty, numer obcy, transakcja,
+  pozycje nie realizują dokładnie wszystkich linii PZ, płatność, suma brutto) albo błąd nexo. `404` z jednym
+  komunikatem: PZ nie istnieje albo jest w oddziale nienadanym kluczowi. `branchSymbol` i `documentNumber` → `400`:
+  FZ trafia do oddziału swoich PZ, numer nadaje nexo.
+- Klient sprawdza `GET /api/documents/capabilities` → `purchaseInvoiceFromReceipts` i `purchaseInvoiceFromReceiptsOptions`.
+
 ### Odbiór faktur z KSeF (bufor) i import do Subiekta
 
 ```bash
