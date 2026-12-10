@@ -1,4 +1,6 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using NexoSferaApi.Models.Dto;
 
 namespace NexoSferaApi.Models.Requests;
@@ -173,7 +175,9 @@ public class CreateDocumentItemRequest
 }
 
 /// <summary>
-/// Request for updating an existing document
+/// Body of <c>PATCH /api/documents/{id}</c>: the header fields to change on a saved document. A field that is not sent is
+/// not touched; an empty string clears a text field. All or nothing (<c>Helpers/DocumentHeaderRules</c>): a field that
+/// cannot be written is refused with its reason and nothing is saved.
 /// </summary>
 public class UpdateDocumentRequest
 {
@@ -184,7 +188,8 @@ public class UpdateDocumentRequest
     public string? Wystawil { get; set; }
 
     /// <summary>
-    /// ID of the employee (Pracownik) who issued the document
+    /// Refused (400): <c>Dokument.WystawilaOsoba</c> is an <c>Osoba</c>, and this id never bound to one. Send
+    /// <see cref="Wystawil"/> for the name on the document.
     /// </summary>
     public int? WystawilaOsobaId { get; set; }
 
@@ -207,25 +212,36 @@ public class UpdateDocumentRequest
     public string? ExternalNumber { get; set; }
 
     /// <summary>
-    /// Due date for payment
+    /// Refused (400): the due date is the payment's (<c>PlatnoscDokumentu.Termin</c>). Use
+    /// <c>PUT /api/documents/{id}/payment-terms</c> or, for an FZ, <c>PUT /api/documents/{id}/dates</c>.
     /// </summary>
     public DateTime? DueDate { get; set; }
 
     /// <summary>
-    /// Sale date
+    /// Sale date (<c>DataSprzedazy</c>) of a trade document or a customer order. Refused for an FZ: its dates go through
+    /// <c>PUT /api/documents/{id}/dates</c>.
     /// </summary>
     public DateTime? SaleDate { get; set; }
 
     /// <summary>
-    /// Status ID
+    /// Status (<c>StatusDokumentu</c>) of the document's own type. Refused: a status of other document types, a cancel
+    /// status, a cancelled document, and a status that changes what the document does to stock.
     /// </summary>
     public int? StatusId { get; set; }
 
     /// <summary>
-    /// Description/title
+    /// Refused (400): a Nexo document has no description (<c>Dokument</c> has no <c>Opis</c>); notes are
+    /// <see cref="Notes"/>.
     /// </summary>
     [MaxLength(500)]
     public string? Description { get; set; }
+
+    /// <summary>Check everything and let Nexo validate the change (<c>MoznaZapisac</c>) without saving.</summary>
+    public bool ValidateOnly { get; set; }
+
+    /// <summary>Fields this endpoint does not know; each one is refused (400), never ignored.</summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? UnknownFields { get; set; }
 }
 
 public class DocumentQueryRequest

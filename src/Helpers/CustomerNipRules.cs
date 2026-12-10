@@ -30,7 +30,7 @@ public static class CustomerNipRules
     {
         "by-nip", "create", "update", "customer-order", "bank-payment",
         "documents/sales-invoice", "documents/customer-order", "documents/purchase-invoice",
-        "documents/sales-invoice-correction", "documents/purchase-invoice-correction", "documents/receipt",
+        "documents/sales-invoice-correction", "documents/receipt",
         "documents/advance-invoice", "documents/vat-margin-invoice",
         "warehouse-documents/wz", "warehouse-documents/pz",
         "orders/supplier", "orders/offers",
@@ -56,6 +56,21 @@ public static class CustomerNipRules
 
     /// <summary>The refusal of a contractor id that does not exist.</summary>
     public static string IdNotFoundMessage(string idField, int id) => $"{idField}: contractor {id} not found.";
+
+    /// <summary>
+    /// The refusal of a contractor id and a NIP sent together that do not name the same card: the NIP of card
+    /// <paramref name="contractorId"/> (<paramref name="cardNip"/>) differs from <paramref name="requestedNip"/> after
+    /// <see cref="Normalize"/>, or the card has none. Null when they agree or no NIP was sent.
+    /// </summary>
+    public static string? IdNipMismatchMessage(string nipField, int contractorId, string? cardNip, string? requestedNip)
+    {
+        var requested = Normalize(requestedNip);
+        if (requested == null || Normalize(cardNip) == requested) return null;
+
+        var held = string.IsNullOrWhiteSpace(cardNip) ? "no NIP" : $"NIP {cardNip.Trim()}";
+        return $"{nipField}: contractor {contractorId} has {held}, not {requestedNip!.Trim()}; send the id or the NIP of one " +
+               "card. Nothing was saved.";
+    }
 
     /// <summary>The refusal of a NIP no card holds.</summary>
     public static string NipNotFoundMessage(string field, string nip) => $"{field}: no contractor with NIP {nip.Trim()}.";

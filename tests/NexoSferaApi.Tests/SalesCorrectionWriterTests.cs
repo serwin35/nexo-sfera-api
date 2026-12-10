@@ -359,7 +359,6 @@ public sealed class SalesCorrectionContractTests(NexoApiFactory factory) : IClas
     [Theory]
     [InlineData("/api/documents/sales-invoice-correction")]
     [InlineData("/api/documents/receipt-return")]
-    [InlineData("/api/documents/purchase-invoice-correction")]
     public async Task ADryRunWithoutAnOriginalDocumentIsRefusedNotSaved(string path)
     {
         // The paths without an original document have no dry run; ignoring the flag would save the correction.
@@ -374,7 +373,6 @@ public sealed class SalesCorrectionContractTests(NexoApiFactory factory) : IClas
     [Theory]
     [InlineData("/api/documents/sales-invoice-correction")]
     [InlineData("/api/documents/receipt-return")]
-    [InlineData("/api/documents/purchase-invoice-correction")]
     public async Task WithoutAnOriginalDocumentTheReasonIsStillRequired(string path)
     {
         // The contract before #67: the old dynamic path refuses a correction without a reason before Nexo sees it.

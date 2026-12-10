@@ -73,10 +73,44 @@ public class PurchaseInvoiceFromReceiptsDto
     /// <summary>The documents the saved invoice realizes, read back in SQL.</summary>
     public List<int> RealizedReceiptIds { get; set; } = new();
 
+    /// <summary>
+    /// After a save: each requested PZ line and how the saved invoice realizes it, read back in SQL. Empty before a save or
+    /// when the read-back failed.
+    /// </summary>
+    public List<PurchaseInvoiceRealizationDto> SavedRealization { get; set; } = new();
+
+    /// <summary>
+    /// After a save: why the read-back does not show every requested PZ line fully realized by the invoice. Non-empty means
+    /// 500, "saved, but not as checked"; the invoice is saved and <see cref="DocumentId"/> names it.
+    /// </summary>
+    public List<string> NotKept { get; set; } = new();
+
     /// <summary>The saved invoice as <c>GET /api/documents/{id}</c> returns it.</summary>
     public DocumentDto? Document { get; set; }
 
     public List<string> Warnings { get; set; } = new();
+}
+
+/// <summary>One requested PZ line after the save, as Nexo stored its realization by the new invoice.</summary>
+public class PurchaseInvoiceRealizationDto
+{
+    public int ReceiptId { get; set; }
+    public int ReceiptLineId { get; set; }
+
+    /// <summary>The PZ line's quantity in the base unit (<c>IloscWJednostceBazowej</c>).</summary>
+    public decimal? BaseQuantity { get; set; }
+
+    /// <summary>The saved invoice lines (1-based, in order) that realize it; exactly one when it is fully realized.</summary>
+    public List<int> InvoiceLines { get; set; } = new();
+
+    /// <summary>The base-unit quantity of the invoice line that realizes only this PZ line; null otherwise.</summary>
+    public decimal? InvoicedBaseQuantity { get; set; }
+
+    /// <summary>
+    /// What its realization records hold (<c>RealizacjaPozycji.Ilosc</c> added up). Nexo creates a PZ→FZ record without a
+    /// quantity (0); a quantity other than 0 and the line's is not kept.
+    /// </summary>
+    public decimal RecordQuantity { get; set; }
 }
 
 /// <summary>One requested PZ.</summary>
@@ -102,6 +136,12 @@ public class PurchaseInvoiceLineDto
     public string? ProductSymbol { get; set; }
     public string? ProductName { get; set; }
     public decimal Quantity { get; set; }
+
+    /// <summary>
+    /// The quantity in the product's base unit (<c>IloscWJednostceBazowej</c>); a line from a PZ must equal the PZ line's.
+    /// </summary>
+    public decimal? BaseQuantity { get; set; }
+
     public string? Unit { get; set; }
     public decimal PriceNet { get; set; }
     public string? VatRate { get; set; }

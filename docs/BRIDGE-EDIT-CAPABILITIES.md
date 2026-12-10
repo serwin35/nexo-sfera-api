@@ -37,14 +37,14 @@ endpoint can check without saving (`dryRun`, `validateOnly` or `apply: false`).
 | `POST shop-sale` | FS or PA for one shop order, once per `referenceKey` | yes | no |
 | `POST advance-invoice` | Advance invoice | dynamic | no |
 | `POST vat-margin-invoice` | VAT margin invoice | dynamic | no |
-| `POST customer-order` | ZK (second, older path; skips unknown products, gap report §5) | dynamic | no |
+| `POST customer-order` | ZK (second, older path). Every line is matched to its card first; a missing product, a unit the card lacks or a field it never applied (`discountPercent`, `vatRate`, `name`, `description`, `warehouseSymbol`) refuses the whole request (`DocumentLineProducts`) | mixed | no |
 | `POST realize-orders` | FS/PA/advance invoice from ZK | dynamic | no |
-| `POST purchase-invoice` | Standalone FZ (skips unknown products, gap report §5) | dynamic | no |
+| `POST purchase-invoice` | Standalone FZ. Lines as `customer-order`: refused whole, never skipped | mixed | no |
 | `POST purchase-invoice/from-receipts` | FZ realizing saved PZ (#112) | yes | yes |
 | `POST sales-invoice-correction` | KFS (`SalesCorrectionWriter`) | yes | yes |
 | `POST receipt-return` | ZW | yes | yes |
-| `POST purchase-invoice-correction` | KFZ. Lines go through `AddCorrectionItems`, which binds to members that do not exist (`PozycjeKorygowane`, `Koryguj`, `IloscPoKorekcie`, `CenaNettoPoKorekcie`), so requested line changes are dropped | dynamic | no |
-| `PATCH {id}` | See 2.1 | dynamic | no |
+| `POST purchase-invoice-correction` | KFZ of a saved FZ: quantities, net prices, product swap (`PurchaseCorrectionWriter`, 3.5.1). Before, lines went through `AddCorrectionItems`, bound to members that do not exist, and were dropped | yes | yes |
+| `PATCH {id}` | See 2.1 (`DocumentHeaderWriter`, all or nothing, read back) | yes | yes |
 | `PUT {id}/payment-terms` | Replace the payment of FS/KFS/FZ/KFZ with one deferred payment (#106) | yes | yes |
 | `PUT {id}/dates` | **New.** FZ issue, receipt, purchase and due dates; Nexo renumbers into the corrected period | yes | yes |
 | `POST {id}/recalculate-from-gross` | Recalculate an FS from gross (its XML summary wrongly describes `associate`) | yes | yes |
@@ -52,17 +52,24 @@ endpoint can check without saving (`dryRun`, `validateOnly` or `apply: false`).
 | `POST {id}/reservations` | Release or restore reservations of a ZK | yes | yes |
 | `POST {id}/line-product` | Move one FZ line to another product card; Nexo carries it to the PZ | yes | yes |
 | `POST {id}/associations` | "Dokumenty skojarzone" | yes | yes |
-| `POST {id}/associate`, `DELETE {id}/associations/{targetId}` | Older link paths through `DokumentyPowiazane`; "assume success" (gap report §5) | dynamic | no |
+| `POST {id}/associate` | Older form of `{id}/associations` with `apply: true`: a `Skojarzenie`, read back. Only `relationType: related`; realization and correction links are Nexo's own (400). It used to add to `DokumentyPowiazane` on an entity and answer success without saving | yes | no |
+| `DELETE {id}/associations/{targetId}` | Deletes the `Skojarzenie` between the two (either way round) with `Skojarzenia().Znajdz(...).Usun()`, read back; a link Nexo keeps itself (`DokumentyPowiazane`, `DokumentyRealizujace`) is refused (400). It used to answer success without saving | yes | no |
+
+Reads that pick a document: `GET by-number/{number}` of `/api/documents`, `/api/offers` and `/api/customer-orders` compare
+the full number exactly (letter case and surrounding blanks aside, `%2F` for '/'), answer 409 with the ids when several
+documents carry it, and see only the API key's branches (`DocumentByNumber`). They used to return the first document whose
+number *contained* the one asked for (`FS 2024/07/7` could answer `FS 2024/07/77`).
 
 ### 1.2 Warehouse documents (`/api/warehouse-documents`)
 
 | Method and route | What it writes | Typed | Dry run |
 |---|---|---|---|
 | `POST wz`, `pz`, `rw`, `pw`, `mm`, `rw/from-order` | New WZ, PZ, RW, PW, MM, RW realizing a ZK | mixed | no |
-| `PATCH {id}` | See 2.4. Calls `manager.Edytuj`, which no manager has, so it cannot open a document (gap report §5) | dynamic | no |
+| `PATCH {id}` | See 2.4. Opens the document through the manager of its kind (`PrzyjeciaZewnetrzne().Znajdz` …); it used to call `manager.Edytuj`, which no manager has | yes | yes |
 | `POST {id}/receipt-date` | PZ header date back to the day its stock entered (only within the number's month) | yes | yes |
 | `POST {id}/line-product` | Move one PZ line to another card | yes | yes |
-| `POST {id}/associate` | Writes `DokumentyPowiazane` directly | dynamic | no |
+| `POST pz-correction` | KPZ of a saved PZ no FZ realizes (`PurchaseCorrectionWriter`, 3.5.1) | yes | yes |
+| `POST {id}/associate` | Writes `DokumentyPowiazane` directly, no read-back. Not changed yet: should become an alias of `POST /api/documents/{id}/associations` (follow-up) | dynamic | no |
 
 ### 1.3 Contractors and groups
 
@@ -121,11 +128,12 @@ None of them changes business data except the diagnostics pair; diagnostics answ
 
 | Field | How | Notes |
 |---|---|---|
-| Issued by (`Wystawil`, `WystawilaOsoba`), received by (`Odebral`), notes (`Uwagi`), external number (`NumerZewnetrzny`) | `PATCH /api/documents/{id}` | Dynamic. A field that fails is logged and the rest is **still saved** (200 "with some warnings"). |
-| Sale date (`DataSprzedazy`) | `PATCH` | Dynamic; works only where the member exists (`DokumentHandlowy`) [bridge]. |
-| Due date | `PATCH` `dueDate` | **Never worked**: `Dokument` has no `TerminPlatnosci` (CHANGELOG 2026-12-08, `SDK-ENTITY-REFERENCE.md`). Use `payment-terms` or, for an FZ, `dates`. |
-| Status | `PATCH` `statusId` | Any `StatusDokumentu` id is assigned without checking its document type or `Uniewazniony`, so it can cancel a document unchecked [bridge]. |
-| Description | `PATCH` | `Opis` does not exist on `Dokument`; falls back to `Tytul` [meta]. |
+| Issued by (`Wystawil`), received by (`Odebral`), notes (`Uwagi`), external number (`NumerZewnetrzny`) | `PATCH /api/documents/{id}` | Typed (`DocumentHeaderWriter`), all or nothing: every field is checked before the document is opened, then `MoznaZapisac`, one `Zapisz()` and a read-back (not kept: 500). An empty string clears a field. `validateOnly`. A field it cannot write, or does not know, refuses the request (400) instead of the old 200 "with some warnings". |
+| Issuing person (`WystawilaOsoba`) | none | `PATCH` `wystawilaOsobaId` is refused: the member is an `Osoba` [meta], and the id was looked up among contractors, so it never bound. |
+| Sale date (`DataSprzedazy`) | `PATCH` `saleDate` | ZK only, read back through `ZamowieniaOdKlientow()`. Refused (400) on sales and purchase documents and their corrections (`DokumentHandlowy`: there it is the VAT tax point, and `PATCH` has no KSeF, booking or VAT period check; an FZ has `PUT {id}/dates`) and on any other document. No caller sends it. |
+| Due date | `PATCH` `dueDate` | **Refused** (400): `Dokument` has no `TerminPlatnosci`; the term is `PlatnoscDokumentu.Termin` [meta]. Use `payment-terms` or, for an FZ, `dates`. |
+| Status | `PATCH` `statusId` | Checked on the opened copy. Refused (400): a status whose `TypyDokumentow` lacks the document's `Konfiguracja.TypDokumentu`, a cancel status (`Uniewazniony`; cancelling gets its own endpoint), a status change on a cancelled document, and a status that differs from the current one in anything but `Nazwa`, `Mnemonik`, `Opis`, `Kolejnosc` (allowlist: every other scalar member of `StatusDokumentu`, read by reflection, and the statuses it gives linked documents, read by SQL; stock and reservations go through `issue-stock`, `reservations`). The current status is accepted as is. |
+| Description | none | `PATCH` `description` is refused: `Opis` does not exist on `Dokument` [meta]; it used to overwrite the title (`Tytul`). |
 | Payment form and due date | `PUT {id}/payment-terms` | FS, KFS, FZ, KFZ; one deferred payment; refused when settled by anything else. |
 | FZ issue, receipt and purchase dates, due date, number | `PUT {id}/dates` | **New.** See section 4. |
 | FS: recalculation from gross, stock issue, warehouse date of the issue | `recalculate-from-gross`, `issue-stock` | |
@@ -137,11 +145,10 @@ None of them changes business data except the diagnostics pair; diagnostics answ
 ### 2.2 Contractors
 
 `PUT /api/customers/{id}` writes `shortName`, `fullName`, `nip`, `regon` and `allowTradeCredit` (#111, read back, "not
-kept" gives 500) and refuses every other field it receives with a 400 naming it. **PR #113** (open) adds `email`,
-`phone`, `website`, the main `address` and `isActive`, with NIP normalisation; it is referenced here, not repeated. After
-#113 the request model still holds fields nothing writes: `euTaxId`, `sun`, `contractorType`, `isOneTime`,
-`bankAccount`, `bankName`, `paymentTermSales`, `paymentTermPurchase`, `tradeCreditLimit`, the VAT flags, `documentBlock`,
-`displayMessage`, `messageText`, `notes`, `loyaltyProgramParticipant`. They are refused, not ignored.
+kept" gives 500); #113 added `email`, `phone`, `website`, the main `address` and `isActive`, with NIP normalisation.
+The card-fields PR adds the bank account, terms, credit limit, VAT settings, message, notes and flags (3.3) and
+`validateOnly`. Still refused with a 400 that gives the reason: `sun`, `contractorType`, `bankName`, `documentBlock`.
+`POST /api/customers` writes the same new fields when they differ from a new card's defaults.
 
 ### 2.3 Products
 
@@ -153,10 +160,14 @@ and variant properties have their own endpoints (1.4).
 
 ### 2.4 Warehouse documents
 
-`PATCH /api/warehouse-documents/{id}` lists `wystawil`, `wystawilaOsobaId`, `odebral`, `notes`, `externalNumber`,
-`externalDocumentDate`, `description`, but cannot open a document (`Edytuj` does not exist), and two of its members do not
-exist either (`DataDokumentuZewnetrznego`, `Opis`), so in practice nothing changes [bridge, gap report §5]. What works:
-`receipt-date` (PZ header date back to its stock date, same month) and `line-product`.
+`PATCH /api/warehouse-documents/{id}` writes `wystawil`, `odebral`, `notes` (`Uwagi`) and `externalNumber`
+(`NumerZewnetrzny`) on a WZ, PZ, RW, PW or MMW, typed and all or nothing as `PATCH /api/documents/{id}` (`validateOnly`,
+read-back, the API key's branches). It opens the document through the manager of its kind (`WydaniaZewnetrzne`,
+`PrzyjeciaZewnetrzne`, `RozchodyWewnetrzne`, `PrzychodyWewnetrzne`, `WydaniaMiedzymagazynowe`); before, it called
+`manager.Edytuj`, which none has, so every request failed. Refused (400): `externalDocumentDate` (no SDK 62 member:
+`DataDokumentuZewnetrznego` does not exist [meta]; which member holds the supplier document date on a PZ is
+[unverified]), `description` (no `Opis`), `wystawilaOsobaId` (never bound: see §2.1) and unknown fields. An MMP is not edited (404).
+Also: `receipt-date` (PZ header date back to its stock date, same month) and `line-product`.
 
 ## 3. Gaps
 
@@ -418,11 +429,48 @@ anything else.
 
 ### 3.3 Contractor card fields
 
-PR #113 adds contacts, the main address and `isActive`. Still missing after it: bank accounts, payment terms for sales and
-purchases, credit limit, EU VAT number, flags (VAT payer, agricultural producer, document block, message). SDK: the card
-is `IPodmioty.Znajdz(Podmiot)` → `IPodmiot` (`Zapisz`, `Bledy`) [meta]; each field is a `Podmiot` member
-(`docs/SDK-ENTITY-REFERENCE.md`). Recommended: extend `PUT /api/customers/{id}` field by field with the read-back of #111
-and #113. Exact members for bank accounts and terms: [unverified, not read here].
+**Done** in `PUT /api/customers/{id}` (and `POST`), typed through the card's business object (`IPodmioty.Znajdz(Podmiot)`
+→ `IPodmiot`), all or nothing, each field compared on the card before `Zapisz()` and read back in SQL after it
+(`CustomerCardFieldRules`, `CustomerCardFieldWriter`). Members are SDK 62.0.0.9537 `Podmiot` members read from the
+assembly metadata [meta]; the rules around them from the compiled code [IL] and the XML docs [doc]:
+
+| Field | Member | Rules |
+|---|---|---|
+| `bankAccount` | `PodmiotBO.DodajRachunekBankowy(numer, null)` (public on the business object class, not on `IPodmiot`) [meta], `RachunekPodstawowy` (set) [meta] | A new account is added by Nexo's own method: `Rachunki.Add`, `Aktywny`, `Numer`, `Waluta` = the system currency from the card's own unit of work (`IParametryWalutPrivate.GetWalutaSystemowa(UnitOfWork)`), the bank branch's name from the JORG directory [IL]. An existing account with the number is promoted (reactivated if inactive); nothing is deleted. Nexo makes a new main account active (`WlascicielPodstawowegoOfRachunekBankowySetting`); when a card reaches two accounts it reactivates an inactive main account and reads the main account without a null check (`RachunekOfWlascicielAdded`), so a card whose only account is not main is refused with a reason [IL]. Nexo checks the number: NRB or IBAN (`WalidujNumerRachunku`), unique on the card (`BrakUnikalnosciNumeruRachunkuBlad`), and against other contractors (`IstniejeRachunekOTymSamymNumerzeBlad`) [IL]. The bridge checks NRB/IBAN check digits first (`BankAccountNumberRules`). |
+| `paymentTermSales`, `paymentTermPurchase` | `TerminPlatnosciSprzedaz`, `TerminPlatnosciZakup` (int?) [meta] | Days: `FunkcjaWyznaczaniaTerminuPlatnosci.WyznaczTerminPlatnosciWDniach` reads them for sales / purchase documents [IL]. Bridge: 0–999. |
+| `tradeCreditLimit` | `LimitKredytuKupieckiego` (decimal?) [meta] | In the card's `WalutaLimitow`, which may be EUR: the bridge does not change it. Rights `KlienciCheckPoints` on change; < 0 refused; above 0 needs `WalutaLimitow` (`BrakWalutyLimituKredytowegoBlad`) [IL]: only on a card without one the bridge sets the system currency (id from `IParametryWalut.WalutaSystemowa`, entity from `sfera.Waluty().Dane` like the `Panstwo`/`Magazyn` lookups; accepted on the card [unverified]; any failure a 400). Two decimals. |
+| `maxCreditPaymentTerm` | `MaksymalnyTerminPlatnosciKredytu` (int?) [meta] | < 0 refused [IL]. New request field. |
+| `euTaxId`, `isEuTaxpayer` | `NIPUE`, `PodatnikUE` [meta] | An EU taxpayer needs a VATIN (`JestPodatnikiemUEWPowiazaniuZNIPUEBlad`) [IL]. The bridge sets `PodatnikUE` with the VATIN (as `POST`), refuses `false` while the card holds a VATIN. |
+| `alwaysUseEuVat`, `vatDeductible`, `agriculturalProducer` | `ZawszeStosujNIPUE`, `VatPodlegaOdliczeniu`, `ProducentRolny` [meta] | `ProducentRolny`: `VersionRuleBlad` in a product without the feature [IL]. |
+| `displayMessage`, `messageText` | `WyswietlajKomunikat`, `TekstKomunikatu` [meta] | Showing needs a text (bridge). |
+| `notes` | `Uwagi` (nvarchar 256) [meta, db] | |
+| `isOneTime` | `Jednorazowy` [meta] | |
+| `loyaltyProgramParticipant` | `UczestnikProgramuLojalnosciowego` [meta] | `true` adds the default programme when the card has none; `false` removes nothing (`PodmiotBO.UczestnikProgramuLojalnosciowegoOfPodmiotChanged`) [IL]. |
+
+Refused, with the reason in the 400:
+
+| Field | Why |
+|---|---|
+| `sun` | `Podmiot.SUN` throws "Pole jest tylko do odczytu" unless InsERT's own synchronisation sets it (`IPodmiot.SynchronizujSUN`) [IL]. |
+| `contractorType` | `RodzajKontrahenta` is "pole nieużywane" [doc]. Company ↔ person is `IPodmiot.PrzeksztalcFirmeNaOsobe` / `PrzeksztalcOsobeNaFirme` [meta], a different operation, not exposed. |
+| `bankName` | The bank of an account is a bank's card (`RachunekBankowy.PodmiotBankowy`) [meta]; choosing it by name [unverified]. A new account's name comes from InsERT's bank directory through `DodajRachunekBankowy` [IL]. |
+| `documentBlock` | `BlokadaWystawianiaDokumentow` "nie jest używane" [doc]. Nexo's sales block after the credit limit is `BlokadaObslugiKlienta` (byte?, enum `InsERT.Moria.Klienci.BlokadaObslugiKlienta`) [meta]; its values [unverified]. |
+
+`validateOnly: true` (default false) applies and checks every field, asks `MoznaZapisac` and returns the card as it
+would be saved, without saving; false gives 400 with `Bledy`, no verdict gives 500. `PUT` refuses JSON properties its
+model does not have (a misspelt `validateOnly` would otherwise save). An older bridge ignores both: check
+`customerUpdateValidateOnly: true` in `GET /api/documents/capabilities` first.
+
+Every `PUT`/`POST /api/customers` response carries `saved`: `false` = nothing was saved (every 400, 404, 409 and
+`validateOnly`), `true` = saved (200/201, or 500 "saved, but not as requested"); absent after an unexpected 500 =
+unknown.
+
+**First use on production** (nothing of this ran against a Nexo database): check `customerUpdateValidateOnly: true`;
+one card, `GET /api/customers/{id}` first (note the limits currency when sending `tradeCreditLimit`); then `PUT` with
+`validateOnly: true` and every field you mean to send; then the same `PUT` without it, **one field per call**,
+`bankAccount` and `tradeCreditLimit` first (the two with Nexo-side rules); `GET` after each and compare. Stop at the first
+answer other than 200 and read `saved`: `false` means nothing changed (fix the request); `true` means saved, but not as
+requested (fix the card in Subiekt); absent means unknown (check the card with `GET`).
 
 ### 3.4 Deleting and cancelling documents
 
@@ -437,14 +485,16 @@ dokument sprzedaży {0}.", "Nie można usunąć e-Faktury przekazanej do wysyłk
 wygenerowana e-Faktura ma nadany numer KSeF.", "Nie można unieważnić dokumentu przekazanego do wysyłki.", "Nie można
 unieważnić dokumentu.".
 
-Today: `DELETE` exists only for customers, products, ZK, production orders and associations; documents are cancelled
-only through `PATCH statusId`, unchecked.
+Today: `DELETE` exists only for customers, products, ZK, production orders and associations. `PATCH statusId` no longer
+cancels: it refuses a cancel status, a status of another document type and a status change on a cancelled document, so
+the bridge cannot cancel a document until the endpoint below exists.
 
 Recommended:
 - `DELETE /api/documents/{id}?expectedNumber=…&validateOnly=true`: typed `Znajdz`, `MoznaUsunac` + `Bledy`, refused when
   settled, booked, KSeF, corrected or linked; reports the number that becomes a gap and the VAT record that goes.
 - `POST /api/documents/{id}/cancel` `{expectedNumber, validateOnly}`: picks the type's `Uniewazniony` status itself.
-- Remove `statusId` from `PATCH` (or check the status's type and refuse `Uniewazniony` there).
+- ~~Remove `statusId` from `PATCH` (or check the status's type and refuse `Uniewazniony` there).~~ Done: `PATCH` checks
+  the type and refuses `Uniewazniony` (2.1).
 
 Whether deleting a 2024 FZ or PZ cascades to stock, payments and VAT records was not tested [unverified].
 
@@ -454,12 +504,142 @@ Whether deleting a 2024 FZ or PZ cascades to stock, payments and VAT records was
 |---|---|---|
 | KFS | Typed, dry run (`SalesCorrectionWriter`) | `KorektyDokumentowSprzedazy().UtworzKorekteFakturySprzedazy`, `IPozycjeKorektDokumentu.SprobujKorygowacPozycjeWedlugId` [doc] |
 | ZW | Typed, dry run | `UtworzZwrotDoParagonu` |
-| KFZ | **Broken**: dynamic; requested line changes are dropped (1.1) | `KorektyDokumentowZakupu().UtworzKorekteFakturyZakupu(DokumentDZ)`, same line members as KFS [doc]; KPZ for an invoiced PZ is refused by Nexo (`KorektaPrzyjeciaZewnetrznegoBO.SprawdzBlokujPowiazanyZHandlowym`) [IL, gap report] |
-| KPZ, KWZ, KRW, KPW | None | `KorektyPrzyjecZewnetrznych()`, `KorektyRozchodowWewnetrznych()`, `KorektyPrzychodowWewnetrznych()` [meta] |
+| KFZ | Typed, `validateOnly` (`PurchaseCorrectionWriter`): `POST /api/documents/purchase-invoice-correction`; only corrections outside KSeF (a KSeF correction is imported) | `KorektyDokumentowZakupu().UtworzKorekteFakturyZakupu(DokumentDZ)` [doc]; lines as KFS plus `Dodaj(Asortyment, decimal, JednostkaMiaryAsortymentu)` for a swap [doc] |
+| KPZ | Typed, `validateOnly`, only for a PZ no FZ realizes: `POST /api/warehouse-documents/pz-correction` | `KorektyPrzyjecZewnetrznych().UtworzKorektePrzyjeciaZewnetrznego(DokumentPZ)` [doc]; Nexo locks editing a KPZ linked with a purchase document (`KorektaPrzyjeciaZewnetrznegoBO.ZablokujJesliJestHandlowy`) [IL]; the bridge refuses a KPZ of any PZ linked with an FZ/KFZ |
+| KWZ, KRW, KPW | None | `KorektyRozchodowWewnetrznych()`, `KorektyPrzychodowWewnetrznych()` [meta] |
 
-Recommended: move `purchase-invoice-correction` onto a typed `PurchaseCorrectionWriter` mirroring `SalesCorrectionWriter`
-(line plan, read-back, `validateOnly`), then KPZ for un-invoiced PZ. A KFZ is a VAT document: it needs the supplier's
-correcting invoice number.
+#### 3.5.1 Purchase corrections (KFZ, KPZ)
+
+Both endpoints take the same body (`PurchaseCorrectionRequest`) and answer `PurchaseCorrectionDto`:
+
+- `originalDocumentId`: the FZ (KFZ) or PZ (KPZ). `expectedNumber`: its current number, required to save (409 when it
+  differs).
+- KFZ: `externalNumber` (the supplier's correcting invoice number), `issueDate` (its date), `receiptDate` (the day it was
+  received; the KFZ number takes its month) are required; `warehouseDate` (default `receiptDate`) dates the stock it
+  moves; `expectedGrossChange` (negative when the supplier owes us) is required to save. KPZ: `issueDate`;
+  `expectedNetChange` is required to save; the KFZ fields are refused.
+- KFZ and KSeF, one of two, required: `ksefNumber` (the supplier's correction is in KSeF) or `outsideKsefReason` (why it
+  is not, up to 500 characters, logged and echoed). Reasons that hold: a foreign supplier; a correction issued before the
+  supplier's KSeF obligation date (historical documents); a supplier exempt until 2027-01-01; a total KSeF failure. The
+  accountant confirms the list. A domestic supplier under KSeF issues the correction in KSeF even when the corrected
+  invoice was outside it, so "the original was outside KSeF" is not a reason. A correction
+  with a `ksefNumber` is **always refused**: a KFZ entered by hand carries no KSeF number for JPK, and Nexo's KSeF import
+  (which matches by KSeF number) would later make a second KFZ. The refusal says where Nexo holds the number (a document
+  with `NumerKSeFDokumentu.Numer`, an e-invoice in the KSeF buffer `DokumentElektroniczny` with its processing status;
+  other branches only counted) and points to the import (Subiekt, or `POST /api/ksef/inbox/{id}/import`; not received
+  yet: `POST /api/ksef/receive/{ksefNumber}`). `Dokument.NumerKSeFDokumentu` has a setter, but that Nexo's import would
+  then match a KFZ entered by hand is not provable from the SDK, so the bridge does not set it. Owner and accountant may
+  relax this later. With `outsideKsefReason`, an e-invoice of the supplier (`PodmiotId` or `NIPSprzedawcy`) in the KSeF
+  buffer with the same number (`NumerDokumentu`, spaces and case ignored) refuses, and so does a buffer that cannot be
+  read (fail closed). A supplier with a Polish NIP (ten digits, optionally `PL`) and a correction issued or received on or
+  after 2026-04-01 is a warning: it should be in KSeF unless exempt or KSeF failed.
+- `items[]`: `originalPositionId` with `quantityCorrection` (the change: -2 takes two back) and/or `priceNetCorrection`
+  (the net unit price after). A product swap ("korekta asortymentowa"): the replaced position goes to 0 in the same
+  request, and a line with `replacesPositionId`, `productId` or `productSymbol`, `quantityCorrection` (its quantity) and
+  `priceNetCorrection`; same unit, stock kind, VAT rate and warehouse as the replaced position, one new line per product.
+- `tolerance` (0.00–0.05: grosz rounding, not a different amount), `notes` (`Uwagi`), `validateOnly`.
+- The old dynamic shape is refused by name with the reason: `customerId`/`customerNIP` (no correction without a corrected
+  document), `correctionReason` (a purchase correction has no header reason in Nexo; per line it is a dictionary entry,
+  `PozycjaKorekty.PrzyczynaKorekty`, not set by the bridge), `dryRun` (→ `validateOnly`), `warehouseSymbol`,
+  `originalDocumentNumber`, `reserveNumber`, `refundPaymentMethodId`, `branchSymbol`, and per line `unit`,
+  `itemCorrectionReason`. The route is no longer in `customerNipNormalized`.
+
+Refused before Nexo opens anything: a document outside the key's branches (404, the one message); another type; cancelled;
+not PLN; booked (`StatusKsiegowy` 3–5); already corrected (a correction of a correction is not supported); for a KFZ, a
+KPZ on one of its receipts (`WypelnijNaPodstawieKPZ` is not supported), a supplier correction number already on another
+KFZ of the supplier, the KSeF rules above, or a warehouse day on or before Nexo's lock date (`DoSubiekt`: the stock it
+moves would be dated in a closed period); for a KPZ, a PZ linked with an FZ or KFZ (realizing or realized, or an FZ as its
+`DokumentPowiazany`) or links that cannot be read. An invoiced PZ is corrected through its invoice: Nexo locks editing a
+KPZ linked with a purchase document (`KorektaPrzyjeciaZewnetrznegoBO.ZablokujJesliJestHandlowy`, field rule
+`SprawdzBlokujPowiazanyZHandlowym`: `PodajPowiazaneDokumenty` of types `DokumentZakupu`/`KorektaDokumentuZakupu`) [IL];
+the bridge's check on the PZ's links is stricter. Also refused: the corrected document in a locked period (the date
+Nexo's lock follows for its type, `PeriodLock`, shared with `PUT {id}/dates`); dates before the corrected document's or
+after today; a position not on the document, a quantity below 0, a product symbol that is not the position's, a price
+change on a discounted line or on a document calculated from gross. Linked documents in branches the key may not see are
+counted, never named (KPZ, FZ, KFZ, existing corrections, KSeF documents).
+
+Refused after Nexo calculated the correction (nothing saved): the correction's own date in a locked period (both dates
+when the setting cannot be read for the unsaved correction); any line Nexo did not keep as asked (quantity, price, a new
+line's unit/VAT/warehouse, a line Nexo added on its own, an unrequested position changed); goods taken out that are not
+free on the warehouse day or later (`IMagazynier.IloscWolna` per product at the end of the day and with no date, the lower
+counts) or that Nexo reports missing (`IBraki`); goods a line takes out that are not left of **the delivery they came
+from** (see below); a KFZ with no VAT table, or a VAT table more than max(0.05, 0.01 × changed lines) from the sum of
+the line differences; the
+change against `expectedGrossChange`/`expectedNetChange` beyond `tolerance`; a branch other than the corrected
+document's; `MoznaZapisac` false (Nexo's messages). Anything that throws before `Zapisz()` (`Przelicz` included) answers
+400 "nothing was saved". After the save the lines are read back from the database: a difference answers 500 (`NotKept`)
+with the saved id and number. A `Zapisz()` that throws is not retried (500).
+
+The delivery check: lowering a quantity takes goods back out of the corrected line's own delivery
+(`PozycjaDokumentu.Przyjecie` of the PZ line; for a KFZ, of the PZ line the FZ line was made from,
+`PozycjeRealizowane`, or of the PZ line issued from the FZ line when the FZ was entered first, `PozycjeRealizujace` whose
+document is a PZ).
+Exactly one delivery must be found (none or several: refused, correct it in Nexo), and the quantity (base unit) must not
+exceed the lowest of: the sum over its lots (`Przyjecie.Partie`) of `IloscWolna(day, Partia, Magazyn)` at the end of the
+warehouse day and with no date (receipts up to the day, issues and reservations of any day, so the days from the
+warehouse date to today are covered), and `IloscDostepna(day, Przyjecie, Magazyn)` at the end of the day and with no
+date (what is left after every movement). Otherwise Nexo would move earlier issues of that delivery to other deliveries.
+
+Money: the expected change is compared with the document's change, the sums of Nexo's VAT table (`Dokument.TabeleVat`:
+`WartoscNetto`, `WartoscVat`, `WartoscBrutto` per rate, what the VAT register takes; `changeSource: "TabeleVat"`). The
+sum of the line differences (`linesNetChange`, `linesVatChange`, `linesGrossChange`) must agree with it to 0.05, or a
+grosz per changed line when more than five lines change (rounding per line against rounding per rate). A KPZ
+with no VAT table uses the lines (`changeSource: "lines"`).
+
+The response states, line by line, quantity, net price, net, VAT and gross before and after and the change, the document
+change and the lines' change, the change per VAT rate (VAT table), Nexo's `KwotaDoZaplaty`, the number Nexo predicts
+(`PodajPrzewidywanyNumer`, nothing reserved), for a KFZ the recognition date Nexo set (`DataUjeciaKorekty`,
+`RodzajDatyUjeciaKorekty`: the VAT period is the accountant's decision) and `outsideKsefReason`, the stock and deliveries
+checked, Nexo's messages, the booking status and the period lock, and warnings (an FZ from KSeF whose correction is said
+to be outside KSeF).
+
+**First use: protocol.** Nothing of this path has run against Nexo.
+1. One real FZ with a paper correction outside KSeF in hand (or a KSeF correction, to see the refusal and where Nexo
+   holds it): the same body with `validateOnly: true` only.
+2. A person compares `lines` (every row: `requested: false` rows must show no change), `grossChange` against
+   `linesGrossChange` and the paper, `vat` (rates and amounts as on the paper), `changeSource` (must be `TabeleVat`),
+   `amountToPay`, `number`, `recognitionDate`, `stock`, `deliveries` (the PZ and the quantity left), `shortages`,
+   `nexoMessages` and `warnings` with the paper correction, and checks in Subiekt that the FZ and its PZ are as
+   expected.
+3. Only then the same body without `validateOnly`, with `expectedNumber` and `expectedGrossChange`; then
+   `GET /api/documents/{id}` of the KFZ and of the FZ (`relatedDocuments`), and in Subiekt whether Nexo made a KPZ and on
+   which day, and that the KFZ's VAT table matches the response.
+4. The first product swap and the first KPZ the same way, each on its own document. Any surprise: stop and check in
+   Subiekt before the next one.
+
+**Not verified [unverified]:**
+- The whole write path; only the compiler checked the SDK members (62.0.0.9537), and IL/XML docs gave their meaning.
+- The product swap on an existing FZ or PZ: IL shows Nexo blocks new lines only on collective corrections
+  (`KorektaZbiorcza_BlokadaDodawaniaPozycji`) and has a message for fields locked on a line the corrected document did not
+  have (`ZablokowaneGdyNowaPozycjaNaKorekcie`, fields not named); whether a plain KFZ/KPZ accepts the line, its price
+  and keeps the replaced position's VAT rate and warehouse is not known. The read-back refuses whatever Nexo does not
+  keep.
+- Whether Nexo fills a new KFZ/KPZ with every position (as KFS does) or none; both are handled. A position Nexo did not
+  fill takes a new price through the documented `SprobujKorygowacPozycjeWedlugId(int, string, decimal?, decimal, out
+  PozycjaKorekty)` ("cena netto lub brutto" by the document's calculation; gross documents are refused); a line Nexo
+  filled itself gets `Cena.NettoPrzedRabatem` set (a second call would add a second line). The read-back checks
+  `Cena.NettoPoRabacie`.
+- `Dokument.TabeleVat` on a correction holds the change and is filled by `Przelicz()` before the save [IL]: `Przelicz`
+  writes the VAT summary into the document (`DokumentPart.PrzepiszTabeleDoDokumentu(Dokument, IZestawienieVAT)`,
+  InsERT.Moria.Logistyka), and the SDK sample `Przyklady/DaneArchiwalne/DaneArchiwalneInsertNexo.cs` (lines 565–692)
+  takes a correction's `NettoKorekta`/`VatKorekta`/`BruttoKorekta` from `TabeleVat.WartoscNetto`/`WartoscVat`/
+  `WartoscBrutto`. Not yet seen at runtime: the first `validateOnly` shows `changeSource: "TabeleVat"` and the table.
+- That a manual KFZ with `NumerKSeFDokumentu` set would be matched by Nexo's KSeF import: not provable, hence the refusal.
+- The delivery of an FZ line: through its PZ line both ways (`PozycjeRealizowane` for an FZ made from a PZ,
+  `PozycjeRealizujace` for a PZ issued from the FZ) or its own `Przyjecie`; an FZ line with no PZ line either way is
+  refused when it takes goods out, and so is any of the four stock figures that cannot be read. Lot-level `IloscWolna(DateTime?, Partia, Magazyn)` and delivery-level
+  `IloscDostepna(DateTime?, Przyjecie, Magazyn)` are documented but never ran here.
+- Whether a KFZ of an FZ realizing a PZ makes a KPZ itself on save, and on which day; the bridge states the
+  `DataMagazynowa` (with `SynchronizacjaDatyMagazynowej = Brak`) as the sales corrections do. The stock checks assume it
+  moves stock; a KFZ that moves none may be refused needlessly.
+- The day a KPZ moves stock (a warehouse document has no `DataMagazynowa`); the stock checks use its `issueDate`.
+- The sign of `KwotaDoZaplaty` on a KFZ; it is reported as Nexo holds it and only compared without sign (warning).
+- Whether `PobierzParametryKonfiguracji` answers for an unsaved correction (both dates are checked when it does not).
+- Whether a KFZ also needs a payment to save (the KFS path adds a deferred refund); a refusal would show in `nexoMessages`.
+
+Callers (read on 2026-12-09): the migrator (iluo-to-insert, main c8a98e7) uses only `sales-invoice-correction` and
+`receipt-return`; WolfFire (develop e48162056, main 84a1b102e) uses no correction endpoint; the bridge's MCP tools have
+none. No caller sends the old purchase correction shape.
 
 ## 4. What this branch adds: `PUT /api/documents/{id}/dates`
 
@@ -584,4 +764,21 @@ Whether Nexo's JPK generator takes exactly `DataWprowadzenia` was not read from 
   but never ran; whether `Znajdz()` throws on "no record" was not tested either, hence the query.
 - That `ZwolnijNumer()` on a saved document never frees the original number is read from compiled code only
   (`ObslugaNumeracji.ZwolnijNumer()` = `ZwolnijNumer(false, false, true)`), **unverified at runtime**.
+- `PATCH /api/documents/{id}` and `PATCH /api/warehouse-documents/{id}` (typed since 2026-12-09) compiled against SDK 62
+  but never ran: that `IDokumenty.Znajdz` opens every document type, that the warehouse managers' business objects are
+  `IObiektBiznesowy`, that `Konfiguracja.TypDokumentu` carries the same `TypDokumentu` flag values as
+  `StatusDokumentu.TypyDokumentow`, that a document held in Subiekt makes `Znajdz` throw (answered 400) rather than open,
+  and that `StatusDokumentuId` on the opened copy is the status the save replaces. The status allowlist is conservative:
+  two statuses that differ only in a member Nexo ignores for that document type are still refused.
+- `DELETE {id}/associations/{targetId}`: that `ISkojarzenie.Usun()` deletes at once (no `Zapisz()`); the read-back
+  decides either way.
+- The FZ and ZK line prices are still set late-bound (`Cena.NettoPrzedRabatem` …); a price that binds to no member now
+  refuses the request instead of being dropped.
+- Contractor card fields (3.3), compiled only: that EF6 translates the read-back projection
+  (`RachunekPodstawowy.Numer`, `WalutaLimitow.Symbol`); that the card from `IPodmioty.Znajdz` is a `PodmiotBO` (else
+  a new account is refused with 400); that a `Waluta` loaded through `sfera.Waluty().Dane` is accepted as the card's
+  `WalutaLimitow`; that `MoznaZapisac` on `IPodmiot` answers before a save;
+  whether `IstniejeRachunekOTymSamymNumerzeBlad` (another contractor's number) blocks the save or only warns; whether a
+  VATIN on a card that is not an EU taxpayer is refused (the docs say `NIPUE` needs `PodatnikUE`, the validator only
+  checks the reverse; the bridge always sets both).
 - Everything marked [unverified] above.

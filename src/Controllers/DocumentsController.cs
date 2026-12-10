@@ -822,6 +822,14 @@ public class DocumentsController : ControllerBase
     /// <c>documentDates</c> lists the document symbols <c>PUT {id}/dates</c> corrects (issue, receipt, purchase and due
     /// dates, renumbered by Nexo into the corrected period), and <c>documentDatesFields</c> its body fields; a bridge
     /// without them has no such endpoint (404).
+    /// <c>purchaseCorrection</c> lists the typed purchase correction endpoints (KFZ of an FZ, KPZ of a PZ no FZ realizes:
+    /// line plan, read-back, <c>validateOnly</c>) and <c>purchaseCorrectionFields</c> their body fields; a bridge without
+    /// them has the old dynamic <c>purchase-invoice-correction</c>, which drops line changes, and no KPZ endpoint.
+    /// <c>documentUpdateFields</c> and <c>warehouseDocumentUpdateFields</c> list the fields <c>PATCH /api/documents/{id}</c>
+    /// and <c>PATCH /api/warehouse-documents/{id}</c> write, all or nothing (any other field is refused); a bridge without
+    /// them saves what it can and logs the rest. <c>numberLookup</c> lists the <c>by-number</c> endpoints that match the
+    /// full number exactly and answer 409 for a number several documents carry; a bridge without it may return a document
+    /// whose number only contains the one asked for.
     /// </remarks>
     [HttpGet("capabilities")]
     public ActionResult<ApiResponse<DocumentCapabilitiesDto>> GetCapabilities()
@@ -847,11 +855,17 @@ public class DocumentsController : ControllerBase
             RequestedPayment = RequestedPaymentRules.SupportedEndpoints,
             CustomerTradeCredit = CustomerTradeCreditRules.SupportedOperations,
             CustomerUpdateFields = CustomerUpdateRules.WritableFields,
+            CustomerUpdateValidateOnly = true,
             CustomerNipNormalized = CustomerNipRules.NormalizedOperations,
             PurchaseInvoiceFromReceipts = PurchaseInvoiceFromReceiptsRules.SupportedEndpoints,
             PurchaseInvoiceFromReceiptsOptions = PurchaseInvoiceFromReceiptsRules.SupportedOptions,
             DocumentDates = DocumentDatesRules.SupportedSymbols,
-            DocumentDatesFields = DocumentDatesRules.SupportedFields
+            DocumentDatesFields = DocumentDatesRules.SupportedFields,
+            PurchaseCorrection = PurchaseCorrectionRules.SupportedEndpoints,
+            PurchaseCorrectionFields = PurchaseCorrectionRules.SupportedFields,
+            DocumentUpdateFields = DocumentHeaderRules.DocumentFields,
+            WarehouseDocumentUpdateFields = DocumentHeaderRules.WarehouseFields,
+            NumberLookup = DocumentByNumber.SupportedEndpoints
         }));
     }
 
@@ -934,347 +948,114 @@ public class DocumentsController : ControllerBase
     }
 
     /// <summary>
-    /// Update an existing document
+    /// Changes header fields of a saved document: <c>wystawil</c>, <c>odebral</c>, <c>notes</c> (<c>Uwagi</c>),
+    /// <c>externalNumber</c> (<c>NumerZewnetrzny</c>), <c>saleDate</c> (trade documents other than FZ, and ZK) and
+    /// <c>statusId</c>.
     /// </summary>
     /// <remarks>
-    /// Allows updating editable fields on a document such as:
-    /// - Wystawil (person who issued the document - text)
-    /// - WystawilaOsobaId (employee ID reference)
-    /// - Odebral (person who received - for warehouse documents)
-    /// - Notes (remarks/uwagi)
-    /// - ExternalNumber (external document number)
-    /// - DueDate (payment due date)
-    /// - SaleDate
-    /// - StatusId
-    /// - Description
-    ///
-    /// Note: Some fields may not be editable depending on document type and status.
+    /// Typed (<see cref="DocumentHeaderWriter"/>), all or nothing, in one <c>ExecuteWithLockAsync</c>: every field is
+    /// checked before the document is opened, then Nexo's own validation (<c>MoznaZapisac</c>), one <c>Zapisz()</c> and the
+    /// read-back. A field that is not sent is not touched; an empty string clears a text field. <c>validateOnly</c> checks
+    /// and saves nothing.
+    /// Refused (400, nothing saved): <c>dueDate</c> (the payment's term: <c>PUT {id}/payment-terms</c>, or
+    /// <c>PUT {id}/dates</c> for an FZ), <c>description</c> (a Nexo document has none), <c>wystawilaOsobaId</c> (never
+    /// bound), an unknown field, <c>saleDate</c> on a document without one or on an FZ (<c>PUT {id}/dates</c>), and
+    /// <c>statusId</c> of other document types, a cancel status, on a cancelled document, or one that changes what the
+    /// document does to stock (<c>issue-stock</c>, <c>reservations</c>). 404, one message for both: no such document, or
+    /// one in a branch the API key was not granted. 500: <c>Zapisz()</c> threw, or the document was saved without a
+    /// requested value (read it before retrying).
     /// </remarks>
     [HttpPatch("{id}")]
     [ProducesResponseType(typeof(ApiResponse<DocumentDto>), StatusCodes.Status200OK)]
-    [ProducesResponseType(typeof(ApiResponse<DocumentDto>), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ApiResponse<DocumentDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<DocumentDto>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<DocumentDto>), StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<ApiResponse<DocumentDto>>> UpdateDocument(int id, [FromBody] UpdateDocumentRequest request)
     {
+        var invalid = DocumentHeaderRules.CheckRequest(request);
+        if (invalid.Count > 0)
+        {
+            return BadRequest(ApiResponse<DocumentDto>.Error("Document not changed; nothing was saved", invalid));
+        }
+
+        var grantedBranches = RequestBranch.Granted(User);
+        DocumentHeaderWriter.Outcome<DocumentDto> outcome;
         try
         {
-            var result = await _sferaService.ExecuteWithLockAsync<(bool Success, DocumentDto? Data, string Message, List<string> Errors)>(() =>
-            {
-                var dokumentyManager = _sferaService.GetManager("Dokumenty");
-                if (dokumentyManager == null)
-                {
-                    return (false, null, "Failed to get Dokumenty manager", new List<string>());
-                }
-
-                // Find the document
-                dynamic? encja = DynamicPropertyHelper.FindById(dokumentyManager, id);
-
-                if (encja == null)
-                {
-                    return (false, null, $"Document with ID {id} not found", new List<string>());
-                }
-
-                // Open for editing: the business object of the saved document (IDokumenty.Znajdz). The manager has no
-                // Edytuj, so this endpoint never worked before.
-                dynamic dokument;
-                try
-                {
-                    dokument = SavedSalesDocuments.Open(_sferaService.GetSfera(), id)
-                        ?? throw new InvalidOperationException($"Document with ID {id} not found");
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Failed to open document {Id} for editing", id);
-                    return (false, null, $"Cannot edit document: {ex.Message}", new List<string> { ex.Message });
-                }
-
-                // Disposing the business object unsaved discards its changes.
-                using var openedDocument = dokument as IDisposable;
-                var updateErrors = new List<string>();
-
-                // Update Wystawil (text field - person who issued)
-                if (request.Wystawil != null)
-                {
-                    try
-                    {
-                        dokument.Dane.Wystawil = request.Wystawil;
-                        _logger.LogInformation("Updated Wystawil to: {Value}", request.Wystawil);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(ex, "Failed to set Wystawil");
-                        updateErrors.Add($"Failed to update Wystawil: {ex.Message}");
-                    }
-                }
-
-                // Update WystawilaOsobaId (employee reference)
-                if (request.WystawilaOsobaId.HasValue)
-                {
-                    try
-                    {
-                        // First, get the Pracownik (employee) by ID
-                        var pracownicyManager = _sferaService.GetManager("Pracownicy");
-                        if (pracownicyManager != null)
-                        {
-                            dynamic? pracownik = DynamicPropertyHelper.FindById(pracownicyManager, request.WystawilaOsobaId.Value);
-
-                            if (pracownik != null)
-                            {
-                                dokument.Dane.WystawilaOsoba = pracownik;
-                                _logger.LogInformation("Updated WystawilaOsoba to employee ID: {Id}", request.WystawilaOsobaId.Value);
-                            }
-                            else
-                            {
-                                updateErrors.Add($"Employee with ID {request.WystawilaOsobaId.Value} not found");
-                            }
-                        }
-                        else
-                        {
-                            updateErrors.Add("Cannot access Pracownicy manager");
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(ex, "Failed to set WystawilaOsoba");
-                        updateErrors.Add($"Failed to update WystawilaOsoba: {ex.Message}");
-                    }
-                }
-
-                // Update Odebral (person who received)
-                if (request.Odebral != null)
-                {
-                    try
-                    {
-                        if (!DynamicPropertyHelper.TrySetProperty(dokument.Dane, "Odebral", request.Odebral))
-                        {
-                            DynamicPropertyHelper.TrySetProperty(dokument.Dane, "Odebral", request.Odebral);
-                        }
-                        _logger.LogInformation("Updated Odebral to: {Value}", request.Odebral);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(ex, "Failed to set Odebral");
-                        updateErrors.Add($"Failed to update Odebral: {ex.Message}");
-                    }
-                }
-
-                // Update Notes/Uwagi
-                if (request.Notes != null)
-                {
-                    try
-                    {
-                        dokument.Dane.Uwagi = request.Notes;
-                        _logger.LogInformation("Updated Notes");
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(ex, "Failed to set Notes");
-                        updateErrors.Add($"Failed to update Notes: {ex.Message}");
-                    }
-                }
-
-                // Update ExternalNumber
-                if (request.ExternalNumber != null)
-                {
-                    try
-                    {
-                        if (!DynamicPropertyHelper.TrySetProperty(dokument.Dane, "NumerZewnetrzny", request.ExternalNumber))
-                        {
-                            DynamicPropertyHelper.TrySetProperty(dokument.Dane, "NumerOryginalny", request.ExternalNumber);
-                        }
-                        _logger.LogInformation("Updated ExternalNumber to: {Value}", request.ExternalNumber);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(ex, "Failed to set ExternalNumber");
-                        updateErrors.Add($"Failed to update ExternalNumber: {ex.Message}");
-                    }
-                }
-
-                // Update DueDate
-                if (request.DueDate.HasValue)
-                {
-                    try
-                    {
-                        if (!DynamicPropertyHelper.TrySetProperty(dokument.Dane, "TerminPlatnosci", request.DueDate.Value))
-                        {
-                            DynamicPropertyHelper.TrySetProperty(dokument.Dane, "DataPlatnosci", request.DueDate.Value);
-                        }
-                        _logger.LogInformation("Updated DueDate to: {Value}", request.DueDate.Value);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(ex, "Failed to set DueDate");
-                        updateErrors.Add($"Failed to update DueDate: {ex.Message}");
-                    }
-                }
-
-                // Update SaleDate
-                if (request.SaleDate.HasValue)
-                {
-                    try
-                    {
-                        if (!DynamicPropertyHelper.TrySetProperty(dokument.Dane, "DataSprzedazy", request.SaleDate.Value))
-                        {
-                            DynamicPropertyHelper.TrySetProperty(dokument.Dane, "DataOperacji", request.SaleDate.Value);
-                        }
-                        _logger.LogInformation("Updated SaleDate to: {Value}", request.SaleDate.Value);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(ex, "Failed to set SaleDate");
-                        updateErrors.Add($"Failed to update SaleDate: {ex.Message}");
-                    }
-                }
-
-                // Update StatusId
-                if (request.StatusId.HasValue)
-                {
-                    try
-                    {
-                        // Get status from dictionary
-                        var statusyManager = _sferaService.GetManager("StatusyDokumentow");
-                        if (statusyManager != null)
-                        {
-                            dynamic? status = DynamicPropertyHelper.FindById(statusyManager, request.StatusId.Value);
-
-                            if (status != null)
-                            {
-                                dokument.Dane.StatusDokumentu = status;
-                                _logger.LogInformation("Updated StatusId to: {Value}", request.StatusId.Value);
-                            }
-                            else
-                            {
-                                updateErrors.Add($"Status with ID {request.StatusId.Value} not found");
-                            }
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(ex, "Failed to set Status");
-                        updateErrors.Add($"Failed to update Status: {ex.Message}");
-                    }
-                }
-
-                // Update Description
-                if (request.Description != null)
-                {
-                    try
-                    {
-                        if (!DynamicPropertyHelper.TrySetProperty(dokument.Dane, "Opis", request.Description))
-                        {
-                            DynamicPropertyHelper.TrySetProperty(dokument.Dane, "Tytul", request.Description);
-                        }
-                        _logger.LogInformation("Updated Description");
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(ex, "Failed to set Description");
-                        updateErrors.Add($"Failed to update Description: {ex.Message}");
-                    }
-                }
-
-                // Save the document
-                try
-                {
-                    bool saved = (bool)dokument.Zapisz();
-                    if (!saved)
-                    {
-                        // Try to get validation errors
-                        var errors = GetBusinessObjectErrors(dokument);
-                        if (errors.Any())
-                        {
-                            updateErrors.AddRange(errors);
-                        }
-                        return (false, null, "Failed to save document changes", updateErrors);
-                    }
-
-                    _logger.LogInformation("Successfully updated document {Id}", id);
-
-                    // Return updated document
-                    var updatedDto = MapDocumentToDto(dokument.Dane);
-                    return (true, updatedDto, "Document updated successfully", updateErrors);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Error saving document {Id}", id);
-                    updateErrors.Add(ex.Message);
-                    return (false, null, $"Error saving document: {ex.Message}", updateErrors);
-                }
-            });
-
-            if (!result.Success)
-            {
-                if (result.Message.Contains("not found"))
-                {
-                    return NotFound(ApiResponse<DocumentDto>.Error(result.Message, result.Errors));
-                }
-                return BadRequest(ApiResponse<DocumentDto>.Error(result.Message, result.Errors));
-            }
-
-            var response = ApiResponse<DocumentDto>.Ok(result.Data!, result.Message);
-            if (result.Errors.Any())
-            {
-                // Include warnings in response
-                response = new ApiResponse<DocumentDto>
-                {
-                    Success = true,
-                    Data = result.Data,
-                    Message = result.Message + " (with some warnings)",
-                    Errors = result.Errors
-                };
-            }
-            return Ok(response);
+            outcome = await _sferaService.ExecuteWithLockAsync(() =>
+                DocumentHeaderWriter.UpdateDocument(_sferaService.GetSfera(), id, request, grantedBranches,
+                    header => (DocumentDto)MapDocumentToDto(header), _logger));
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error updating document {Id}", id);
-            return StatusCode(500, ApiResponse<DocumentDto>.Error("Error updating document", new List<string> { ex.Message }));
+            _logger.LogError(ex, "[DocumentHeader] {Id}: failed", id);
+            return StatusCode(500, ApiResponse<DocumentDto>.Error(request.ValidateOnly
+                ? "Checking the change failed; nothing was saved"
+                : $"Updating the document failed; read GET /api/documents/{id} before trying again"));
         }
+
+        return HeaderResponse(outcome);
+    }
+
+    /// <summary>The HTTP answer of a <see cref="DocumentHeaderWriter"/> outcome.</summary>
+    internal ActionResult<ApiResponse<T>> HeaderResponse<T>(DocumentHeaderWriter.Outcome<T> outcome)
+    {
+        var response = new ApiResponse<T>
+        {
+            Success = outcome.Status == DocumentHeaderWriter.Status.Ok,
+            Data = outcome.Data,
+            Message = outcome.Message,
+            Errors = outcome.Errors,
+        };
+        return outcome.Status switch
+        {
+            DocumentHeaderWriter.Status.Ok => Ok(response),
+            DocumentHeaderWriter.Status.NotFound => NotFound(response),
+            DocumentHeaderWriter.Status.SaveFailed => StatusCode(500, response),
+            _ => BadRequest(response),
+        };
     }
 
     /// <summary>
-    /// Get document by number
+    /// The document whose full number (<c>NumerWewnetrzny.PelnaSygnatura</c>) is <paramref name="number"/>.
     /// </summary>
+    /// <remarks>
+    /// Exact (<see cref="DocumentByNumber"/>): letter case and surrounding blanks are ignored, nothing else, so
+    /// <c>FS 2024/07/7</c> never answers <c>FS 2024/07/77</c>. Send '/' as <c>%2F</c> (<c>FS%202024%2F07%2F7</c>). 404: no
+    /// document of the API key's branches has that number. 409: several do (their ids are listed; read the one you mean by
+    /// id).
+    /// </remarks>
     [HttpGet("by-number/{number}")]
+    [ProducesResponseType(typeof(ApiResponse<DocumentDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<DocumentDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<DocumentDto>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<DocumentDto>), StatusCodes.Status409Conflict)]
     public async Task<ActionResult<ApiResponse<DocumentDto>>> GetDocumentByNumber(string number)
     {
+        var normalized = DocumentByNumber.Normalize(number);
+        if (normalized == null)
+        {
+            return BadRequest(ApiResponse<DocumentDto>.Error(DocumentByNumber.Blank));
+        }
+
+        var grantedBranches = RequestBranch.Granted(User);
         try
         {
-            var result = await _sferaService.ExecuteWithLockAsync<(bool ManagerMissing, DocumentDto? Dto)>(() =>
+            var result = await _sferaService.ExecuteWithLockAsync(() =>
             {
-                var dokumentyManager = _sferaService.GetManager("Dokumenty");
-                if (dokumentyManager == null)
-                    return (true, null);
-
-                dynamic? dokument = null;
-                foreach (var d in DynamicPropertyHelper.SafeGetAll((object)dokumentyManager))
-                {
-                    var fullNum = DynamicPropertyHelper.GetString(d, "NumerWewnetrzny", "PelnaSygnatura");
-                    if (fullNum != null && fullNum.Contains(number))
-                    {
-                        dokument = d;
-                        break;
-                    }
-                }
-
-                if (dokument == null)
-                    return (false, null);
-
-                return (false, (DocumentDto?)MapDocumentToDto(dokument));
+                var found = DocumentByNumber.Find(_sferaService.GetSfera(), DocumentByNumber.Kind.Document, normalized);
+                var lookup = DocumentByNumber.Decide(normalized, found.Select(DocumentByNumber.CandidateOf), grantedBranches);
+                DocumentDto? dto = lookup.Status == DocumentByNumber.Status.Found
+                    ? (DocumentDto)MapDocumentToDto(found.First(d => d.Id == lookup.Id))
+                    : null;
+                return (lookup, dto);
             });
 
-            if (result.ManagerMissing)
-                return StatusCode(500, ApiResponse<DocumentDto>.Error("Failed to get Dokumenty manager"));
-
-            if (result.Dto == null)
-                return NotFound(ApiResponse<DocumentDto>.Error($"Document with number {number} not found"));
-
-            return Ok(ApiResponse<DocumentDto>.Ok(result.Dto));
+            return DocumentByNumber.Answer(result.lookup, DocumentByNumber.Kind.Document, normalized, result.dto);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error getting document by number {Number}", number);
+            _logger.LogError(ex, "Error getting document by number {Number}", normalized);
             return StatusCode(500, ApiResponse<DocumentDto>.Error("Error retrieving document", new List<string> { ex.Message }));
         }
     }
@@ -3140,9 +2921,23 @@ public class DocumentsController : ControllerBase
                 return BadRequest(ApiResponse<DocumentDto>.Error(ExplicitDocumentNumber.Unsupported, new List<string> { ExplicitDocumentNumber.Unsupported }));
             }
 
+            // Every line is checked and matched to its card before anything is created (DocumentLineProducts).
+            var invalidLines = DocumentLineProducts.CheckRequest(request.Items, "POST /api/documents/customer-order");
+            if (invalidLines.Count > 0)
+            {
+                return BadRequest(ApiResponse<DocumentDto>.Error("Customer order not created; nothing was saved", invalidLines));
+            }
+
             // Use thread-safe execution - EF6 is NOT thread-safe
             var result = await _sferaService.ExecuteWithLockAsync<(bool Success, DocumentDto? Data, string Message, List<string> Errors)>(() =>
             {
+                var lineErrors = new List<string>();
+                var lines = DocumentLineProducts.Resolve(_sferaService.GetSfera(), request.Items, lineErrors);
+                if (lines == null)
+                {
+                    return (false, null, "Customer order not created: not every line has a product; nothing was saved", lineErrors);
+                }
+
                 var zamowieniaManager = _sferaService.GetManager("ZamowieniaOdKlientow");
                 if (zamowieniaManager == null)
                 {
@@ -3207,9 +3002,12 @@ public class DocumentsController : ControllerBase
 
                     // CRITICAL: Reserve number AFTER setting dates - number depends on date
                     // Only if ReserveNumber flag is true - otherwise number is auto-assigned during Zapisz()
+                    // Given back on every way out but a save, an exception included (NumberReservation).
+                    using var reservation = new NumberReservation(() => ReleaseReservedNumber((object)zamowienie, "ZK"));
                     if (request.ReserveNumber)
                     {
                         zamowienie.ZarezerwujNumer();
+                        reservation.Reserved();
                         _logger.LogInformation("Reserved customer order number: {Number}", (string?)zamowienie.PodajPodgladNumeru()?.ToString() ?? "");
                     }
                     else
@@ -3227,8 +3025,12 @@ public class DocumentsController : ControllerBase
                         _logger.LogInformation("Skipping notes for {DocumentType}", request.Type);
                     }
 
-                    // Add items using product ID
-                    AddItemsToDocumentById(zamowienie, request.Items);
+                    // Add the matched lines; one Nexo does not take aborts the order unsaved
+                    var addErrors = AddItemsToDocumentById(zamowienie, lines);
+                    if (addErrors.Count > 0)
+                    {
+                        return (false, null, "Customer order not created: not every line could be added; nothing was saved", addErrors);
+                    }
 
                     if (RequestBranch.Check(branch, (object)dane, RequestBranch.Kind.CustomerOrder, "before Zapisz()", _logger) is { } saveBranchRefusal)
                     {
@@ -3237,6 +3039,7 @@ public class DocumentsController : ControllerBase
 
                     if ((bool)zamowienie.Zapisz())
                     {
+                        reservation.Saved();
                         string docNumber = zamowienie.PodajPodgladNumeru()?.ToString() ?? "";
                         int docId = (int)zamowienie.Dokument.Id;
                         _logger.LogInformation("Created customer order {Number}, Id={Id}", docNumber, docId);
@@ -3307,9 +3110,23 @@ public class DocumentsController : ControllerBase
                 return BadRequest(ApiResponse<DocumentDto>.Error(ExplicitDocumentNumber.Unsupported, new List<string> { ExplicitDocumentNumber.Unsupported }));
             }
 
+            // Every line is checked and matched to its card before anything is created (DocumentLineProducts).
+            var invalidLines = DocumentLineProducts.CheckRequest(request.Items, "POST /api/documents/purchase-invoice");
+            if (invalidLines.Count > 0)
+            {
+                return BadRequest(ApiResponse<DocumentDto>.Error("Purchase invoice not created; nothing was saved", invalidLines));
+            }
+
             // Use thread-safe execution - EF6 is NOT thread-safe
             var result = await _sferaService.ExecuteWithLockAsync<(bool Success, DocumentDto? Data, string Message, List<string> Errors)>(() =>
             {
+                var lineErrors = new List<string>();
+                var lines = DocumentLineProducts.Resolve(_sferaService.GetSfera(), request.Items, lineErrors);
+                if (lines == null)
+                {
+                    return (false, null, "Purchase invoice not created: not every line has a product; nothing was saved", lineErrors);
+                }
+
                 var dokumentyZakupu = _sferaService.GetManager("DokumentyZakupu");
                 if (dokumentyZakupu == null)
                 {
@@ -3372,9 +3189,12 @@ public class DocumentsController : ControllerBase
 
                     // Reserve number AFTER setting date (number depends on date!)
                     // Only if ReserveNumber flag is true - otherwise number is auto-assigned during Zapisz()
+                    // Given back on every way out but a save, an exception included (NumberReservation).
+                    using var reservation = new NumberReservation(() => ReleaseReservedNumber((object)faktura, "FZ"));
                     if (request.ReserveNumber)
                     {
                         faktura.ZarezerwujNumer();
+                        reservation.Reserved();
                         _logger.LogInformation("Reserved purchase invoice number: {Number}", (string?)faktura.PodajPodgladNumeru()?.ToString() ?? "");
                     }
                     else
@@ -3392,8 +3212,12 @@ public class DocumentsController : ControllerBase
                         _logger.LogInformation("Skipping notes for {DocumentType}", request.Type);
                     }
 
-                    // Add items using product ID
-                    AddItemsToDocumentById(faktura, request.Items);
+                    // Add the matched lines; one Nexo does not take aborts the invoice unsaved
+                    var addErrors = AddItemsToDocumentById(faktura, lines);
+                    if (addErrors.Count > 0)
+                    {
+                        return (false, null, "Purchase invoice not created: not every line could be added; nothing was saved", addErrors);
+                    }
 
                     if (RequestBranch.Check(branch, (object)dane, RequestBranch.Kind.PurchaseInvoice, "before Zapisz()", _logger) is { } saveBranchRefusal)
                     {
@@ -3402,6 +3226,7 @@ public class DocumentsController : ControllerBase
 
                     if ((bool)faktura.Zapisz())
                     {
+                        reservation.Saved();
                         string docNumber = faktura.PodajPodgladNumeru()?.ToString() ?? "";
                         int docId = (int)faktura.Dokument.Id;
                         _logger.LogInformation("Created purchase invoice {Number}, Id={Id}", docNumber, docId);
@@ -3456,7 +3281,9 @@ public class DocumentsController : ControllerBase
     /// runs before <c>Zapisz()</c>: 400 with nothing saved, 404 for a PZ that is missing or outside the API key's branches.
     /// With <c>validateOnly</c> the filled invoice (lines, totals, payment, the number Nexo predicts for it now) comes back
     /// with 200 and nothing is saved or reserved; a save returns 201 with the invoice as <c>GET /api/documents/{id}</c> shows
-    /// it, and a read-back that fails after the save becomes a warning, never an error without the id.
+    /// it. After the save the realization is read back in SQL (<c>savedRealization</c>): a requested PZ line the saved
+    /// invoice does not realize in full, or a realization that cannot be read back, is 500 with <c>notKept</c> and the
+    /// saved invoice's id (check it in Subiekt before going on); other read-backs that fail become warnings.
     /// </para>
     /// </remarks>
     [HttpPost("purchase-invoice/from-receipts")]
@@ -3464,6 +3291,7 @@ public class DocumentsController : ControllerBase
     [ProducesResponseType(typeof(ApiResponse<PurchaseInvoiceFromReceiptsDto>), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ApiResponse<PurchaseInvoiceFromReceiptsDto>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<PurchaseInvoiceFromReceiptsDto>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseInvoiceFromReceiptsDto>), StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<ApiResponse<PurchaseInvoiceFromReceiptsDto>>> CreatePurchaseInvoiceFromReceipts(
         [FromBody] PurchaseInvoiceFromReceiptsRequest request)
     {
@@ -3506,7 +3334,8 @@ public class DocumentsController : ControllerBase
                 : "Creating the purchase invoice failed; read the receipts (GET /api/documents/{id}, relatedDocuments) before trying again"));
         }
 
-        if (outcome.Status == PurchaseInvoiceFromReceipts.Status.Ok && outcome.Result is { Saved: true, DocumentId: int savedId })
+        if ((outcome.Status is PurchaseInvoiceFromReceipts.Status.Ok or PurchaseInvoiceFromReceipts.Status.NotKept)
+            && outcome.Result is { Saved: true, DocumentId: int savedId })
         {
             try
             {
@@ -3549,7 +3378,7 @@ public class DocumentsController : ControllerBase
                 CreatedAtAction(nameof(GetDocument), new { id }, response),
             PurchaseInvoiceFromReceipts.Status.Ok => Ok(response),
             PurchaseInvoiceFromReceipts.Status.NotFound => NotFound(response),
-            PurchaseInvoiceFromReceipts.Status.SaveFailed => StatusCode(500, response),
+            PurchaseInvoiceFromReceipts.Status.SaveFailed or PurchaseInvoiceFromReceipts.Status.NotKept => StatusCode(500, response),
             _ => BadRequest(response),
         };
     }
@@ -3687,136 +3516,89 @@ public class DocumentsController : ControllerBase
     }
 
     /// <summary>
-    /// Create a purchase invoice correction (Korekta faktury zakupu)
+    /// Corrects a saved purchase invoice (KFZ of an FZ): quantities and net prices of named positions, and a product swap
+    /// (a position taken to 0 and a new line of another product). Typed, all or nothing, read back before and after the
+    /// save; <c>validateOnly</c> checks everything and lets Nexo calculate the correction without saving it.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The request needs the supplier's correcting invoice number and dates (<c>externalNumber</c>, <c>issueDate</c>,
+    /// <c>receiptDate</c>) and whether it is in KSeF: a correction with a <c>ksefNumber</c> is refused and imported from
+    /// KSeF instead (a KFZ entered by hand has no KSeF number for JPK, and a later import would duplicate it); one outside
+    /// KSeF states <c>outsideKsefReason</c>. Saving also needs the FZ's current number (<c>expectedNumber</c>, 409 when it
+    /// differs) and the gross change on the supplier's correction (<c>expectedGrossChange</c>, against Nexo's VAT table,
+    /// within <c>tolerance</c> of at most 0.05). Refused before Nexo: an FZ outside the key's branches (404), cancelled, not
+    /// in PLN, booked (<c>StatusKsiegowy</c> 3–5), in a locked period, already corrected, or whose receipt has a KPZ; a
+    /// correction or warehouse date in a locked period; a supplier correction number already in Nexo or in its KSeF
+    /// buffer; goods taken out that are not free on the warehouse day or no longer left of their delivery; a price change
+    /// on a discounted line or a document calculated from gross.
+    /// </para>
+    /// <para>
+    /// The fields of the old dynamic shape it cannot apply are refused by name (<c>customerId</c>, <c>customerNIP</c>,
+    /// <c>correctionReason</c>, <c>dryRun</c>, <c>unit</c>, ...): a correction without a corrected FZ is no longer made here.
+    /// The product swap is [unverified] on a real FZ (docs/BRIDGE-EDIT-CAPABILITIES.md §3.5): run <c>validateOnly</c> first.
+    /// </para>
+    /// </remarks>
     [HttpPost("purchase-invoice-correction")]
-    public async Task<ActionResult<ApiResponse<CorrectionDto>>> CreatePurchaseInvoiceCorrection([FromBody] CreateCorrectionRequest request)
+    [ProducesResponseType(typeof(ApiResponse<PurchaseCorrectionDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseCorrectionDto>), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseCorrectionDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseCorrectionDto>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseCorrectionDto>), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseCorrectionDto>), StatusCodes.Status500InternalServerError)]
+    public async Task<ActionResult<ApiResponse<PurchaseCorrectionDto>>> CreatePurchaseInvoiceCorrection([FromBody] PurchaseCorrectionRequest request) =>
+        await CreatePurchaseCorrection(PurchaseCorrectionRules.Kind.InvoiceCorrection, request, _sferaService, _logger, this);
+
+    /// <summary>
+    /// Shared by <c>POST /api/documents/purchase-invoice-correction</c> (KFZ) and
+    /// <c>POST /api/warehouse-documents/pz-correction</c> (KPZ): request checks, the writer on the SDK thread, and the status.
+    /// </summary>
+    internal static async Task<ActionResult<ApiResponse<PurchaseCorrectionDto>>> CreatePurchaseCorrection(
+        PurchaseCorrectionRules.Kind kind,
+        PurchaseCorrectionRequest request,
+        ISferaService sferaService,
+        ILogger logger,
+        ControllerBase controller)
     {
-        if (request.DryRun)
+        var tag = PurchaseCorrectionRules.Tag(kind);
+        var invalid = PurchaseCorrectionRules.CheckRequest(request, kind, DateTime.Today);
+        if (invalid.Count > 0)
         {
-            return BadRequest(ApiResponse<CorrectionDto>.Error(SalesCorrectionWriter.DryRunNeedsOriginal,
-                new List<string> { SalesCorrectionWriter.DryRunNeedsOriginal }));
+            return controller.BadRequest(ApiResponse<PurchaseCorrectionDto>.Error($"Invalid {tag} request; nothing was saved", invalid));
         }
 
-        // The request model required a reason before #67; this endpoint has no typed path, so it still does.
-        if (SalesCorrectionWriter.MissingReason(request) is { } missingReason)
-        {
-            return BadRequest(ApiResponse<CorrectionDto>.Error(missingReason, new List<string> { missingReason }));
-        }
-
+        var grantedBranches = RequestBranch.Granted(controller.User);
+        PurchaseCorrectionWriter.Outcome outcome;
         try
         {
-            var result = await _sferaService.ExecuteWithLockAsync<(bool Success, bool NotFound, CorrectionDto? Data, string Message, List<string> Errors)>(() =>
-            {
-                var korektyManager = _sferaService.GetManager("KorektyDokumentowZakupu");
-                if (korektyManager == null)
-                {
-                    return (false, false, null, "Failed to get KorektyDokumentowZakupu manager", new List<string>());
-                }
-
-                dynamic korekta;
-                dynamic? corrected = null;
-
-                if (request.OriginalDocumentId.HasValue)
-                {
-                    var dokumentyZakupu = _sferaService.GetManager("DokumentyZakupu");
-                    if (dokumentyZakupu == null)
-                    {
-                        return (false, false, null, "Failed to get DokumentyZakupu manager", new List<string>());
-                    }
-
-                    dynamic? oryginal = DynamicPropertyHelper.FindById(dokumentyZakupu, request.OriginalDocumentId.Value);
-
-                    if (oryginal == null)
-                    {
-                        return (false, true, null, $"Original document with ID {request.OriginalDocumentId} not found", new List<string>());
-                    }
-
-                    korekta = korektyManager.UtworzKorekteFakturyZakupu(oryginal);
-                    corrected = oryginal;
-                }
-                else
-                {
-                    korekta = korektyManager.UtworzKorekteFakturyZakupu();
-                    if (SetCustomerOnDocument((object)korekta.Dane, request.CustomerId, request.CustomerNIP) is { } supplierRefusal)
-                    {
-                        return (false, false, null, supplierRefusal, new List<string> { supplierRefusal });
-                    }
-                }
-
-                dynamic dane = korekta.Dane;
-
-                if (!string.IsNullOrEmpty(request.CorrectionReason))
-                {
-                    dane.PrzyczynaKorekty = request.CorrectionReason;
-                }
-
-                // Set notes (skip for invoices and receipts to avoid "Import ILUO" remarks)
-                if (!string.IsNullOrEmpty(request.Notes) && !ShouldSkipImportRemarks(DocumentType.PurchaseInvoiceCorrection))
-                {
-                    dane.Uwagi = request.Notes;
-                }
-                else if (!string.IsNullOrEmpty(request.Notes))
-                {
-                    _logger.LogInformation("Skipping notes for PurchaseInvoiceCorrection");
-                }
-
-                if (request.IssueDate.HasValue)
-                {
-                    if (!DynamicPropertyHelper.TrySetProperty(dane, "DataWydaniaWystawienia", request.IssueDate.Value))
-                    {
-                        DynamicPropertyHelper.TrySetProperty(dane, "DataWystawienia", request.IssueDate.Value);
-                    }
-                }
-
-                // Add correction items
-                AddCorrectionItems(korekta, request.Items, usePurchaseUnit: true);
-
-                // Nexo puts the correction in the corrected invoice's branch (DokumentPart.PrzepiszDoKorekty); anywhere else refuses it.
-                if (RequestBranch.CheckInherited((object)dane, (object?)corrected, "purchase invoice correction") is { } branchRefusal)
-                {
-                    return (false, false, null, branchRefusal, new List<string> { branchRefusal });
-                }
-
-                if ((bool)korekta.Zapisz())
-                {
-                    string? fullNumber = DynamicPropertyHelper.GetString(dane, "NumerWewnetrzny", "PelnaSygnatura");
-                    _logger.LogInformation("Created purchase invoice correction {Number}", fullNumber);
-
-                    return (true, false, MapPurchaseCorrectionToDto(dane), "Purchase invoice correction created successfully", new List<string>());
-                }
-                else
-                {
-                    var errors = GetBusinessObjectErrors(korekta);
-                    return (false, false, null, "Failed to create purchase invoice correction", errors);
-                }
-            });
-
-            if (result.NotFound)
-            {
-                return NotFound(ApiResponse<CorrectionDto>.Error(result.Message));
-            }
-            else if (result.Success)
-            {
-                return CreatedAtAction(
-                    nameof(GetDocument),
-                    new { id = result.Data!.Id },
-                    ApiResponse<CorrectionDto>.Ok(result.Data, result.Message));
-            }
-            else if (result.Errors.Any())
-            {
-                return BadRequest(ApiResponse<CorrectionDto>.Error(result.Message, result.Errors));
-            }
-            else
-            {
-                return StatusCode(500, ApiResponse<CorrectionDto>.Error(result.Message));
-            }
+            outcome = await sferaService.ExecuteWithLockAsync(() =>
+                PurchaseCorrectionWriter.Create(sferaService.GetSfera(), kind, request, grantedBranches, logger));
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error creating purchase invoice correction");
-            return StatusCode(500, ApiResponse<CorrectionDto>.Error("Error creating purchase invoice correction", new List<string> { ex.Message }));
+            logger.LogError(ex, "[{Tag}] Correction of {Id} failed", tag, request.OriginalDocumentId);
+            return controller.StatusCode(500, ApiResponse<PurchaseCorrectionDto>.Error(request.ValidateOnly
+                ? $"Checking the {tag} failed; nothing was saved"
+                : $"Creating the {tag} failed; read GET /api/documents/{request.OriginalDocumentId} (relatedDocuments) before trying again"));
         }
+
+        var response = new ApiResponse<PurchaseCorrectionDto>
+        {
+            Success = outcome.Status == PurchaseCorrectionWriter.Status.Ok,
+            Data = outcome.Result,
+            Message = outcome.Message,
+            Errors = outcome.Errors,
+        };
+        return outcome.Status switch
+        {
+            PurchaseCorrectionWriter.Status.Ok when outcome.Result is { Saved: true, DocumentId: int savedId } =>
+                controller.CreatedAtAction(nameof(GetDocument), "Documents", new { id = savedId }, response),
+            PurchaseCorrectionWriter.Status.Ok => controller.Ok(response),
+            PurchaseCorrectionWriter.Status.NotFound => controller.NotFound(response),
+            PurchaseCorrectionWriter.Status.NotAsExpected => controller.Conflict(response),
+            PurchaseCorrectionWriter.Status.SaveFailed or PurchaseCorrectionWriter.Status.NotKept => controller.StatusCode(500, response),
+            _ => controller.BadRequest(response),
+        };
     }
 
     /// <summary>
@@ -5388,149 +5170,118 @@ public class DocumentsController : ControllerBase
     }
 
     /// <summary>
-    /// Add items to document using product ID (required for EF6 compatibility)
-    /// CRITICAL: This pattern works correctly with WindowsFormsSynchronizationContext
+    /// Adds the lines of an FZ or ZK, matched to their cards beforehand (<see cref="DocumentLineProducts.Resolve"/>), with
+    /// <c>Pozycje.Dodaj</c> (EF6-safe on the SDK thread). Returns one error per line Nexo did not add or whose requested
+    /// price could not be set; the caller then saves nothing. No line is skipped.
     /// </summary>
-    private void AddItemsToDocumentById(dynamic dokument, List<CreateDocumentItemRequest> items)
+    private List<string> AddItemsToDocumentById(dynamic dokument, List<DocumentLineProducts.Line> lines)
     {
-        if (items == null || !items.Any())
+        var errors = new List<string>();
+        for (var i = 0; i < lines.Count; i++)
         {
-            _logger.LogWarning("AddItemsToDocumentById: No items to add");
-            return;
-        }
+            var line = lines[i];
+            var item = line.Item;
+            var product = line.Product;
 
-        var asortymentyManager = _sferaService.GetManager("Asortymenty");
-        if (asortymentyManager == null)
-        {
-            _logger.LogError("AddItemsToDocumentById: Asortymenty manager is null!");
-            return;
-        }
-
-        int addedCount = 0;
-        int skippedCount = 0;
-
-        foreach (var item in items)
-        {
-            dynamic? asortyment = null;
-            string searchKey = item.ProductSymbol ?? item.ProductId?.ToString() ?? "unknown";
-
-            if (item.ProductId.HasValue)
+            // CRITICAL: Use Pozycje.Dodaj pattern for EF6 compatibility
+            var pozycja = line.Unit != null
+                ? dokument.Pozycje.Dodaj(product, item.Quantity, (dynamic)line.Unit)
+                : dokument.Pozycje.Dodaj(product.Id);
+            if (pozycja == null)
             {
-                foreach (var a in DynamicPropertyHelper.SafeGetAll((object)asortymentyManager))
-                {
-                    if (DynamicPropertyHelper.GetId(a) == item.ProductId.Value)
-                    {
-                        asortyment = a;
-                        break;
-                    }
-                }
-            }
-            else if (!string.IsNullOrEmpty(item.ProductSymbol))
-            {
-                foreach (var a in DynamicPropertyHelper.SafeGetAll((object)asortymentyManager))
-                {
-                    if (DynamicPropertyHelper.GetString(a, "Symbol") == item.ProductSymbol)
-                    {
-                        asortyment = a;
-                        break;
-                    }
-                }
-            }
-
-            if (asortyment == null)
-            {
-                _logger.LogWarning("AddItemsToDocumentById: Product not found: {SearchKey}", searchKey);
-                skippedCount++;
+                errors.Add($"items[{i}]: Nexo did not add a line for product {product.Symbol} (Pozycje.Dodaj returned null).");
                 continue;
             }
 
-            if (asortyment != null)
+            pozycja.Ilosc = item.Quantity;
+
+            // The price member varies by document type: the line's Cena first, then the line itself.
+            if (item.PriceNet is decimal net
+                && !TrySetLinePrice(pozycja, net, new[] { "NettoPrzedRabatem", "Netto" }, new[] { "CenaJednostkowa", "CenaNetto", "CenaNettoPoRabacie" }))
             {
-                int towarId = DynamicPropertyHelper.GetId(asortyment);
-                // CRITICAL: Use Pozycje.Dodaj(towarId) pattern for EF6 compatibility
-                var requestedUnit = DynamicPropertyHelper.FindProductUnit(asortyment, item.Unit);
-                var pozycja = requestedUnit != null
-                    ? dokument.Pozycje.Dodaj(asortyment, item.Quantity, requestedUnit)
-                    : dokument.Pozycje.Dodaj(towarId);
-
-                if (pozycja != null)
-                {
-                    pozycja.Ilosc = item.Quantity;
-
-                    // Set price - try multiple property names as they vary by document type
-                    if (item.PriceNet.HasValue)
-                    {
-                        // Try nested Cena object first (like warehouse documents)
-                        bool priceSet = false;
-                        try
-                        {
-                            var cenaObj = pozycja.Cena;
-                            if (cenaObj != null)
-                            {
-                                if (DynamicPropertyHelper.TrySetProperty(cenaObj, "NettoPrzedRabatem", item.PriceNet.Value))
-                                    priceSet = true;
-                                else if (DynamicPropertyHelper.TrySetProperty(cenaObj, "Netto", item.PriceNet.Value))
-                                    priceSet = true;
-                            }
-                        }
-                        catch { }
-
-                        // Try direct properties if nested didn't work
-                        if (!priceSet)
-                        {
-                            if (!DynamicPropertyHelper.TrySetProperty(pozycja, "CenaJednostkowa", item.PriceNet.Value))
-                                if (!DynamicPropertyHelper.TrySetProperty(pozycja, "CenaNetto", item.PriceNet.Value))
-                                    DynamicPropertyHelper.TrySetProperty(pozycja, "CenaNettoPoRabacie", item.PriceNet.Value);
-                        }
-                    }
-                    else if (item.PriceGross.HasValue)
-                    {
-                        // Try nested Cena object first
-                        bool priceSet = false;
-                        try
-                        {
-                            var cenaObj = pozycja.Cena;
-                            if (cenaObj != null)
-                            {
-                                if (DynamicPropertyHelper.TrySetProperty(cenaObj, "BruttoPrzedRabatem", item.PriceGross.Value))
-                                    priceSet = true;
-                                else if (DynamicPropertyHelper.TrySetProperty(cenaObj, "Brutto", item.PriceGross.Value))
-                                    priceSet = true;
-                            }
-                        }
-                        catch { }
-
-                        // Try direct properties if nested didn't work
-                        if (!priceSet)
-                        {
-                            if (!DynamicPropertyHelper.TrySetProperty(pozycja, "CenaBrutto", item.PriceGross.Value))
-                                DynamicPropertyHelper.TrySetProperty(pozycja, "CenaBruttoPoRabacie", item.PriceGross.Value);
-                        }
-                    }
-
-                    if (item.DiscountPercent.HasValue)
-                    {
-                        DynamicPropertyHelper.TrySetProperty(pozycja, "RabatProcent", item.DiscountPercent.Value);
-                    }
-
-                    addedCount++;
-                    _logger.LogDebug("Added item: {Symbol}, Qty={Qty}", searchKey, item.Quantity);
-                }
-                else
-                {
-                    _logger.LogWarning("AddItemsToDocumentById: Pozycje.Dodaj returned null for {SearchKey}", searchKey);
-                    skippedCount++;
-                }
+                errors.Add($"items[{i}].priceNet: the net price of product {product.Symbol} could not be set on the line.");
+            }
+            else if (item.PriceGross is decimal gross
+                && !TrySetLinePrice(pozycja, gross, new[] { "BruttoPrzedRabatem", "Brutto" }, new[] { "CenaBrutto", "CenaBruttoPoRabacie" }))
+            {
+                errors.Add($"items[{i}].priceGross: the gross price of product {product.Symbol} could not be set on the line.");
             }
         }
 
-        _logger.LogInformation("AddItemsToDocumentById completed: {Added} added, {Skipped} skipped out of {Total} items",
-            addedCount, skippedCount, items.Count);
+        _logger.LogInformation("AddItemsToDocumentById: {Added} of {Total} lines added", lines.Count - errors.Count, lines.Count);
+        return errors;
+    }
 
-        if (addedCount == 0)
+    /// <summary>
+    /// A number reserved for a new document (<c>ZarezerwujNumer</c>), given back on dispose unless the document was saved:
+    /// declared with <c>using</c> inside the business object's own <c>using</c>, it runs before the object is disposed, on
+    /// every refusal, on <c>Zapisz() == false</c> and on an exception.
+    /// </summary>
+    private sealed class NumberReservation : IDisposable
+    {
+        private readonly Action _release;
+        private bool _held;
+
+        public NumberReservation(Action release) => _release = release;
+
+        /// <summary><c>ZarezerwujNumer()</c> succeeded: the number is held until <see cref="Saved"/>.</summary>
+        public void Reserved() => _held = true;
+
+        /// <summary><c>Zapisz()</c> succeeded: the number belongs to the document now.</summary>
+        public void Saved() => _held = false;
+
+        public void Dispose()
         {
-            _logger.LogError("AddItemsToDocumentById: NO ITEMS WERE ADDED! Document will likely fail to save.");
+            if (_held)
+            {
+                _held = false;
+                _release();
+            }
         }
+    }
+
+    /// <summary>Gives back a number reserved for a document that is not saved (<c>IObiektNumerowany.ZwolnijNumer</c>).</summary>
+    private void ReleaseReservedNumber(object document, string kind)
+    {
+        try
+        {
+            if (document is InsERT.Moria.Numeracja.IObiektNumerowany numbered)
+            {
+                numbered.ZwolnijNumer();
+            }
+        }
+        catch (Exception ex)
+        {
+            // A reservation that stays can block the number; the log is the only trace of it.
+            _logger.LogError(ex, "Releasing the reserved {Kind} number failed", kind);
+        }
+    }
+
+    /// <summary>Sets a line price on the first member that takes it: <paramref name="onPrice"/> on <c>Cena</c>, then <paramref name="onLine"/>.</summary>
+    private static bool TrySetLinePrice(dynamic pozycja, decimal value, string[] onPrice, string[] onLine)
+    {
+        try
+        {
+            object? cena = pozycja.Cena;
+            if (cena != null && onPrice.Any(name => DynamicPropertyHelper.TrySetProperty(cena, name, value)))
+            {
+                return true;
+            }
+        }
+        catch
+        {
+            // no Cena on this line type: the line's own members below
+        }
+
+        foreach (var name in onLine)
+        {
+            if (DynamicPropertyHelper.TrySetProperty(pozycja, name, value))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -7759,213 +7510,86 @@ public class DocumentsController : ControllerBase
         return Ok(ApiResponse<ReceiptLineProductDto>.Ok(result, request.Apply ? "Line product changed" : "Dry run: the change can be saved"));
     }
 
+    /// <summary>
+    /// Associates <c>targetDocumentId</c> with the document ("dokumenty skojarzone"): the older form of
+    /// <c>POST /api/documents/{id}/associations</c> with <c>apply: true</c>.
+    /// </summary>
+    /// <remarks>
+    /// Written as a <c>Skojarzenie</c> (<see cref="DocumentSkojarzenie.Associate"/>) and read back. This endpoint used to add
+    /// the target to <c>DokumentyPowiazane</c> on a loaded entity and answer success without saving anything
+    /// (<c>saved = true</c> when the save failed). Only <c>relationType: related</c> (the default) is written; realization
+    /// and correction links are Nexo's own (400). 404, one message for both: no such document, or one in a branch the API
+    /// key was not granted. 500: the association is not in the database after the save. An existing association (either
+    /// way round) answers 200 with <c>alreadyAssociated: true</c>.
+    /// </remarks>
     [HttpPost("{id}/associate")]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<ApiResponse<object>>> AssociateDocument(int id, [FromBody] DocumentAssociationRequest request)
     {
+        var relationRefusal = DocumentSkojarzenie.LegacyRelationRefusal(request.RelationType);
+        if (relationRefusal != null)
+        {
+            return BadRequest(ApiResponse<object>.Error("Documents not associated; nothing was saved", new List<string> { relationRefusal }));
+        }
+
+        var targetDocumentId = request.TargetDocumentId;
+        if (targetDocumentId == id)
+        {
+            return BadRequest(ApiResponse<object>.Error("A document cannot be associated with itself."));
+        }
+
+        var grantedBranches = RequestBranch.Granted(User);
         try
         {
-            // Capture for use inside lambda
-            int targetDocumentId = request.TargetDocumentId;
-            string? relationType = request.RelationType;
-
-            var result = await _sferaService.ExecuteWithLockAsync<(
-                bool Success,
-                bool SourceNotFound,
-                bool TargetNotFound,
-                bool NoPowiazane,
-                string Message,
-                object? Data)>(() =>
+            var result = await _sferaService.ExecuteWithLockAsync<(string? NotFound, SkojarzenieResultDto? Outcome, string SourceNumber, string TargetNumber)>(() =>
             {
-                // Try to find the source document in various managers
-                dynamic? sourceDocument = null;
-                dynamic? sourceManager = null;
-
-                // Check different document managers
-                var managersToCheck = new[]
+                var sfera = _sferaService.GetSfera();
+                if (DocumentSkojarzenie.Inaccessible(sfera, grantedBranches, id, targetDocumentId) is { } notFound)
                 {
-                    "Dokumenty",
-                    "DokumentySprzedazy",
-                    "DokumentyZakupu",
-                    "WydaniaZewnetrzne",
-                    "PrzyjeciaZewnetrzne",
-                    "WydaniaMiedzymagazynowe",
-                    "PrzesunieciaMiedzymagazynowe",
-                    "RozchodyWewnetrzne",
-                    "PrzychodyWewnetrzne"
-                };
-
-                // First try the main Dokumenty manager by iterating (same as GetDocument)
-                var dokumentyManager = _sferaService.GetManager("Dokumenty");
-                if (dokumentyManager != null)
-                {
-                    try
-                    {
-                        foreach (var d in DynamicPropertyHelper.SafeGetAll((object)dokumentyManager))
-                        {
-                            if (DynamicPropertyHelper.GetId(d) == id)
-                            {
-                                sourceDocument = d;
-                                sourceManager = dokumentyManager;
-                                break;
-                            }
-                        }
-                    }
-                    catch { }
+                    return (notFound, null, string.Empty, string.Empty);
                 }
 
-                // If not found, try other managers
-                if (sourceDocument == null)
-                {
-                    foreach (var managerName in managersToCheck.Skip(1)) // Skip "Dokumenty"
-                    {
-                        var manager = _sferaService.GetManager(managerName);
-                        if (manager == null) continue;
-
-                        try
-                        {
-                            foreach (var d in DynamicPropertyHelper.SafeGetAll((object)manager))
-                            {
-                                if (DynamicPropertyHelper.GetId(d) == id)
-                                {
-                                    sourceDocument = d;
-                                    sourceManager = manager;
-                                    break;
-                                }
-                            }
-                            if (sourceDocument != null) break;
-                        }
-                        catch
-                        {
-                            continue;
-                        }
-                    }
-                }
-
-                if (sourceDocument == null)
-                {
-                    return (false, true, false, false, $"Source document with ID {id} not found", null);
-                }
-
-                // Find the target document
-                dynamic? targetDocument = null;
-
-                foreach (var managerName in managersToCheck)
-                {
-                    var manager = _sferaService.GetManager(managerName);
-                    if (manager == null) continue;
-
-                    try
-                    {
-                        var doc = manager.Dane.Znajdz(targetDocumentId);
-                        if (doc != null)
-                        {
-                            targetDocument = doc;
-                            break;
-                        }
-                    }
-                    catch
-                    {
-                        continue;
-                    }
-                }
-
-                if (targetDocument == null)
-                {
-                    return (false, false, true, false, $"Target document with ID {targetDocumentId} not found", null);
-                }
-
-                // Create association using DokumentyPowiazane
-                try
-                {
-                    // Get DokumentyPowiazane collection
-                    var dokumentyPowiazane = DynamicPropertyHelper.GetProperty(sourceDocument, "DokumentyPowiazane");
-                    if (dokumentyPowiazane == null)
-                    {
-                        return (false, false, false, true, "Source document does not support document associations (DokumentyPowiazane)", null);
-                    }
-
-                    // Add the target document to the collection
-                    dokumentyPowiazane.Dodaj(targetDocument);
-
-                    // Save the source document
-                    bool saved = false;
-                    try
-                    {
-                        saved = (bool)sourceDocument.Zapisz();
-                    }
-                    catch
-                    {
-                        try
-                        {
-                            using (var editor = sourceManager.Edytuj(sourceDocument))
-                            {
-                                saved = (bool)editor.Zapisz();
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            _logger.LogWarning(ex, "Could not save using Edytuj pattern, trying alternative approach");
-                            saved = true; // Assume success if no exception during Dodaj
-                        }
-                    }
-
-                    if (saved)
-                    {
-                        string sourceNumber = DynamicPropertyHelper.GetString(sourceDocument, "NumerWewnetrzny", "PelnaSygnatura")
-                                        ?? DynamicPropertyHelper.GetString(sourceDocument, "Symbol")
-                                        ?? id.ToString();
-                        string targetNumber = DynamicPropertyHelper.GetString(targetDocument, "NumerWewnetrzny", "PelnaSygnatura")
-                                         ?? DynamicPropertyHelper.GetString(targetDocument, "Symbol")
-                                         ?? targetDocumentId.ToString();
-
-                        _logger.LogInformation("Associated document {SourceDoc} with {TargetDoc}", (object)sourceNumber, (object)targetNumber);
-
-                        return (true, false, false, false, "Documents associated successfully", (object)new
-                        {
-                            SourceDocumentId = id,
-                            TargetDocumentId = targetDocumentId,
-                            RelationType = relationType,
-                            SourceDocumentNumber = sourceNumber,
-                            TargetDocumentNumber = targetNumber
-                        });
-                    }
-                    else
-                    {
-                        return (false, false, false, false, "Failed to save document association", null);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Error creating document association");
-                    return (false, false, false, false, $"Error creating association: {ex.Message}", null);
-                }
+                var outcome = DocumentSkojarzenie.Associate(sfera, id,
+                    new SkojarzenieRequest { DocumentId = targetDocumentId, Apply = true });
+                return (null, outcome, DocumentSkojarzenie.BareNumber(sfera, id), DocumentSkojarzenie.BareNumber(sfera, targetDocumentId));
             });
 
-            if (result.SourceNotFound)
+            if (result.NotFound != null)
             {
-                return NotFound(ApiResponse<object>.Error(result.Message));
+                return NotFound(ApiResponse<object>.Error(result.NotFound));
             }
-            else if (result.TargetNotFound)
+
+            var outcome = result.Outcome!;
+            if (outcome.Refusal != null)
             {
-                return NotFound(ApiResponse<object>.Error(result.Message));
+                return BadRequest(ApiResponse<object>.Error(outcome.Refusal));
             }
-            else if (result.NoPowiazane)
+
+            if (!outcome.Applied)
             {
-                return BadRequest(ApiResponse<object>.Error(result.Message));
+                _logger.LogError("[Skojarzenie] {Id} -> {Target}: not saved: {Errors}", id, targetDocumentId, string.Join("; ", outcome.Errors));
+                return StatusCode(500, ApiResponse<object>.Error("The association was not saved", outcome.Errors));
             }
-            else if (result.Success)
+
+            _logger.LogInformation("[Skojarzenie] {Id} -> {Target}: associated (already: {Already})", id, targetDocumentId, outcome.AlreadyAssociated);
+            return Ok(ApiResponse<object>.Ok(new
             {
-                return Ok(ApiResponse<object>.Ok(result.Data!, result.Message));
-            }
-            else
-            {
-                return BadRequest(ApiResponse<object>.Error(result.Message));
-            }
+                SourceDocumentId = id,
+                TargetDocumentId = targetDocumentId,
+                RelationType = "related",
+                SourceDocumentNumber = result.SourceNumber,
+                TargetDocumentNumber = result.TargetNumber,
+                outcome.AlreadyAssociated,
+            }, outcome.AlreadyAssociated ? "Documents were associated already" : "Documents associated successfully"));
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error associating documents {SourceId} with {TargetId}", id, request.TargetDocumentId);
-            return StatusCode(500, ApiResponse<object>.Error("Error associating documents", new List<string> { ex.Message }));
+            _logger.LogError(ex, "Error associating documents {SourceId} with {TargetId}", id, targetDocumentId);
+            return StatusCode(500, ApiResponse<object>.Error(
+                "Error associating documents; read GET /api/documents/{id}/associations before trying again", new List<string> { ex.Message }));
         }
     }
 
@@ -8062,131 +7686,50 @@ public class DocumentsController : ControllerBase
     }
 
     /// <summary>
-    /// Remove association between documents
+    /// Removes the association ("dokumenty skojarzone", <c>Skojarzenie</c>) between the document and <c>targetId</c>,
+    /// either way round.
     /// </summary>
+    /// <remarks>
+    /// <see cref="DocumentSkojarzenie.Remove"/>: deleted through <c>Skojarzenia().Znajdz(...).Usun()</c> and read back. This
+    /// endpoint used to remove the target from <c>DokumentyPowiazane</c> on a loaded entity and answer success without
+    /// saving anything. 400: the documents are linked by Nexo itself (related or realizing documents), which the bridge does
+    /// not remove. 404: no such document, one outside the API key's branches, or no association between the two. 500: an
+    /// association is still there after the deletion.
+    /// </remarks>
     /// <param name="id">Source document ID</param>
     /// <param name="targetId">Target document ID to disassociate</param>
     [HttpDelete("{id}/associations/{targetId}")]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<ApiResponse<object>>> RemoveDocumentAssociation(int id, int targetId)
     {
+        var grantedBranches = RequestBranch.Granted(User);
         try
         {
-            var result = await _sferaService.ExecuteWithLockAsync<(
-                bool Success,
-                bool SourceNotFound,
-                bool NoPowiazane,
-                bool AssocNotFound,
-                string Message)>(() =>
+            var removal = await _sferaService.ExecuteWithLockAsync(() =>
+                DocumentSkojarzenie.Remove(_sferaService.GetSfera(), id, targetId, grantedBranches));
+
+            switch (removal.Status)
             {
-                // Find the source document using iteration
-                dynamic? sourceDocument = null;
-                dynamic? sourceManager = null;
-
-                var dokumentyManager = _sferaService.GetManager("Dokumenty");
-                if (dokumentyManager != null)
-                {
-                    try
-                    {
-                        foreach (var d in DynamicPropertyHelper.SafeGetAll((object)dokumentyManager))
-                        {
-                            if (DynamicPropertyHelper.GetId(d) == id)
-                            {
-                                sourceDocument = d;
-                                sourceManager = dokumentyManager;
-                                break;
-                            }
-                        }
-                    }
-                    catch { }
-                }
-
-                if (sourceDocument == null)
-                {
-                    return (false, true, false, false, $"Source document with ID {id} not found");
-                }
-
-                // Get DokumentyPowiazane and find the target to remove
-                var dokumentyPowiazane = DynamicPropertyHelper.GetProperty(sourceDocument, "DokumentyPowiazane");
-                if (dokumentyPowiazane == null)
-                {
-                    return (false, false, true, false, "Document does not support associations");
-                }
-
-                dynamic? targetToRemove = null;
-                foreach (var powiazany in dokumentyPowiazane)
-                {
-                    if (DynamicPropertyHelper.GetId(powiazany) == targetId)
-                    {
-                        targetToRemove = powiazany;
-                        break;
-                    }
-                }
-
-                if (targetToRemove == null)
-                {
-                    return (false, false, false, true, $"Association with document ID {targetId} not found");
-                }
-
-                // Remove the association
-                dokumentyPowiazane.Usun(targetToRemove);
-
-                // Save
-                bool saved = false;
-                try
-                {
-                    saved = (bool)sourceDocument.Zapisz();
-                }
-                catch
-                {
-                    try
-                    {
-                        using (var editor = sourceManager.Edytuj(sourceDocument))
-                        {
-                            saved = (bool)editor.Zapisz();
-                        }
-                    }
-                    catch
-                    {
-                        saved = true;
-                    }
-                }
-
-                if (saved)
-                {
-                    _logger.LogInformation("Removed association between documents {SourceId} and {TargetId}", id, targetId);
-                    return (true, false, false, false, "Association removed successfully");
-                }
-                else
-                {
-                    return (false, false, false, false, "Failed to remove association");
-                }
-            });
-
-            if (result.SourceNotFound)
-            {
-                return NotFound(ApiResponse<object>.Error(result.Message));
-            }
-            else if (result.NoPowiazane)
-            {
-                return BadRequest(ApiResponse<object>.Error(result.Message));
-            }
-            else if (result.AssocNotFound)
-            {
-                return NotFound(ApiResponse<object>.Error(result.Message));
-            }
-            else if (result.Success)
-            {
-                return Ok(ApiResponse<object>.Ok(new { RemovedAssociation = targetId }, result.Message));
-            }
-            else
-            {
-                return BadRequest(ApiResponse<object>.Error(result.Message));
+                case DocumentSkojarzenie.RemovalStatus.Removed:
+                    _logger.LogInformation("[Skojarzenie] {Id} - {Target}: removed {Removed}", id, targetId, string.Join(", ", removal.RemovedIds));
+                    return Ok(ApiResponse<object>.Ok(new { RemovedAssociation = targetId, RemovedAssociationIds = removal.RemovedIds }, removal.Message));
+                case DocumentSkojarzenie.RemovalStatus.SystemLink:
+                    return BadRequest(ApiResponse<object>.Error(removal.Message));
+                case DocumentSkojarzenie.RemovalStatus.Failed:
+                    _logger.LogError("[Skojarzenie] {Id} - {Target}: not removed: {Errors}", id, targetId, string.Join("; ", removal.Errors));
+                    return StatusCode(500, ApiResponse<object>.Error(removal.Message, removal.Errors));
+                default:
+                    return NotFound(ApiResponse<object>.Error(removal.Message));
             }
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error removing document association between {SourceId} and {TargetId}", id, targetId);
-            return StatusCode(500, ApiResponse<object>.Error("Error removing association", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error(
+                "Error removing association; read the document before trying again", new List<string> { ex.Message }));
         }
     }
 
