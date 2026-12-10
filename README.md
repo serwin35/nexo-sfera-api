@@ -602,6 +602,12 @@ curl -X POST http://localhost:5000/api/documents/sales-invoice \
   żądana (forma, rodzaj, kwota do zapłaty, termin).
 - `isDeferredPayment: true`, `dueDate` albo `dueDays` bez formy → `400` (wcześniej były po cichu pomijane). `dueDays` w
   `customer-order`, `purchase-invoice` i `vat-margin-invoice` → `400`.
+- `POST /api/documents/purchase-invoice` (FZ) i `POST /api/documents/customer-order` (ZK) dopasowują każdą pozycję do
+  kartoteki przed utworzeniem dokumentu. Pozycja bez `productId`/`productSymbol` (samo `productEan`), nieznany produkt,
+  symbol kilku kartotek, `productId` z innym symbolem niż `productSymbol`, jednostka spoza karty, `priceNet` razem z
+  `priceGross` oraz pola, których te ścieżki nigdy nie zapisywały (`discountPercent` różny od 0, `vatRate`, `name`,
+  `description`, `warehouseSymbol`) → `400` z indeksem pozycji, nic nie jest zapisane. Wcześniej taka pozycja była
+  pomijana, a dokument zapisywany z resztą.
 - Odpowiedź `201` podaje `payments` i `settlement` odczytane z bazy po zapisie (kształt jak w `GET /api/documents/{id}`)
   oraz `dueDate`, `paymentDays`, `isPaid` i `isOverdue` wyliczone z nich.
 
@@ -794,6 +800,55 @@ tylko skojarzenie. Żaden z dokumentów nie jest otwierany do edycji, więc pozy
 - Dokumenty skojarzone już wcześniej, w którąkolwiek stronę, dają `alreadyAssociated: true`; nic nie jest zapisywane.
 - Brak dokumentu albo dokument sam ze sobą → `400` z `refusal`. Odmowa zapisu przez Subiekta → `500` z błędami Sfery.
 - `applied` jest odczytywane z bazy po zapisie.
+- Starsza ścieżka `POST /api/documents/{id}/associate` z `{"targetDocumentId": 123}` zapisuje to samo skojarzenie
+  (jak `apply: true`) i też odczytuje je z bazy; wcześniej dopisywała dokument do `DokumentyPowiazane` i zwracała sukces bez
+  zapisu. Przyjmuje tylko `relationType: related` (domyślnie); `realization` i `correction` → `400`, bo te powiązania nexo
+  tworzy sam. Dokument spoza oddziałów klucza API → `404`.
+- `DELETE /api/documents/{id}/associations/{targetId}` usuwa skojarzenie między dwoma dokumentami (w którąkolwiek stronę)
+  i sprawdza w bazie, że go nie ma (inaczej `500`). Powiązanie, które nexo utrzymuje sam (dokumenty powiązane i
+  realizujące) → `400`, nie jest usuwane. Brak skojarzenia → `404`.
+
+### Zmiana nagłówka dokumentu (`PATCH`)
+
+`PATCH /api/documents/{id}` zmienia `wystawil`, `odebral`, `notes` (uwagi), `externalNumber` (numer zewnętrzny),
+`saleDate` (data sprzedaży, tylko na ZK) i `statusId`. Wszystko albo nic: każde pole jest sprawdzane przed otwarciem
+dokumentu, potem walidacja nexo, jeden zapis i odczyt z bazy. Pole niewysłane się nie zmienia, pusty tekst je czyści.
+`validateOnly: true` tylko sprawdza.
+
+- `400`, nic nie jest zapisane:
+  - `dueDate` (termin jest na płatności: `PUT /api/documents/{id}/payment-terms`, dla FZ `PUT /api/documents/{id}/dates`),
+  - `description` (dokument nexo nie ma opisu; wcześniej nadpisywało tytuł),
+  - `wystawilaOsobaId`: pole `WystawilaOsoba` istnieje (to `Osoba`), ale endpoint szukał tego id wśród kontrahentów, więc
+    nigdy się nie wiązało, a to, która `Osoba` odpowiada id pracownika z `GET /api/employees`, nie jest sprawdzone,
+  - nieznane pole,
+  - `saleDate` na dokumencie sprzedaży lub zakupu i ich korektach (FS, PA, KFS, FZ, KFZ…): data sprzedaży to moment
+    powstania obowiązku VAT, a `PATCH` nie sprawdza KSeF, księgowania ani okresu VAT (dla FZ jest `PUT {id}/dates`);
+    `saleDate` na dokumencie bez daty sprzedaży też,
+  - `statusId`: status innego typu dokumentu, status unieważniający, zmiana statusu dokumentu unieważnionego i status,
+    który różni się od obecnego czymkolwiek poza nazwą, symbolem, opisem i kolejnością (skutek magazynowy, rezerwacja,
+    dokumenty automatyczne, zamknięcie, tryb edycji, akceptacja, statusy dokumentów powiązanych; stan magazynu i
+    rezerwacje: `issue-stock`, `reservations`).
+
+  Wcześniej pole, którego nie dało się zapisać, trafiało do logu, a reszta była zapisywana z `200` „with some warnings”.
+- Dokument, którego nexo nie otwiera do edycji (np. otwarty w Subiekcie) → `400`, nic nie jest zapisane.
+- Dokument spoza oddziałów klucza API → `404`. Zapis, po którym nexo nie ma żądanej wartości → `500` z `errors`.
+
+`PATCH /api/warehouse-documents/{id}` (WZ, PZ, RW, PW, MMW) zmienia `wystawil`, `odebral`, `notes` i `externalNumber`
+w ten sam sposób. Wcześniej każde żądanie kończyło się błędem (`Edytuj` nie istnieje). `externalDocumentDate`,
+`description` i `wystawilaOsobaId` → `400` (dwa pierwsze: SDK 62 nie ma takich pól; `wystawilaOsobaId` jak wyżej).
+
+`GET /api/documents/capabilities` podaje pola w `documentUpdateFields` i `warehouseDocumentUpdateFields`.
+
+### Dokument po numerze (`by-number`)
+
+`GET /api/documents/by-number/{number}`, `GET /api/offers/by-number/{number}` i
+`GET /api/customer-orders/by-number/{number}` porównują pełny numer dokładnie (bez znaczenia wielkości liter i spacji na
+brzegach); `/` w numerze wysyłaj jako `%2F`, np. `FS%202024%2F07%2F7`. Wcześniej dokumenty i oferty zwracały pierwszy
+dokument, którego numer *zawierał* podany (`FS 2024/07/7` mogło zwrócić `FS 2024/07/77`).
+
+- Kilka dokumentów z tym numerem → `409` z ich id w `errors`; nic nie jest wybierane.
+- Brak → `404`, także dla dokumentu spoza oddziałów klucza API. Pusty numer → `400`.
+- `GET /api/documents/capabilities` → `numberLookup` wymienia te ścieżki.
 
 ### Stan opłacenia faktury i terminy płatności
 

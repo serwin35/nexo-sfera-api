@@ -37,14 +37,14 @@ endpoint can check without saving (`dryRun`, `validateOnly` or `apply: false`).
 | `POST shop-sale` | FS or PA for one shop order, once per `referenceKey` | yes | no |
 | `POST advance-invoice` | Advance invoice | dynamic | no |
 | `POST vat-margin-invoice` | VAT margin invoice | dynamic | no |
-| `POST customer-order` | ZK (second, older path; skips unknown products, gap report §5) | dynamic | no |
+| `POST customer-order` | ZK (second, older path). Every line is matched to its card first; a missing product, a unit the card lacks or a field it never applied (`discountPercent`, `vatRate`, `name`, `description`, `warehouseSymbol`) refuses the whole request (`DocumentLineProducts`) | mixed | no |
 | `POST realize-orders` | FS/PA/advance invoice from ZK | dynamic | no |
-| `POST purchase-invoice` | Standalone FZ (skips unknown products, gap report §5) | dynamic | no |
+| `POST purchase-invoice` | Standalone FZ. Lines as `customer-order`: refused whole, never skipped | mixed | no |
 | `POST purchase-invoice/from-receipts` | FZ realizing saved PZ (#112) | yes | yes |
 | `POST sales-invoice-correction` | KFS (`SalesCorrectionWriter`) | yes | yes |
 | `POST receipt-return` | ZW | yes | yes |
 | `POST purchase-invoice-correction` | KFZ. Lines go through `AddCorrectionItems`, which binds to members that do not exist (`PozycjeKorygowane`, `Koryguj`, `IloscPoKorekcie`, `CenaNettoPoKorekcie`), so requested line changes are dropped | dynamic | no |
-| `PATCH {id}` | See 2.1 | dynamic | no |
+| `PATCH {id}` | See 2.1 (`DocumentHeaderWriter`, all or nothing, read back) | yes | yes |
 | `PUT {id}/payment-terms` | Replace the payment of FS/KFS/FZ/KFZ with one deferred payment (#106) | yes | yes |
 | `PUT {id}/dates` | **New.** FZ issue, receipt, purchase and due dates; Nexo renumbers into the corrected period | yes | yes |
 | `POST {id}/recalculate-from-gross` | Recalculate an FS from gross (its XML summary wrongly describes `associate`) | yes | yes |
@@ -52,17 +52,23 @@ endpoint can check without saving (`dryRun`, `validateOnly` or `apply: false`).
 | `POST {id}/reservations` | Release or restore reservations of a ZK | yes | yes |
 | `POST {id}/line-product` | Move one FZ line to another product card; Nexo carries it to the PZ | yes | yes |
 | `POST {id}/associations` | "Dokumenty skojarzone" | yes | yes |
-| `POST {id}/associate`, `DELETE {id}/associations/{targetId}` | Older link paths through `DokumentyPowiazane`; "assume success" (gap report §5) | dynamic | no |
+| `POST {id}/associate` | Older form of `{id}/associations` with `apply: true`: a `Skojarzenie`, read back. Only `relationType: related`; realization and correction links are Nexo's own (400). It used to add to `DokumentyPowiazane` on an entity and answer success without saving | yes | no |
+| `DELETE {id}/associations/{targetId}` | Deletes the `Skojarzenie` between the two (either way round) with `Skojarzenia().Znajdz(...).Usun()`, read back; a link Nexo keeps itself (`DokumentyPowiazane`, `DokumentyRealizujace`) is refused (400). It used to answer success without saving | yes | no |
+
+Reads that pick a document: `GET by-number/{number}` of `/api/documents`, `/api/offers` and `/api/customer-orders` compare
+the full number exactly (letter case and surrounding blanks aside, `%2F` for '/'), answer 409 with the ids when several
+documents carry it, and see only the API key's branches (`DocumentByNumber`). They used to return the first document whose
+number *contained* the one asked for (`FS 2024/07/7` could answer `FS 2024/07/77`).
 
 ### 1.2 Warehouse documents (`/api/warehouse-documents`)
 
 | Method and route | What it writes | Typed | Dry run |
 |---|---|---|---|
 | `POST wz`, `pz`, `rw`, `pw`, `mm`, `rw/from-order` | New WZ, PZ, RW, PW, MM, RW realizing a ZK | mixed | no |
-| `PATCH {id}` | See 2.4. Calls `manager.Edytuj`, which no manager has, so it cannot open a document (gap report §5) | dynamic | no |
+| `PATCH {id}` | See 2.4. Opens the document through the manager of its kind (`PrzyjeciaZewnetrzne().Znajdz` …); it used to call `manager.Edytuj`, which no manager has | yes | yes |
 | `POST {id}/receipt-date` | PZ header date back to the day its stock entered (only within the number's month) | yes | yes |
 | `POST {id}/line-product` | Move one PZ line to another card | yes | yes |
-| `POST {id}/associate` | Writes `DokumentyPowiazane` directly | dynamic | no |
+| `POST {id}/associate` | Writes `DokumentyPowiazane` directly, no read-back. Not changed yet: should become an alias of `POST /api/documents/{id}/associations` (follow-up) | dynamic | no |
 
 ### 1.3 Contractors and groups
 
@@ -121,11 +127,12 @@ None of them changes business data except the diagnostics pair; diagnostics answ
 
 | Field | How | Notes |
 |---|---|---|
-| Issued by (`Wystawil`, `WystawilaOsoba`), received by (`Odebral`), notes (`Uwagi`), external number (`NumerZewnetrzny`) | `PATCH /api/documents/{id}` | Dynamic. A field that fails is logged and the rest is **still saved** (200 "with some warnings"). |
-| Sale date (`DataSprzedazy`) | `PATCH` | Dynamic; works only where the member exists (`DokumentHandlowy`) [bridge]. |
-| Due date | `PATCH` `dueDate` | **Never worked**: `Dokument` has no `TerminPlatnosci` (CHANGELOG 2026-12-08, `SDK-ENTITY-REFERENCE.md`). Use `payment-terms` or, for an FZ, `dates`. |
-| Status | `PATCH` `statusId` | Any `StatusDokumentu` id is assigned without checking its document type or `Uniewazniony`, so it can cancel a document unchecked [bridge]. |
-| Description | `PATCH` | `Opis` does not exist on `Dokument`; falls back to `Tytul` [meta]. |
+| Issued by (`Wystawil`), received by (`Odebral`), notes (`Uwagi`), external number (`NumerZewnetrzny`) | `PATCH /api/documents/{id}` | Typed (`DocumentHeaderWriter`), all or nothing: every field is checked before the document is opened, then `MoznaZapisac`, one `Zapisz()` and a read-back (not kept: 500). An empty string clears a field. `validateOnly`. A field it cannot write, or does not know, refuses the request (400) instead of the old 200 "with some warnings". |
+| Issuing person (`WystawilaOsoba`) | none | `PATCH` `wystawilaOsobaId` is refused: the member is an `Osoba` [meta], and the id was looked up among contractors, so it never bound. |
+| Sale date (`DataSprzedazy`) | `PATCH` `saleDate` | ZK only, read back through `ZamowieniaOdKlientow()`. Refused (400) on sales and purchase documents and their corrections (`DokumentHandlowy`: there it is the VAT tax point, and `PATCH` has no KSeF, booking or VAT period check; an FZ has `PUT {id}/dates`) and on any other document. No caller sends it. |
+| Due date | `PATCH` `dueDate` | **Refused** (400): `Dokument` has no `TerminPlatnosci`; the term is `PlatnoscDokumentu.Termin` [meta]. Use `payment-terms` or, for an FZ, `dates`. |
+| Status | `PATCH` `statusId` | Checked on the opened copy. Refused (400): a status whose `TypyDokumentow` lacks the document's `Konfiguracja.TypDokumentu`, a cancel status (`Uniewazniony`; cancelling gets its own endpoint), a status change on a cancelled document, and a status that differs from the current one in anything but `Nazwa`, `Mnemonik`, `Opis`, `Kolejnosc` (allowlist: every other scalar member of `StatusDokumentu`, read by reflection, and the statuses it gives linked documents, read by SQL; stock and reservations go through `issue-stock`, `reservations`). The current status is accepted as is. |
+| Description | none | `PATCH` `description` is refused: `Opis` does not exist on `Dokument` [meta]; it used to overwrite the title (`Tytul`). |
 | Payment form and due date | `PUT {id}/payment-terms` | FS, KFS, FZ, KFZ; one deferred payment; refused when settled by anything else. |
 | FZ issue, receipt and purchase dates, due date, number | `PUT {id}/dates` | **New.** See section 4. |
 | FS: recalculation from gross, stock issue, warehouse date of the issue | `recalculate-from-gross`, `issue-stock` | |
@@ -152,10 +159,14 @@ and variant properties have their own endpoints (1.4).
 
 ### 2.4 Warehouse documents
 
-`PATCH /api/warehouse-documents/{id}` lists `wystawil`, `wystawilaOsobaId`, `odebral`, `notes`, `externalNumber`,
-`externalDocumentDate`, `description`, but cannot open a document (`Edytuj` does not exist), and two of its members do not
-exist either (`DataDokumentuZewnetrznego`, `Opis`), so in practice nothing changes [bridge, gap report §5]. What works:
-`receipt-date` (PZ header date back to its stock date, same month) and `line-product`.
+`PATCH /api/warehouse-documents/{id}` writes `wystawil`, `odebral`, `notes` (`Uwagi`) and `externalNumber`
+(`NumerZewnetrzny`) on a WZ, PZ, RW, PW or MMW, typed and all or nothing as `PATCH /api/documents/{id}` (`validateOnly`,
+read-back, the API key's branches). It opens the document through the manager of its kind (`WydaniaZewnetrzne`,
+`PrzyjeciaZewnetrzne`, `RozchodyWewnetrzne`, `PrzychodyWewnetrzne`, `WydaniaMiedzymagazynowe`); before, it called
+`manager.Edytuj`, which none has, so every request failed. Refused (400): `externalDocumentDate` (no SDK 62 member:
+`DataDokumentuZewnetrznego` does not exist [meta]; which member holds the supplier document date on a PZ is
+[unverified]), `description` (no `Opis`), `wystawilaOsobaId` (never bound: see §2.1) and unknown fields. An MMP is not edited (404).
+Also: `receipt-date` (PZ header date back to its stock date, same month) and `line-product`.
 
 ## 3. Gaps
 
@@ -304,14 +315,16 @@ dokument sprzedaży {0}.", "Nie można usunąć e-Faktury przekazanej do wysyłk
 wygenerowana e-Faktura ma nadany numer KSeF.", "Nie można unieważnić dokumentu przekazanego do wysyłki.", "Nie można
 unieważnić dokumentu.".
 
-Today: `DELETE` exists only for customers, products, ZK, production orders and associations; documents are cancelled
-only through `PATCH statusId`, unchecked.
+Today: `DELETE` exists only for customers, products, ZK, production orders and associations. `PATCH statusId` no longer
+cancels: it refuses a cancel status, a status of another document type and a status change on a cancelled document, so
+the bridge cannot cancel a document until the endpoint below exists.
 
 Recommended:
 - `DELETE /api/documents/{id}?expectedNumber=…&validateOnly=true`: typed `Znajdz`, `MoznaUsunac` + `Bledy`, refused when
   settled, booked, KSeF, corrected or linked; reports the number that becomes a gap and the VAT record that goes.
 - `POST /api/documents/{id}/cancel` `{expectedNumber, validateOnly}`: picks the type's `Uniewazniony` status itself.
-- Remove `statusId` from `PATCH` (or check the status's type and refuse `Uniewazniony` there).
+- ~~Remove `statusId` from `PATCH` (or check the status's type and refuse `Uniewazniony` there).~~ Done: `PATCH` checks
+  the type and refuses `Uniewazniony` (2.1).
 
 Whether deleting a 2024 FZ or PZ cascades to stock, payments and VAT records was not tested [unverified].
 
@@ -451,6 +464,16 @@ Whether Nexo's JPK generator takes exactly `DataWprowadzenia` was not read from 
   but never ran; whether `Znajdz()` throws on "no record" was not tested either, hence the query.
 - That `ZwolnijNumer()` on a saved document never frees the original number is read from compiled code only
   (`ObslugaNumeracji.ZwolnijNumer()` = `ZwolnijNumer(false, false, true)`), **unverified at runtime**.
+- `PATCH /api/documents/{id}` and `PATCH /api/warehouse-documents/{id}` (typed since 2026-12-09) compiled against SDK 62
+  but never ran: that `IDokumenty.Znajdz` opens every document type, that the warehouse managers' business objects are
+  `IObiektBiznesowy`, that `Konfiguracja.TypDokumentu` carries the same `TypDokumentu` flag values as
+  `StatusDokumentu.TypyDokumentow`, that a document held in Subiekt makes `Znajdz` throw (answered 400) rather than open,
+  and that `StatusDokumentuId` on the opened copy is the status the save replaces. The status allowlist is conservative:
+  two statuses that differ only in a member Nexo ignores for that document type are still refused.
+- `DELETE {id}/associations/{targetId}`: that `ISkojarzenie.Usun()` deletes at once (no `Zapisz()`); the read-back
+  decides either way.
+- The FZ and ZK line prices are still set late-bound (`Cena.NettoPrzedRabatem` …); a price that binds to no member now
+  refuses the request instead of being dropped.
 - Contractor card fields (3.3), compiled only: that EF6 translates the read-back projection
   (`RachunekPodstawowy.Numer`, `WalutaLimitow.Symbol`); that the card from `IPodmioty.Znajdz` is a `PodmiotBO` (else
   a new account is refused with 400); that a `Waluta` loaded through `sfera.Waluty().Dane` is accepted as the card's
