@@ -487,6 +487,16 @@ public class DocumentCapabilitiesDto
     public IReadOnlyList<string> ExplicitDocumentNumber { get; set; } = Array.Empty<string>();
 
     /// <summary>
+    /// Document symbols and the party roles <c>PUT /api/documents/{id}/party</c> moves to another contractor card, e.g.
+    /// <c>FS: [buyer, recipient, payer]</c>; the first role is the document's main contractor (<c>Dokument.Podmiot</c>).
+    /// </summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<string>> DocumentPartyRoles { get; set; } =
+        new Dictionary<string, IReadOnlyList<string>>();
+
+    /// <summary>The body fields <c>PUT /api/documents/{id}/party</c> applies.</summary>
+    public IReadOnlyList<string> DocumentPartyFields { get; set; } = Array.Empty<string>();
+
+    /// <summary>
     /// Endpoints, relative to <c>/api/documents</c>, that apply <c>invoiceForm</c> (paper / KSeF form of an invoice).
     /// </summary>
     public IReadOnlyList<string> InvoiceForm { get; set; } = Array.Empty<string>();
@@ -572,6 +582,12 @@ public class DocumentCapabilitiesDto
     public IReadOnlyList<string> CustomerUpdateFields { get; set; } = Array.Empty<string>();
 
     /// <summary>
+    /// True: <c>PUT /api/customers/{id}</c> honours <c>validateOnly</c> (checks everything, asks Nexo, saves nothing) and
+    /// refuses JSON properties it does not have. A bridge without it drops both and saves.
+    /// </summary>
+    public bool CustomerUpdateValidateOnly { get; set; }
+
+    /// <summary>
     /// Operations that compare NIPs normalised (letters and digits only, case and "PL" before ten digits ignored) and never
     /// take one of several cards silently: <c>by-nip</c>, <c>create</c>, <c>update</c>, <c>customer-order</c>,
     /// <c>bank-payment</c>.
@@ -595,6 +611,34 @@ public class DocumentCapabilitiesDto
 
     /// <summary>The body fields <c>PUT /api/documents/{id}/dates</c> applies.</summary>
     public IReadOnlyList<string> DocumentDatesFields { get; set; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Typed purchase correction endpoints (line plan, read-back, <c>validateOnly</c>), as paths:
+    /// <c>/api/documents/purchase-invoice-correction</c> (KFZ) and <c>/api/warehouse-documents/pz-correction</c> (KPZ).
+    /// </summary>
+    public IReadOnlyList<string> PurchaseCorrection { get; set; } = Array.Empty<string>();
+
+    /// <summary>The body fields the purchase correction endpoints apply.</summary>
+    public IReadOnlyList<string> PurchaseCorrectionFields { get; set; } = Array.Empty<string>();
+
+    /// <summary>
+    /// The body fields <c>PATCH /api/documents/{id}</c> writes, all or nothing; any other field is refused (400). A bridge
+    /// without the entry logs a field it cannot write and saves the rest ("with some warnings").
+    /// </summary>
+    public IReadOnlyList<string> DocumentUpdateFields { get; set; } = Array.Empty<string>();
+
+    /// <summary>
+    /// The body fields <c>PATCH /api/warehouse-documents/{id}</c> writes, all or nothing. A bridge without the entry refuses
+    /// every warehouse document update.
+    /// </summary>
+    public IReadOnlyList<string> WarehouseDocumentUpdateFields { get; set; } = Array.Empty<string>();
+
+    /// <summary>
+    /// The <c>by-number</c> endpoints, as paths, that compare the full number exactly (letter case aside) and answer 409
+    /// when several documents carry it. A bridge without the entry may return a document whose number only contains the
+    /// one asked for.
+    /// </summary>
+    public IReadOnlyList<string> NumberLookup { get; set; } = Array.Empty<string>();
 }
 
 /// <summary>Outcome of POST /api/documents/{id}/recalculate-from-gross.</summary>

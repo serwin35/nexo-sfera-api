@@ -35,6 +35,214 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read again right before a write. New controller file; `DocumentsController` is unchanged. Not run against a Nexo
   database (see the PR's unverified list).
 
+### Changed (2026-12-10) - `PUT /api/documents/{id}/party` after review
+- Same taxpayer only: the card the role names now and the target must carry the same NIP (`CustomerNipRules.Normalize`),
+  neither empty, and the role must not be empty; otherwise 400 saying that a different buyer needs a correction (FS) or is
+  another supplier's invoice (FZ), out of scope. A printed NIP (`PodmiotWybrany`) that differs on Nexo's copy refuses; a
+  changed printed name or address (`AdresKontrahenta`) is a warning with both values. `mainPartyAfter` (now with
+  `address`) is filled from Nexo's copy with `validateOnly`.
+- Links fail closed and include `DokumentPowiazany` both ways (a WZ points to its FS, a PZ to its FZ): counted and listed
+  in SQL, refused when any or when unreadable, and counted again on the opened copy. `DocumentLinks.Read` is no longer
+  used here.
+- KSeF fails closed: only `DoWyslaniaNieWygenerowano`, `NieDotyczy` and `NiePodlegaWysylce` pass, an unreadable status
+  refuses; deleted e-invoices, `PowiazanieZDokumentemElektronicznym`, `ReczniePowiazanyDokumentElektroniczny` and offline or
+  emergency invoice forms (`FormaFakturyNienatychmiastowa`) refuse.
+- The content guard also compares the tax id kind, `ProceduryJpkVat`, `TypDokumentuJpkVat`, `PrzyczynaZwolnieniaVAT`,
+  both exchange rates, `WyliczenieVAT`, `PodlegaDeklaracjiIntrastat`, `RachunekBankowyKlienta` and each payment's form.
+- A settlement tied to a bank order, a collection document, an assignment, an accounting note, a compensation proposal,
+  a VAT/KPiR/EP/ZPiK/OSS entry or accounting document lines refuses. Its `RachunekBankowySplaty` is read before and after
+  (`settlements[].repaymentAccountIdBefore/After`); a moved one is `notKept`.
+- `changed: false` still checks the saved state (`PodmiotWybrany` of `Podmiot`, settlements on the financial party) and
+  answers 500 with `notKept` when it does not hold. Nexo's `PodmiotFinansowy` must match the bridge's table before a
+  save with a settlement.
+- An unreadable `MoznaZapisac` refuses. Discarding Nexo's copy and the read-back after a successful `Zapisz()` can no
+  longer turn a saved document into an unexplained error: both answer "saved" with the document id.
+- An exported or sent JPK_V7M/V7K covering a date of an FS or FZ is a warning.
+- Second review: Nexo clears `RachunekBankowyKlienta` when the main card leaves an FS or FZ; the bridge puts back the new
+  card's active account with the same number (a warning), compares the account by number and reads it back, and refuses
+  with "add account … to card …" when the new card has none. A liability repaid by bank whose repayment account belongs
+  to another card than the new financial party refuses before the save (Nexo would clear it). `expectedNumber` is
+  checked before the replay, so a wrong id answers 409. The printed NIP of the recipient (`OdbiorcaWybrany`) and the
+  payer (`Platnik`) is guarded like the main contractor's. The shared NIP must be a Polish NIP with a valid check digit
+  or an EU VAT number with its prefix. `BankAccountNumberRules.cs` is a byte-identical copy of the file #115 adds.
+
+### Added (2026-12-10) - `PUT /api/documents/{id}/party`: move a party role to another contractor card
+- New endpoint. It moves one role of a saved document to another card:
+  - FS: `buyer`, `recipient`, `payer`;
+  - WZ: `recipient`, `buyer`, `payer`;
+  - FZ: `seller`;
+  - PZ: `supplier`.
+
+  Body: `{role, contractorId, expectedContractorId, expectedNumber, validateOnly}`. Typed through Nexo's party service
+  (`PodmiotyDokumentu.SprobujUstawic…WedlugId`), all or nothing, one `Zapisz()`. Meant for moving documents off a
+  duplicate card before it is deleted, and for wrong-customer documents from the ILUO migration.
+- On an FZ the invoice's contractor is the **seller** (`UstawSprzedawceWedlugId`). `UstawDostawceWedlugId` sets a
+  separate "other supplier" and leaves `Podmiot` unchanged [IL]. `docs/BRIDGE-EDIT-CAPABILITIES.md` 3.2 said otherwise
+  and is corrected. `supplier` on an FZ is refused with a pointer to `seller`.
+- Refused with 400 before the document is opened:
+  - cancelled;
+  - KSeF number, sent KSeF status, or an e-invoice;
+  - settled or partly settled, a payment that is not deferred, or a finance document;
+  - `StatusKsiegowy` 3–5;
+  - any document date in Nexo's locked period, or a lock that cannot be read;
+  - corrections;
+  - any linked document (listed);
+  - a target card that is missing, inactive, undefined or one-time.
+
+  409 when `expectedNumber` or `expectedContractorId` does not match. A document outside the key's branches answers 404.
+- Nexo's reading of every role (`DokumentPodmiotExtensions`) must match the SQL facts. After the change, refused with 400
+  when:
+  - the requested role does not end on the card;
+  - another role moves anywhere other than from the previous card to the new one (the payer following the buyer is
+    allowed and reported in `followedRoles`);
+  - amounts, currency, calculation method, transaction, price level, VAT flags, invoice form, lines or payments would
+    change.
+- Read back in SQL after the save: every role, `PodmiotWybrany`, the totals, and each settlement's `Podmiot` against the
+  document's financial party. Any difference is 500 with `notKept`. `remainingReferences` lists fields still naming the
+  previous card.
+- Capabilities: `documentPartyRoles`, `documentPartyFields`.
+- `src/Helpers/PeriodLock.cs` is a byte-identical copy of the helper PR #117 extracts; whichever merges second keeps one.
+- Not run against a Nexo database. The [unverified] list and the first-use protocol are in
+  `docs/BRIDGE-EDIT-CAPABILITIES.md` 3.2.
+
+### Changed (2026-12-09) - Typed purchase corrections: KFZ rewritten, KPZ added
+- `POST /api/documents/purchase-invoice-correction` (KFZ) is typed (`PurchaseCorrectionWriter`), all or nothing, with a
+  line plan, a read-back before and after the save and `validateOnly`. The old dynamic path bound members that do not
+  exist (`PozycjeKorygowane`, `Koryguj`, `IloscPoKorekcie`, `CenaNettoPoKorekcie`), so requested line changes were dropped
+  and the KFZ was saved anyway; it also dropped `notes`.
+- New `POST /api/warehouse-documents/pz-correction` (KPZ) for a PZ no FZ realizes, same contract.
+- A line corrects a position by id: quantity change and/or net price after. A product swap takes a position to 0 and
+  adds a line of another product (same unit, VAT rate, warehouse); [unverified] on a real FZ, refused by the read-back
+  when Nexo does not keep it.
+- A KFZ needs the supplier's correcting invoice number and dates (`externalNumber`, `issueDate`, `receiptDate`); saving
+  needs `expectedNumber` (409) and `expectedGrossChange` (KPZ: `expectedNetChange`) within `tolerance` (at most 0.05).
+  The expected change is compared with Nexo's VAT table (`Dokument.TabeleVat`), which must agree with the lines to
+  max(0.05, 0.01 × changed lines).
+- KFZ and KSeF: `ksefNumber` or `outsideKsefReason`, one required. A correction in KSeF is always refused with where Nexo
+  holds it and a pointer to the KSeF import (a manual KFZ has no KSeF number for JPK and a later import would duplicate
+  it); one outside KSeF (`outsideKsefReason`: foreign supplier, issued before the supplier's KSeF date, exempt until
+  2027-01-01, KSeF failure) is refused when the KSeF buffer holds the supplier's e-invoice with the same number or cannot
+  be read, and warns when the supplier has a Polish NIP and the correction is dated from 2026-04-01.
+- Refused before Nexo: outside the key's branches (404), booked (`StatusKsiegowy` 3–5), locked period (the KFZ's warehouse
+  date included), cancelled, not PLN, already corrected, an FZ whose PZ has a KPZ, a duplicate supplier correction number,
+  a PZ linked with an FZ/KFZ (stricter than Nexo's lock on a KPZ linked with a purchase document,
+  `ZablokujJesliJestHandlowy`), a price change on a discounted line or a gross document. Linked documents in other branches
+  are counted, not named. After Nexo's calculation: goods not free on the warehouse day (`IloscWolna`), not left of the
+  delivery they came from (lots' `IloscWolna`, the delivery's `IloscDostepna`, all four read; the delivery found from
+  the PZ line either way of the realization), or Nexo's shortages; lines not kept; the
+  expected change missed. A throw before `Zapisz()` answers 400 "nothing was saved".
+- **Breaking** for the KFZ route: the request body is `PurchaseCorrectionRequest`. A correction without a corrected FZ
+  (`customerId`/`customerNIP`) is no longer made, and `correctionReason`, `dryRun`, `warehouseSymbol`,
+  `originalDocumentNumber`, `reserveNumber`, `refundPaymentMethodId`, `unit`, `itemCorrectionReason` are refused by name
+  with the reason. The response is `PurchaseCorrectionDto`. No caller used the route (migrator, WolfFire, MCP tools).
+- Capabilities: `purchaseCorrection` (both endpoints) and `purchaseCorrectionFields`; `customerNipNormalized` no longer
+  lists `documents/purchase-invoice-correction`.
+- `PeriodLock` reads Nexo's period lock and the date it follows; `PUT /api/documents/{id}/dates` uses it unchanged.
+- First-use protocol and the [unverified] list: `docs/BRIDGE-EDIT-CAPABILITIES.md` §3.5.1.
+
+### Fixed (2026-12-09) - `POST /api/documents/purchase-invoice/from-receipts` refused every request
+- Every request was refused before `Zapisz()` with "lines: line … of PZ … is realized for 0 of 1; a partial realization
+  is refused" (production 9.12, PZ MG/2023/01/2, `validateOnly`). The partial-realization check of the #112 review
+  follow-up read `RealizacjaPozycji.Ilosc` before the save. On a PZ→FZ realization Nexo creates the record without a
+  quantity: in SDK 62.0.0.9537 `KreatorRealizacji.Utworz` hands the quantity to the strategy, and
+  `StrategiaRealizacjiPrzyjeciaDoDZ.ObsluzDodawanieOverride` only adds the document links and never calls the base
+  override that sets `Ilosc`.
+- Before the save, each PZ line is covered by the invoice line that realizes it: the invoice line's
+  `IloscWJednostceBazowej` (Nexo sets it with the line's quantity and unit) against the PZ line's, to the 6 decimals Nexo
+  stores; a consolidated line against the sum of its PZ lines. Less refuses (partial realization), more refuses, a
+  base-unit quantity that cannot be read refuses. The records' quantity is no longer read before the save. Each line of
+  the response carries `baseQuantity`.
+- After the save, the saved lines and realization records (`RealizacjaPozycji` with `Istnieje`) are read back in SQL into
+  `savedRealization` (per PZ line: base quantity, invoice lines, the invoiced base quantity, what the records hold). A PZ
+  line the saved invoice does not realize, realizes twice or for less or more than the line, records holding a quantity
+  other than 0 and the line's, or a realization read-back that fails, answer 500 with `notKept`, the saved invoice's id
+  and `document`.
+- Not verified: whether Nexo writes `RealizacjaPozycji.Ilosc` for a PZ→FZ realization during the save. No code or SQL of
+  SDK 62.0.0.9537 sets it on that path, so 0 passes; the first save shows it in `savedRealization[].recordQuantity`.
+
+### Fixed (2026-12-09) - Unsafe document endpoints refuse instead of guessing
+- `GET /api/documents/by-number/{number}`, `/api/offers/by-number/{number}`, `/api/customer-orders/by-number/{number}`:
+  the full number (`NumerWewnetrzny.PelnaSygnatura`) is compared exactly, letter case and surrounding blanks aside, in one
+  typed query instead of a scan with `Contains` (`FS 2024/07/7` could answer `FS 2024/07/77`). Several documents with the
+  number: 409 listing their ids, nothing picked. None, or only outside the API key's branches: 404. Blank: 400. `%2F` in
+  the route reads as '/'. A failed query is a 500, no longer a 404. The branch filter runs on every match, no cap before
+  it.
+- `PATCH /api/documents/{id}`: typed (`DocumentHeaderWriter`), all or nothing, `validateOnly`, read-back, branch-scoped
+  (404). Every field is checked before the document is opened; a field that cannot be written refuses the request (400,
+  nothing saved) instead of 200 "with some warnings". Refused: `dueDate` (the term is the payment's: `PUT {id}/payment-terms`
+  or, for an FZ, `PUT {id}/dates`), `description` (no `Opis`; it used to overwrite `Tytul`), `wystawilaOsobaId` (the
+  member, `WystawilaOsoba`, is an `Osoba`; the id was looked up among contractors and never bound, and which `Osoba` an
+  employee id stands for is not verified), unknown fields, `saleDate` on anything but a ZK (on a sales or purchase
+  document or its correction it is the VAT tax point, and `PATCH` has no KSeF, booking or VAT period check; an FZ has
+  `PUT {id}/dates`), and `statusId` of another document type, a cancel status (`Uniewazniony`), a status change on a
+  cancelled document, or a status that differs from the current one in anything but `Nazwa`, `Mnemonik`, `Opis` and
+  `Kolejnosc` (stock effects, reservation, automatic documents, `Zamkniety`, `Edycja`, `Zaakceptowany`,
+  `ZezwalajNaNiepelnaRealizacje`, `UwzglednijIWS`, `Przejsciowy`, the statuses it gives linked documents). The status is
+  checked on the opened copy. A document Nexo does not open for editing (held in Subiekt) is a 400, no longer a 500.
+  `notes`-only requests behave as before.
+- `PATCH /api/warehouse-documents/{id}`: opens a WZ, PZ, RW, PW or MMW through the manager of its kind and writes
+  `wystawil`, `odebral`, `notes`, `externalNumber` the same way; it used to call `manager.Edytuj`, which does not exist, so
+  every request failed. `externalDocumentDate` and `description` are refused (no SDK 62 member), `wystawilaOsobaId` as
+  above.
+- `POST /api/documents/{id}/associate` writes a `Skojarzenie` through `DocumentSkojarzenie` and reads it back; it used to
+  add to `DokumentyPowiazane` on an entity and answer success without saving (`saved = true`). Only `relationType: related`;
+  `realization`, `correction` and others are refused (400). Both documents are branch-scoped (404). The answer keeps its
+  shape (`sourceDocumentNumber`, `targetDocumentNumber`: the bare full number) and adds `alreadyAssociated`.
+- `DELETE /api/documents/{id}/associations/{targetId}` deletes the `Skojarzenie` between the two documents (either way
+  round) and reads back that none is left (500 otherwise); a link Nexo keeps itself (`DokumentyPowiazane`,
+  `DokumentyRealizujace`) is refused (400). It used to answer success without saving.
+- `POST /api/documents/purchase-invoice` (FZ) and `POST /api/documents/customer-order` (ZK): every line is matched to its
+  card (two SQL queries) before the document is created. A line without `productId`/`productSymbol`, an unknown product,
+  a symbol of several cards, an id whose card has another symbol, a unit the card lacks, both prices, or a field these
+  endpoints never applied (`discountPercent` other than 0, `vatRate`, `name`, `description`, `warehouseSymbol`) refuses the
+  whole request (400, items listed by index). A line Nexo does not add, or whose price binds to no member, aborts the
+  request unsaved. A number reserved with `reserveNumber` is given back (`ZwolnijNumer`) on every way out but a save: a
+  refused line, the branch check before `Zapisz()`, `Zapisz()` false, an exception. `productId` with a `productSymbol` in
+  another letter case names the same card. Lines used to be skipped and the document saved with the rest.
+- `GET /api/documents/capabilities`: `documentUpdateFields`, `warehouseDocumentUpdateFields`, `numberLookup`.
+- `SavedSalesDocuments.Open` removed (its only caller was the old `PATCH`).
+### Changed (2026-12-09) - `PUT /api/customers/{id}` writes bank account, terms, credit limit, VAT settings, message, notes; `validateOnly`; MCP NIP lookup
+- `PUT /api/customers/{id}` writes `bankAccount` (becomes the main account, `Podmiot.RachunekPodstawowy`: the card's
+  account with that number, reactivated if needed, or a new one added by Nexo's `PodmiotBO.DodajRachunekBankowy`:
+  active, the system currency of the card's unit of work, named after the bank branch as in Subiekt; nothing is deleted
+  or deactivated; a card whose only account is not the main one is refused, because Nexo fails adding a second one
+  there), `paymentTermSales` / `paymentTermPurchase` (`TerminPlatnosciSprzedaz` / `Zakup`, days 0-999),
+  `tradeCreditLimit` (`LimitKredytuKupieckiego`, >= 0, two decimals, **in the card's own `WalutaLimitow`, which may be
+  EUR**: the bridge does not change it; only a card without one gets the system currency for a limit above 0), the new
+  `maxCreditPaymentTerm`
+  (`MaksymalnyTerminPlatnosciKredytu`), `euTaxId` (`NIPUE`, letters and digits upper case, with `PodatnikUE`),
+  `isEuTaxpayer`, `alwaysUseEuVat`, `vatDeductible`, `agriculturalProducer`, `displayMessage`, `messageText`, `notes`,
+  `isOneTime` and `loyaltyProgramParticipant`. Same pattern as #111/#113: typed through the card's business object,
+  compared on the card before `Zapisz()` (400, nothing saved), read back in SQL after it (500 with the card when Nexo did
+  not keep a value). Blank text is refused, not cleared. `notes` / `messageText` are compared with line ends as "\n".
+- The account number is checked before Nexo (`BankAccountNumberRules`): NRB (26 digits, "PL" optional) or IBAN, ISO
+  13616 check digits; stored compact, a Polish IBAN as its NRB. `bankAccount` takes up to 42 characters (was 34) so a
+  spaced IBAN fits.
+- Cross-field checks against the card: an EU taxpayer needs a VATIN, `isEuTaxpayer: false` is refused while the card
+  holds one, `alwaysUseEuVat: true` needs a VATIN, `displayMessage: true` needs a text.
+- Still refused (400), now with the reason: `sun` (read-only in Nexo), `contractorType` (unused field), `bankName` (the
+  bank is a bank's card, `RachunekBankowy.PodmiotBankowy`), `documentBlock` (unused field).
+- `validateOnly` (default false) on `PUT`: applies and checks everything, asks Nexo `MoznaZapisac` (false: 400 with its
+  messages; no verdict: 500), saves nothing, returns the card as it would be saved. An older bridge ignores the field
+  and saves: check `customerUpdateValidateOnly: true` in `GET /api/documents/capabilities` first.
+- `PUT /api/customers/{id}` refuses JSON properties its model does not have, also inside `address` (400 naming them),
+  so a misspelt `validateOnly` no longer saves. Callers checked: WolfFire's `PushContractorToNexoJob` sends only
+  `fullName`, `shortName`, `regon`; the ILUO migrator has no customer `PUT`.
+- `saved` on every `PUT` / `POST /api/customers` response: `false` = nothing saved (400, 404, 409, `validateOnly`),
+  `true` = saved (200/201, or 500 "saved, but not as requested"); absent after an unexpected 500 = unknown.
+- `POST /api/customers` writes the same new fields when they differ from a new card's defaults (before: 400) and reads
+  them back after the save; `sun`, `contractorType` other than Customer and `bankName` stay refused. `euTaxId` is
+  checked and stored as on `PUT` (before: trimmed only); a VATIN may be sent with separators (up to 32 characters).
+- `customerUpdateFields` in `GET /api/documents/capabilities` lists the new fields; `customerUpdateValidateOnly: true`
+  is new.
+- MCP: `CreateCustomer` goes through `CustomerCreator` (normalised and checked NIP, duplicate NIP or symbol refused with
+  the card's id, all or nothing; new `firstName` / `lastName` for a person; an address needs city and postal code).
+  `GetCustomerDetails` by `nip`, and the buyer of `CreateSalesInvoice` / `CreateCustomerOrder`, use
+  `CustomerReader.ContractorByNip` / `ContractorByIdOrNip`, so a NIP with separators or "PL" finds the card. A missing,
+  ambiguous or refused customer is now an error before anything is saved (before, the failure was only logged and the
+  save went ahead without a customer); `customerId` and `customerNip` sent together must name the same card. `GetCustomerDetails` reads the payment term and credit limit from `TerminPlatnosciSprzedaz` and
+  `LimitKredytuKupieckiego` (the old member names do not exist, so they were always null).
+
 ### Changed (2026-12-09) - `PUT /api/documents/{id}/dates`, third review
 - Settlement: with `dueDate`, a saved settlement due date (`Rozrachunek.TerminPlatnosci`) that differs from the saved
   payment's goes into `notKept` (500). Before the save, `after.settlementDueDate` keeps the old value with
@@ -184,7 +392,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Refused last before `Zapisz()`: an invoice whose branch, supplier, warehouse, dates, external number or transaction
   differ from the request; a line from the receipts without its realization record (`RealizacjaPozycji` in
   `PozycjeRealizowane`; an unlinked FZ is never saved), PZ lines not realized exactly once or not for their whole
-  quantity (`RealizacjaPozycji.Ilosc` against the line's quantity or its base-unit quantity); a payment that is not the
+  quantity (in the base unit; how it is measured: see the fix of 2026-12-09 above); a payment that is not the
   one requested; an FZ of the same supplier with the same invoice number (case and every whitespace ignored); an amount
   outside `tolerance` (default 0.00) of `expectedTotalGross` / `expectedAmountToPay`. An FZ of a supplier with the same
   NIP issued the same day for the same gross is a warning, not a refusal. A PZ that is missing or outside the API key's branches: 404, one message.
@@ -193,7 +401,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`ZrodloNumerowRezerwujace.PodajPrzewidywanyNumer`, nothing reserved), and saves nothing. A save returns 201 with the
   same description, the invoice as `GET /api/documents/{id}` shows it, `payments` and `settlement` read back in SQL, and
   `realizedReceiptIds`; a read-back or a `Dispose()` that fails after the save is a warning, never an error without the
-  id.
+  id (the realization read-back added by the fix of 2026-12-09 above is `notKept`, 500, with the id).
 - `GET /api/documents/capabilities` → `purchaseInvoiceFromReceipts`, `purchaseInvoiceFromReceiptsOptions`.
 
 ### Fixed (2026-12-08) - sales invoices and receipts get the requested payment (supersedes #34)

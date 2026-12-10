@@ -176,7 +176,7 @@ public class CustomerNipRulesTests
         {
             "by-nip", "create", "update", "customer-order", "bank-payment",
             "documents/sales-invoice", "documents/customer-order", "documents/purchase-invoice",
-            "documents/sales-invoice-correction", "documents/purchase-invoice-correction", "documents/receipt",
+            "documents/sales-invoice-correction", "documents/receipt",
             "documents/advance-invoice", "documents/vat-margin-invoice",
             "warehouse-documents/wz", "warehouse-documents/pz",
             "orders/supplier", "orders/offers",
@@ -211,5 +211,25 @@ public class CustomerNipRulesTests
         Assert.Equal(
             "customerNIP: Nexo refused contractor 110914 on the document (Podmiot jest nieaktywny.); nothing was saved.",
             CustomerNipRules.RefusedOnDocumentMessage("customerNIP", 110914, " Podmiot jest nieaktywny. "));
+    }
+
+    [Theory]
+    [InlineData("1234567890", null)]
+    [InlineData("1234567890", "PL 123-456-78-90")]
+    [InlineData(null, "  ")]
+    public void AnIdAndANipOfOneCardAgree(string? cardNip, string? requestedNip)
+    {
+        Assert.Null(CustomerNipRules.IdNipMismatchMessage("customerNip", 77, cardNip, requestedNip));
+    }
+
+    [Fact]
+    public void AnIdAndANipOfDifferentCardsAreRefused()
+    {
+        Assert.Equal("customerNip: contractor 77 has NIP 123-456-78-90, not 9876543210; send the id or the NIP of one card. " +
+                     "Nothing was saved.",
+            CustomerNipRules.IdNipMismatchMessage("customerNip", 77, "123-456-78-90", " 9876543210 "));
+        Assert.Equal("customerNip: contractor 77 has no NIP, not 9876543210; send the id or the NIP of one card. " +
+                     "Nothing was saved.",
+            CustomerNipRules.IdNipMismatchMessage("customerNip", 77, null, "9876543210"));
     }
 }

@@ -10,8 +10,8 @@ namespace NexoSferaApi.Tests;
 
 /// <summary>
 /// HTTP contract of <c>allowTradeCredit</c> on <c>POST /api/customers</c> and <c>PUT /api/customers/{id}</c>: capabilities
-/// announce it, and the fields the endpoints still do not write are refused before anything reaches Nexo. None of these
-/// requests reaches the SDK.
+/// announce it, and invalid or still unwritten fields are refused before anything reaches Nexo. None of these requests
+/// reaches the SDK.
 /// </summary>
 public sealed class CustomerTradeCreditContractTests(NexoApiFactory factory) : IClassFixture<NexoApiFactory>
 {
@@ -29,28 +29,29 @@ public sealed class CustomerTradeCreditContractTests(NexoApiFactory factory) : I
     }
 
     [Fact]
-    public async Task CreateRefusesTheCreditLimitButNotMerchantCredit()
+    public async Task CreateChecksTheCreditLimitAndAcceptsMerchantCredit()
     {
         var response = await Send(HttpMethod.Post, "/api/customers",
-            "{\"shortName\":\"Firma ABC\",\"allowTradeCredit\":true,\"tradeCreditLimit\":5000}");
+            "{\"shortName\":\"Firma ABC\",\"allowTradeCredit\":true,\"tradeCreditLimit\":-1}");
         var json = await response.Content.ReadAsStringAsync();
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Contains("tradeCreditLimit: not supported by POST /api/customers", json);
+        Assert.Contains("tradeCreditLimit: from 0 to 999999999999.99.", json);
+        Assert.DoesNotContain("not supported", json);
         Assert.DoesNotContain("allowTradeCredit:", json);
     }
 
     [Fact]
-    public async Task UpdateRefusesTheCreditLimitButNotMerchantCredit()
+    public async Task UpdateChecksTheCreditLimitAndAcceptsMerchantCredit()
     {
         var response = await Send(HttpMethod.Put, "/api/customers/77",
-            "{\"allowTradeCredit\":false,\"tradeCreditLimit\":5000}");
+            "{\"allowTradeCredit\":false,\"tradeCreditLimit\":5000.125}");
         var json = await response.Content.ReadAsStringAsync();
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Contains("Invalid customer update; nothing was saved", json);
-        Assert.Contains("tradeCreditLimit: not supported by PUT /api/customers/{id} (writable: shortName, fullName, nip, regon, allowTradeCredit, email, phone, website, address, isActive)", json);
-        Assert.DoesNotContain("allowTradeCredit: not supported", json);
+        Assert.Contains("tradeCreditLimit: at most 2 decimal places.", json);
+        Assert.DoesNotContain("not supported", json);
     }
 
     private Task<HttpResponseMessage> Send(HttpMethod method, string path, string json) =>

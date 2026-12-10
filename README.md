@@ -230,7 +230,7 @@ w oddziale IT:
 - `branchSymbol` przyjmują: faktura sprzedaży, paragon (zwykły, imienny, fiskalny), faktura zaliczkowa, faktura VAT marża,
   faktura zakupu i zamówienie od klienta (`/api/documents/...`) oraz WZ, PZ, RW i PW (`/api/warehouse-documents/...`).
   Pełna lista: `GET /api/documents/capabilities` → `requestBranch`. Każdy inny endpoint odrzuca to pole (400).
-- Korekty (korekta faktury sprzedaży, zwrot do paragonu, korekta faktury zakupu) nie przyjmują `branchSymbol`: Nexo
+- Korekty (korekta faktury sprzedaży, zwrot do paragonu, korekta faktury zakupu, korekta PZ) nie przyjmują `branchSymbol`: Nexo
   zakłada je w oddziale korygowanego dokumentu. Most sprawdza to przed zapisem i odrzuca korektę, którą Nexo umieściłby
   gdzie indziej.
 - Jeszcze nieobsługiwane: MM, RW z zamówienia, realizacja ZK (dokument bierze oddział zamówienia), sprzedaż sklepu,
@@ -392,7 +392,10 @@ curl -X POST http://localhost:5000/api/customers \
 - `201`: utworzona kartoteka.
 - `400`: błędne pola albo odmowa zapisu w nexo, po jednym komunikacie na problem; nic nie jest zapisywane.
 - `409`: symbol lub NIP ma już inny kontrahent; nic nie jest zapisywane, a `data` to ten kontrahent.
-- Pola, których endpoint nie zapisuje (rachunek bankowy, terminy płatności, limit kredytu, SUN, …), dają `400`, gdy są ustawione.
+- `bankAccount`, `paymentTermSales`, `paymentTermPurchase`, `tradeCreditLimit`, `maxCreditPaymentTerm`, `messageText`,
+  `alwaysUseEuVat: true`, `vatDeductible: false`, `agriculturalProducer: true`, `displayMessage: true` i
+  `loyaltyProgramParticipant: true` zapisuje tak samo jak `PUT` (niżej) i odczytuje z bazy po zapisie (`500`, gdy nexo
+  czegoś nie zachował). `sun`, `contractorType` inny niż `0` i `bankName` dają `400` z powodem.
 
 **Kredyt kupiecki (`allowTradeCredit`)** — `POST /api/customers` i `PUT /api/customers/{id}`
 (`GET /api/documents/capabilities` → `customerTradeCredit`: `create`, `update`). Ustawia w kartotece „Zezwalaj na kredyt
@@ -412,7 +415,7 @@ curl -X PUT http://localhost:5000/api/customers/77 \
   zapisaną wartość w `allowTradeCredit`. Gdy nexo jej nie zachowa, odpowiedź to `500` z kartoteką w `data`.
 - Nexo odmawia `false`, gdy kontrahent ma domyślną formę płatności odroczonej (`400` z komunikatem nexo). Zmiana wymaga
   w nexo uprawnienia „Przyznawanie limitu kredytowego” dla operatora mostu.
-- Limit kredytu (`tradeCreditLimit`) nadal nie jest obsługiwany (`400`).
+- Limit kredytu to osobne pole `tradeCreditLimit` (niżej, „Rachunek, terminy, limit, VAT”).
 
 ### Kontrahent po NIP i duplikaty kartotek
 
@@ -433,7 +436,10 @@ porównują `GET /api/customers/by-nip/{nip}`, kontrola duplikatu w `POST` i `PU
   KSeF). Przed dezaktywacją sprawdź, czy to ten sam nabywca.
 
 **Edycja kartoteki (`PUT /api/customers/{id}`)** — zapisuje tylko wysłane pola (`customerUpdateFields`): `shortName`,
-`fullName`, `nip`, `regon`, `allowTradeCredit`, `email`, `phone`, `website`, `address`, `isActive`.
+`fullName`, `nip`, `regon`, `allowTradeCredit`, `email`, `phone`, `website`, `address`, `isActive`, `bankAccount`,
+`paymentTermSales`, `paymentTermPurchase`, `tradeCreditLimit`, `maxCreditPaymentTerm`, `euTaxId`, `isEuTaxpayer`,
+`alwaysUseEuVat`, `vatDeductible`, `agriculturalProducer`, `displayMessage`, `messageText`, `notes`, `isOneTime`,
+`loyaltyProgramParticipant`. `sun`, `contractorType`, `bankName` i `documentBlock` dają `400` z powodem.
 
 ```bash
 curl -X PUT http://localhost:5000/api/customers/102480 \
@@ -461,6 +467,54 @@ curl -X PUT http://localhost:5000/api/customers/102480 \
 - `nip`: zapisywany po normalizacji i tylko wtedy, gdy się zmienia; NIP innej kartoteki daje `409` z listą w `data`.
 - Każde zapisane pole most sprawdza na kartotece tuż przed `Zapisz()` (`400`, nic nie zapisane) i odczytuje z bazy po
   zapisie: gdy nexo go nie zachowa, odpowiedź to `500` z kartoteką w `data` i polem w `errors`.
+- `saved` w odpowiedzi `PUT` i `POST`: `false` — nic nie zostało zapisane (każde `400`, `404`, `409` i `validateOnly`);
+  `true` — zapisane (`200`/`201`, albo `500` „zapisane, ale nie tak, jak w żądaniu”: popraw kartotekę w Subiekcie);
+  brak pola przy nieoczekiwanym `500` — nie wiadomo, sprawdź kartotekę `GET`-em.
+- Pole, którego model `PUT` nie zna (np. literówka `validate_only`, także w `address`), daje `400` z jego nazwą, zamiast
+  zostać pominięte przy zapisie reszty.
+- `validateOnly: true`: most ustawia i sprawdza wszystko jak przy zapisie, pyta nexo, czy zapisałby kartotekę
+  (`MoznaZapisac`; „nie” → `400` z komunikatami nexo, brak odpowiedzi nexo → `500`), i niczego nie zapisuje: `200` z
+  kartoteką taką, jaka byłaby po zapisie. Starszy most to pole pomija i zapisuje, więc najpierw sprawdź, czy
+  `GET /api/documents/capabilities` ma `customerUpdateValidateOnly: true`.
+
+**Rachunek, terminy, limit, VAT** (`PUT /api/customers/{id}`; w `POST` te same pola, które różnią się od domyślnych):
+
+```bash
+curl -X PUT http://localhost:5000/api/customers/102480 \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer your-api-key" \
+  -d '{ "bankAccount": "PL61 1090 1014 0000 0712 1981 2874", "paymentTermSales": 14, "validateOnly": true }'
+```
+
+- `bankAccount`: NRB (26 cyfr, z `PL` albo bez) albo IBAN; spacje i `-` dozwolone, cyfry kontrolne sprawdzane przed nexo.
+  Konto staje się podstawowym (`RachunekPodstawowy`): istniejące konto kartoteki z tym numerem (nieaktywne zostaje
+  aktywowane) albo nowe, dodane metodą nexo `DodajRachunekBankowy` (aktywne, w walucie systemowej, z nazwą oddziału
+  banku z katalogu banków, tak jak w Subiekcie). Poprzednie podstawowe zostaje na kartotece; nic nie jest kasowane ani
+  dezaktywowane. Gdy kartoteka dochodzi do dwóch kont, nexo sam aktywuje nieaktywne konto podstawowe. Kartoteka z
+  jednym kontem, które nie jest podstawowe, dostaje `400`: najpierw wyślij numer tego konta (zostanie podstawowym) albo
+  ustaw podstawowe w Subiekcie. Nexo sprawdza, czy ten numer ma aktywne konto innego kontrahenta
+  (`IstniejeRachunekOTymSamymNumerzeBlad`, z nazwą i NIP-em tamtych kartotek); czy to blokuje zapis, nie jest jeszcze
+  sprawdzone na bazie: `validateOnly` pokaże komunikat nexo. `bankName` daje `400`, bo bank to w nexo osobna
+  kartoteka (`PodmiotBankowy`).
+- `paymentTermSales` / `paymentTermPurchase`: domyślny termin płatności dokumentów sprzedaży / zakupu w dniach (0–999).
+- `tradeCreditLimit`: limit kredytu kupieckiego (≥ 0, dwa miejsca po przecinku) w **walucie limitów kartoteki**
+  (`WalutaLimitow`), która może być inna niż PLN, np. EUR: most jej nie zmienia, więc sprawdź ją `GET`-em przed
+  wysłaniem kwoty. Tylko kartoteka bez waluty limitów dostaje przy limicie > 0 walutę systemową. Wymaga w nexo
+  uprawnienia do limitów kredytowych. `maxCreditPaymentTerm`: najdłuższy termin płatności w kredycie kupieckim (dni,
+  0–999).
+- `euTaxId`: NIP UE, zapisywany jako litery i cyfry wielkimi literami (także w `POST`); ustawia też „Podatnik UE”. `isEuTaxpayer: true`
+  wymaga NIP UE (wysłanego albo na kartotece), `false` przy NIP UE na kartotece: `400` (most go nie kasuje).
+  `alwaysUseEuVat: true` wymaga NIP UE.
+- `vatDeductible`, `agriculturalProducer` (nexo odmawia w wersji bez tej funkcji), `isOneTime`,
+  `loyaltyProgramParticipant` (`true` dopisuje domyślny program lojalnościowy), `notes` (256 znaków), `messageText`
+  (2000 znaków) i `displayMessage` (`true` wymaga tekstu). Pusty tekst: `400` (most nie czyści pól).
+
+Pierwsze użycie na produkcji: sprawdź `customerUpdateValidateOnly: true` w capabilities; jedna kartoteka, najpierw
+`GET /api/customers/{id}` (także waluta limitów, gdy wysyłasz `tradeCreditLimit`), potem `PUT` z `validateOnly: true`,
+potem ten sam `PUT` bez niego z jednym polem naraz, po każdym `GET` i porównanie. Przy pierwszej odpowiedzi innej niż
+`200` zatrzymaj się i patrz na `saved`: `false` — nic się nie zmieniło, popraw żądanie; `true` — zapisane, ale nie tak,
+jak chciałeś: popraw kartotekę w Subiekcie; brak — sprawdź kartotekę `GET`-em. Szczegóły:
+`docs/BRIDGE-EDIT-CAPABILITIES.md` §3.3.
 
 Scalanie duplikatu z dokumentami: skopiuj brakujące dane na kartotekę, którą zostawiasz (`PUT`), a duplikat
 dezaktywuj (`PUT` z `isActive: false`); `by-nip` zwraca wtedy aktywną kartotekę. SDK 62 ma „Połącz klientów”
@@ -548,6 +602,12 @@ curl -X POST http://localhost:5000/api/documents/sales-invoice \
   żądana (forma, rodzaj, kwota do zapłaty, termin).
 - `isDeferredPayment: true`, `dueDate` albo `dueDays` bez formy → `400` (wcześniej były po cichu pomijane). `dueDays` w
   `customer-order`, `purchase-invoice` i `vat-margin-invoice` → `400`.
+- `POST /api/documents/purchase-invoice` (FZ) i `POST /api/documents/customer-order` (ZK) dopasowują każdą pozycję do
+  kartoteki przed utworzeniem dokumentu. Pozycja bez `productId`/`productSymbol` (samo `productEan`), nieznany produkt,
+  symbol kilku kartotek, `productId` z innym symbolem niż `productSymbol`, jednostka spoza karty, `priceNet` razem z
+  `priceGross` oraz pola, których te ścieżki nigdy nie zapisywały (`discountPercent` różny od 0, `vatRate`, `name`,
+  `description`, `warehouseSymbol`) → `400` z indeksem pozycji, nic nie jest zapisane. Wcześniej taka pozycja była
+  pomijana, a dokument zapisywany z resztą.
 - Odpowiedź `201` podaje `payments` i `settlement` odczytane z bazy po zapisie (kształt jak w `GET /api/documents/{id}`)
   oraz `dueDate`, `paymentDays`, `isPaid` i `isOverdue` wyliczone z nich.
 
@@ -831,6 +891,55 @@ tylko skojarzenie. Żaden z dokumentów nie jest otwierany do edycji, więc pozy
 - Dokumenty skojarzone już wcześniej, w którąkolwiek stronę, dają `alreadyAssociated: true`; nic nie jest zapisywane.
 - Brak dokumentu albo dokument sam ze sobą → `400` z `refusal`. Odmowa zapisu przez Subiekta → `500` z błędami Sfery.
 - `applied` jest odczytywane z bazy po zapisie.
+- Starsza ścieżka `POST /api/documents/{id}/associate` z `{"targetDocumentId": 123}` zapisuje to samo skojarzenie
+  (jak `apply: true`) i też odczytuje je z bazy; wcześniej dopisywała dokument do `DokumentyPowiazane` i zwracała sukces bez
+  zapisu. Przyjmuje tylko `relationType: related` (domyślnie); `realization` i `correction` → `400`, bo te powiązania nexo
+  tworzy sam. Dokument spoza oddziałów klucza API → `404`.
+- `DELETE /api/documents/{id}/associations/{targetId}` usuwa skojarzenie między dwoma dokumentami (w którąkolwiek stronę)
+  i sprawdza w bazie, że go nie ma (inaczej `500`). Powiązanie, które nexo utrzymuje sam (dokumenty powiązane i
+  realizujące) → `400`, nie jest usuwane. Brak skojarzenia → `404`.
+
+### Zmiana nagłówka dokumentu (`PATCH`)
+
+`PATCH /api/documents/{id}` zmienia `wystawil`, `odebral`, `notes` (uwagi), `externalNumber` (numer zewnętrzny),
+`saleDate` (data sprzedaży, tylko na ZK) i `statusId`. Wszystko albo nic: każde pole jest sprawdzane przed otwarciem
+dokumentu, potem walidacja nexo, jeden zapis i odczyt z bazy. Pole niewysłane się nie zmienia, pusty tekst je czyści.
+`validateOnly: true` tylko sprawdza.
+
+- `400`, nic nie jest zapisane:
+  - `dueDate` (termin jest na płatności: `PUT /api/documents/{id}/payment-terms`, dla FZ `PUT /api/documents/{id}/dates`),
+  - `description` (dokument nexo nie ma opisu; wcześniej nadpisywało tytuł),
+  - `wystawilaOsobaId`: pole `WystawilaOsoba` istnieje (to `Osoba`), ale endpoint szukał tego id wśród kontrahentów, więc
+    nigdy się nie wiązało, a to, która `Osoba` odpowiada id pracownika z `GET /api/employees`, nie jest sprawdzone,
+  - nieznane pole,
+  - `saleDate` na dokumencie sprzedaży lub zakupu i ich korektach (FS, PA, KFS, FZ, KFZ…): data sprzedaży to moment
+    powstania obowiązku VAT, a `PATCH` nie sprawdza KSeF, księgowania ani okresu VAT (dla FZ jest `PUT {id}/dates`);
+    `saleDate` na dokumencie bez daty sprzedaży też,
+  - `statusId`: status innego typu dokumentu, status unieważniający, zmiana statusu dokumentu unieważnionego i status,
+    który różni się od obecnego czymkolwiek poza nazwą, symbolem, opisem i kolejnością (skutek magazynowy, rezerwacja,
+    dokumenty automatyczne, zamknięcie, tryb edycji, akceptacja, statusy dokumentów powiązanych; stan magazynu i
+    rezerwacje: `issue-stock`, `reservations`).
+
+  Wcześniej pole, którego nie dało się zapisać, trafiało do logu, a reszta była zapisywana z `200` „with some warnings”.
+- Dokument, którego nexo nie otwiera do edycji (np. otwarty w Subiekcie) → `400`, nic nie jest zapisane.
+- Dokument spoza oddziałów klucza API → `404`. Zapis, po którym nexo nie ma żądanej wartości → `500` z `errors`.
+
+`PATCH /api/warehouse-documents/{id}` (WZ, PZ, RW, PW, MMW) zmienia `wystawil`, `odebral`, `notes` i `externalNumber`
+w ten sam sposób. Wcześniej każde żądanie kończyło się błędem (`Edytuj` nie istnieje). `externalDocumentDate`,
+`description` i `wystawilaOsobaId` → `400` (dwa pierwsze: SDK 62 nie ma takich pól; `wystawilaOsobaId` jak wyżej).
+
+`GET /api/documents/capabilities` podaje pola w `documentUpdateFields` i `warehouseDocumentUpdateFields`.
+
+### Dokument po numerze (`by-number`)
+
+`GET /api/documents/by-number/{number}`, `GET /api/offers/by-number/{number}` i
+`GET /api/customer-orders/by-number/{number}` porównują pełny numer dokładnie (bez znaczenia wielkości liter i spacji na
+brzegach); `/` w numerze wysyłaj jako `%2F`, np. `FS%202024%2F07%2F7`. Wcześniej dokumenty i oferty zwracały pierwszy
+dokument, którego numer *zawierał* podany (`FS 2024/07/7` mogło zwrócić `FS 2024/07/77`).
+
+- Kilka dokumentów z tym numerem → `409` z ich id w `errors`; nic nie jest wybierane.
+- Brak → `404`, także dla dokumentu spoza oddziałów klucza API. Pusty numer → `400`.
+- `GET /api/documents/capabilities` → `numberLookup` wymienia te ścieżki.
 
 ### Stan opłacenia faktury i terminy płatności
 
@@ -966,6 +1075,80 @@ curl -X PUT http://localhost:5000/api/documents/113535/dates \
   potrzebna jest korekta JPK — to decyzja księgowej.
 - Klient sprawdza `GET /api/documents/capabilities` → `documentDates`, `documentDatesFields`.
 
+### Zmiana kontrahenta na zapisanym dokumencie (`party`)
+
+`PUT /api/documents/{id}/party` przenosi jedną rolę kontrahenta zapisanego dokumentu na inną kartotekę **tego samego
+podatnika**, np. FS wystawioną na zdublowaną kartotekę → na kartotekę, która zostaje. Obie kartoteki muszą mieć ten sam
+NIP (porównanie bez separatorów i prefiksu PL), i musi to być prawdziwy identyfikator: NIP z poprawną cyfrą kontrolną
+albo numer VAT UE z prefiksem kraju. Inny NIP, brak NIP albo zaślepka typu „BRAK” → `400`. Inny nabywca na FS to korekta (KFS), inny
+sprzedawca na FZ to faktura innego dostawcy — tego endpoint nie robi. Most używa usługi nexo `PodmiotyDokumentu`
+(`SprobujUstawic…WedlugId`), więc nexo sam przepisuje dane kontrahenta na dokumencie (`PodmiotWybrany`), adres i
+pozostałe pola zależne od kartoteki.
+
+| Dokument | Role (`role`) | Pierwsza = kontrahent dokumentu |
+|---|---|---|
+| FS | `buyer` (nabywca), `recipient` (odbiorca), `payer` (płatnik) | `buyer` |
+| WZ | `recipient` (odbiorca), `buyer` (nabywca), `payer` (płatnik) | `recipient` |
+| FZ | `seller` (sprzedawca) | `seller` |
+| PZ | `supplier` (dostawca) | `supplier` |
+
+Na FZ kontrahentem jest **sprzedawca** (`seller`). „Dostawca” na FZ to w nexo osobny „inny dostawca”; most go nie zmienia
+i odmawia `supplier` na FZ.
+
+```bash
+curl -X PUT http://localhost:5000/api/documents/120001/party \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer your-api-key" \
+  -d '{ "role": "buyer", "contractorId": 502, "expectedContractorId": 501, "expectedNumber": "FS 15/12/2026", "validateOnly": true }'
+```
+
+- `expectedContractorId` (kartoteka, którą rola wskazuje teraz) i `expectedNumber` są wymagane do zapisu. Inna kartoteka
+  albo inny numer → `409`; numer jest sprawdzany najpierw, więc zapytanie z cudzym id nigdy nie dostaje `200`. Nieznane
+  pola → `400`.
+- Odmowa `400`, nic nie jest zapisane. Wszystkie powody są podane naraz:
+  - inny symbol albo rola, dokument anulowany;
+  - numer KSeF; status KSeF inny niż `DoWyslaniaNieWygenerowano`, `NieDotyczy`, `NiePodlegaWysylce` albo nieczytelny;
+    e-Faktura w nexo (także usunięta albo powiązana ręcznie); forma faktury offline lub awaryjna;
+  - rozrachunek rozliczony (całkiem lub częściowo) albo powiązany z czymkolwiek innym (dyspozycja bankowa, windykacja,
+    cesja, nota księgowa, propozycja kompensaty, zapis w ewidencji VAT/KPiR/EP/ZPiK/OSS, pozycje dokumentów księgowych);
+    płatność nieodroczona albo z dokumentem finansowym;
+  - dokument w księgowaniu lub zaksięgowany (`StatusKsiegowy` 3–5);
+  - którakolwiek data dokumentu w okresie zablokowanym w nexo;
+  - korekty, dokumenty powiązane w którąkolwiek stronę (lista w `linkedDocuments`, np. WZ do FS przez
+    `DokumentPowiazany`), także gdy powiązań nie da się odczytać;
+  - kartoteka docelowa nieistniejąca, nieaktywna (nexo sam jej nie przyjmie), nieokreślona albo jednorazowa;
+  - inny NIP kartoteki docelowej niż obecnej, brak NIP którejś z nich, pusta rola;
+  - każda odmowa nexo.
+- Nexo przy zmianie kontrahenta może zmienić także inne rzeczy. Odmowa `400`, gdy:
+  - zmieniłby wartości, walutę, kursy, sposób liczenia, transakcję, poziom cen, flagi VAT, wyliczanie VAT, przyczynę
+    zwolnienia, procedury i typ dokumentu JPK_V7, rodzaj identyfikatora podatkowego, Intrastat, rachunek bankowy
+    kontrahenta, formę faktury, pozycje albo płatności (także formę płatności);
+  - zmieniłby drukowany NIP kontrahenta, odbiorcy albo płatnika (`PodmiotWybrany`, `OdbiorcaWybrany`, `Platnik`);
+  - rozrachunek zobowiązania spłacany przelewem straciłby rachunek spłaty należący do starej kartoteki (nexo go czyści
+    przy zmianie kontrahenta rozrachunku); komunikat mówi, co zmienić w Subiekcie;
+  - przestawiłby inną rolę na trzecią kartotekę.
+
+  Rola, która przechodzi ze starej kartoteki na nową razem z żądaną, jest dozwolona i podana w `followedRoles` i
+  `warnings`; tak jest np. z płatnikiem FS przy zmianie nabywcy. Nexo usuwa z FS i FZ rachunek bankowy kontrahenta
+  razem ze starą kartoteką; most wstawia wtedy aktywny rachunek nowej kartoteki o tym samym numerze (ostrzeżenie), a gdy
+  go nie ma, odmawia z prośbą o dodanie rachunku do kartoteki (Subiekt albo `PUT /api/customers/{id}` z `bankAccount`). Zmiana sposobu dostawy, drukowanej nazwy albo adresu
+  daje tylko ostrzeżenie (z wartościami przed i po), tak samo wyeksportowany lub wysłany JPK_V7 obejmujący daty FS/FZ.
+- `validateOnly: true` → `200`: zmiana w pamięci nexo i walidacja nexo, nic nie jest zapisane.
+- Odpowiedź:
+  - `before`/`after`: każda rola z kartoteką i polem źródłowym;
+  - `mainPartyBefore`/`mainPartyAfter`: dane kontrahenta drukowane na dokumencie (nazwa, NIP, adres); przy
+    `validateOnly` `mainPartyAfter` pokazuje, co wydrukowałby nexo;
+  - `followedRoles`, `settlements` (kontrahent i rachunek spłaty rozrachunku przed i po), `nexoMessages`, `warnings`;
+  - `remainingReferences`: pola dokumentu, które nadal wskazują starą kartotekę. Przenieś je, zanim usuniesz duplikat.
+- Po zapisie role, dane kontrahenta, sumy, numer rachunku bankowego kontrahenta, kontrahent i rachunek spłaty
+  rozrachunku są odczytane z bazy. Coś niezgodne
+  z planem → `500` z `notKept`. Rola, która już wskazuje kartotekę → `200` z `changed: false` (bezpieczne ponowienie);
+  gdy jednak dokument jest niespójny (dane drukowane innej kartoteki, rozrachunek na innym kontrahencie) → `500`
+  z `notKept`.
+- Pierwsze użycie: najpierw `validateOnly`, człowiek czyta odpowiedź, potem jeden zapis i `GET`
+  (`docs/BRIDGE-EDIT-CAPABILITIES.md`, 3.2).
+- Klient sprawdza `GET /api/documents/capabilities` → `documentPartyRoles`, `documentPartyFields`.
+
 ### Faktura zakupu do PZ (`purchase-invoice/from-receipts`)
 
 `POST /api/documents/purchase-invoice/from-receipts` tworzy fakturę zakupu (FZ), która realizuje zapisane PZ jednego
@@ -1007,19 +1190,83 @@ curl -X POST http://localhost:5000/api/documents/purchase-invoice/from-receipts 
 - `additionalItems`: pozycje, których nie ma na PZ (transport, usługi). Tylko asortyment bez stanów magazynowych
   (`RodzajAsortymentu.StanyMagazynowe` = false); cena netto i stawka VAT wymagane.
 - Pozycje z PZ mają ceny z PZ i nie da się ich tu zmienić. PZ skorygowane (z KPZ) nie są jeszcze obsługiwane.
-- Każda linia PZ musi być zrealizowana przez dokładnie jedną pozycję FZ i w całej ilości (rekordy realizacji nexo; ilość
-  w jednostce linii albo bazowej). FZ bez tych powiązań albo z realizacją częściową nigdy nie jest zapisywana.
+- Każda linia PZ musi być zrealizowana przez dokładnie jedną pozycję FZ (rekordy realizacji nexo) i w całej ilości:
+  ilość pozycji FZ w jednostce bazowej (`lines[].baseQuantity`) musi równać się ilości linii PZ w jednostce bazowej.
+  Rekordy realizacji PZ→FZ nexo tworzy bez ilości (0), więc przed zapisem ich ilość nie jest brana pod uwagę. FZ bez
+  powiązań albo z realizacją częściową (albo większą niż PZ) nigdy nie jest zapisywana.
 - `validateOnly: true` → `200`: FZ jest wypełniona i sprawdzona, ale nie zapisana i bez rezerwacji numeru. Odpowiedź
   pokazuje pozycje (`lines`, z której PZ każda), sumy, płatność, transakcję i numer przewidywany przez nexo
   (`PodajPrzewidywanyNumer`, `numberIsPreview`; inny dokument zapisany w międzyczasie może go zająć). Odmowa w trybie
   `validateOnly` → `400` z tym samym opisem i listą przyczyn.
 - Zapis → `201` z tym samym opisem oraz `document` (kształt `GET /api/documents/{id}`), `payments` i `settlement`
-  odczytanymi z bazy i `realizedReceiptIds`. Jeśli odczyt po zapisie albo zwolnienie obiektu nexo się nie uda, odpowiedź
-  i tak ma `201`, id i numer, a problem trafia do `warnings`.
+  odczytanymi z bazy, `realizedReceiptIds` i `savedRealization` (dla każdej linii PZ: ilość bazowa, pozycje FZ, ilość
+  bazowa pozycji FZ, ilość w rekordach realizacji). Jeśli odczyt płatności lub dokumentu albo zwolnienie obiektu nexo się
+  nie uda, odpowiedź i tak ma `201`, id i numer, a problem trafia do `warnings`.
+- Zapis, po którym odczyt z bazy nie pokazuje każdej linii PZ zrealizowanej w całości przez nową FZ (albo odczytu
+  realizacji nie da się wykonać) → `500` z `notKept`, id i numerem zapisanej FZ. FZ jest zapisana: sprawdź ją w
+  Subiekcie, zanim pójdziesz dalej.
 - Odmowa `400`, nic nie jest zapisane: każda niezgodność (oddział, dostawca, magazyn, daty, numer obcy, transakcja,
   realizacja linii PZ, płatność, kwoty) albo błąd nexo. `404` z jednym komunikatem: PZ nie istnieje albo jest w oddziale
   nienadanym kluczowi. `branchSymbol` i `documentNumber` → `400`: FZ trafia do oddziału swoich PZ, numer nadaje nexo.
 - Klient sprawdza `GET /api/documents/capabilities` → `purchaseInvoiceFromReceipts` i `purchaseInvoiceFromReceiptsOptions`.
+
+### Korekta faktury zakupu (KFZ) i korekta PZ (KPZ)
+
+`POST /api/documents/purchase-invoice-correction` koryguje zapisaną FZ (KFZ), `POST /api/warehouse-documents/pz-correction`
+zapisaną PZ, której nie realizuje żadna FZ (KPZ). Obie ścieżki są typowane (`PurchaseCorrectionWriter`), działają
+w całości albo wcale i odczytują pozycje przed zapisem i po nim. Szczegóły, lista odmów i rzeczy niesprawdzonych:
+`docs/BRIDGE-EDIT-CAPABILITIES.md` §3.5.1.
+
+```json
+{
+  "originalDocumentId": 113535,
+  "expectedNumber": "FZ 2026/11/12",
+  "externalNumber": "KOR/12/2026",
+  "outsideKsefReason": "dostawca zagraniczny",
+  "issueDate": "2026-12-02",
+  "receiptDate": "2026-12-03",
+  "expectedGrossChange": -253.38,
+  "validateOnly": true,
+  "items": [
+    { "originalPositionId": 501, "quantityCorrection": -2 },
+    { "originalPositionId": 502, "priceNetCorrection": 24.00 }
+  ]
+}
+```
+
+- Pozycja: `originalPositionId` i zmiana ilości (`quantityCorrection`, -2 = dwie sztuki z powrotem) albo cena netto po
+  korekcie (`priceNetCorrection`). Zamiana asortymentu: pozycja zastępowana do 0 w tym samym żądaniu plus linia
+  z `replacesPositionId`, `productId` albo `productSymbol`, ilością i ceną netto (ta sama jednostka, stawka VAT i magazyn).
+  Zamiana nie była jeszcze sprawdzona na prawdziwej FZ: najpierw `validateOnly`.
+- KFZ wymaga numeru i dat korekty dostawcy (`externalNumber`, `issueDate`, `receiptDate`; `warehouseDate` domyślnie
+  `receiptDate`), a do zapisu `expectedNumber` (aktualny numer FZ, inny → `409`) i `expectedGrossChange` (zmiana brutto
+  z korekty dostawcy; porównywana z tabelą VAT nexo, `tolerance` najwyżej 0.05). KPZ: `issueDate`, do zapisu
+  `expectedNumber` i `expectedNetChange`.
+- KFZ i KSeF: wymagane jedno z dwóch. `ksefNumber` (korekta jest w KSeF) → zawsze `400`: korekty z KSeF nie wpisuje się
+  ręcznie (bez numeru KSeF w JPK, a późniejszy import z KSeF zrobiłby drugą KFZ); odpowiedź mówi, gdzie nexo ją ma
+  (dokument z tym numerem KSeF, bufor KSeF) i odsyła do importu (Subiekt albo `POST /api/ksef/inbox/{id}/import`).
+  `outsideKsefReason` mówi, dlaczego korekty nie ma w KSeF: dostawca zagraniczny; korekta wystawiona przed datą
+  obowiązku KSeF dostawcy (dokumenty historyczne); dostawca zwolniony do 1.01.2027; całkowita awaria KSeF. Listę
+  potwierdza księgowa. Dostawca krajowy objęty KSeF wystawia korektę w KSeF także wtedy, gdy korygowana faktura była poza
+  nim. Odmowa, gdy w buforze KSeF jest e-faktura dostawcy z tym samym numerem albo bufora nie da się odczytać;
+  ostrzeżenie, gdy dostawca ma polski NIP, a korekta ma datę wystawienia lub otrzymania od 1.04.2026.
+- Odmowa przed nexo (nic nie jest otwierane): dokument spoza oddziałów klucza (`404`), inny typ, anulowany, nie w PLN,
+  zaksięgowany (status księgowy 3–5), już korygowany, w okresie zablokowanym; data magazynowa KFZ w okresie
+  zablokowanym; FZ, której PZ ma KPZ; numer korekty dostawcy już na innej KFZ albo w buforze KSeF; PZ powiązana z FZ
+  lub KFZ (PZ zafakturowaną koryguje się przez fakturę — wtedy KFZ; nexo blokuje edycję KPZ powiązanej z dokumentem
+  handlowym); zmiana ceny na pozycji z rabatem albo na dokumencie liczonym od brutto. Dokumenty z oddziałów, których
+  klucz nie widzi, są tylko liczone, nigdy nazwane.
+- Odmowa po przeliczeniu przez nexo (nic nie jest zapisane): data korekty w okresie zablokowanym, pozycja inna niż
+  w żądaniu, towar do zdjęcia niewolny w dniu magazynowym (`IloscWolna`) albo braki nexo, towar, którego nie zostało
+  już w dostawie, z której przyszedł (PZ korygowanej pozycji: `IloscWolna` partii i `IloscDostepna` przyjęcia, od dnia
+  magazynowego do dziś; odmowa także, gdy któregokolwiek z tych czterech stanów nie da się odczytać), KFZ bez tabeli VAT
+  albo z tabelą VAT różną od sumy pozycji o więcej niż 0.05 (przy ponad 5 zmienionych pozycjach o grosz na pozycję),
+  zmiana kwoty poza tolerancją, błędy nexo (`MoznaZapisac`).
+- `validateOnly: true` → `200` bez zapisu i bez rezerwacji numeru: pozycje przed i po, zmiana dokumentu (tabela VAT,
+  `changeSource`) i suma zmian pozycji, VAT wg stawek, numer przewidywany, data ujęcia korekty, stany i dostawy,
+  komunikaty nexo i ostrzeżenia. Zapis → `201`.
+- Stary kształt żądania (`customerId`, `customerNIP`, `correctionReason`, `dryRun`, `unit`…) jest odrzucany z nazwą
+  pola i powodem: korekty zakupu bez dokumentu korygowanego nie są już tworzone.
 
 ### Odbiór faktur z KSeF (bufor) i import do Subiekta
 
@@ -1352,7 +1599,7 @@ Trzy odczyty, które niczego nie zapisują ani nie rezerwują (wymagają klucza 
 
 ### Pomijanie uwag importowych
 
-Pole `notes` jest **ignorowane** (i logowane) przy tworzeniu FS, FZ, PA, korekt, faktur zaliczkowych i VAT marża; działa normalnie dla dokumentów magazynowych i zamówień.
+Pole `notes` jest **ignorowane** (i logowane) przy tworzeniu FS, FZ, PA, korekt, faktur zaliczkowych i VAT marża; działa normalnie dla dokumentów magazynowych i zamówień. Wyjątek: korekty zakupu (KFZ, KPZ) zapisują `notes` w uwagach.
 
 ## 📄 Licencja
 

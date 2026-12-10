@@ -1,0 +1,1236 @@
+using System.Globalization;
+using System.Text.Json;
+using NexoSferaApi.Models.Requests;
+
+namespace NexoSferaApi.Helpers;
+
+/// <summary>
+/// Rules of <c>PUT /api/documents/{id}/party</c> that need no SDK: which roles a document symbol takes, how Nexo reads
+/// each role from the document's fields, what refuses the change before Nexo opens the document, what Nexo may change
+/// with it, and what must hold after the save.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Roles are Nexo's (<c>DokumentPodmiotExtensions.TypPodmiotu</c>, SDK 62.0.0.9537). Nexo reads a role as the first
+/// non-empty field of a list that depends on the document's entity type (<c>DokumentPodmiotExtensions._getters</c>, read
+/// from the IL of <c>InsERT.Moria.API</c>); <see cref="Party"/> is that table for FS (<c>DokumentDS</c>), FZ
+/// (<c>DokumentDZ</c>), PZ and WZ. The writer checks it against Nexo's own reading
+/// (<c>DokumentPodmiotExtensions.PodmiotNabywca</c> and its siblings) on the opened document and refuses on any
+/// difference.
+/// </para>
+/// <para>
+/// Every setter goes through <c>SferyczneUstawianiePodmiotu.SprobujUstawicPodmiot</c>, which itself refuses a missing
+/// card, a role the document type does not have, and an inactive card (<c>PodmiotJestNieaktywnyKomunikat</c>), so no
+/// request flag can put an inactive card on a document.
+/// </para>
+/// </remarks>
+public static class DocumentPartyRules
+{
+    public const string Seller = "seller";
+    public const string Buyer = "buyer";
+    public const string Recipient = "recipient";
+    public const string Supplier = "supplier";
+    public const string Payer = "payer";
+
+    /// <summary>Every role name, in Nexo's order (<c>TypPodmiotu</c>: Sprzedawca, Nabywca, Odbiorca, Dostawca, Platnik).</summary>
+    public static readonly IReadOnlyList<string> AllRoles = new[] { Seller, Buyer, Recipient, Supplier, Payer };
+
+    /// <summary>The document symbols this endpoint changes.</summary>
+    public static readonly IReadOnlyList<string> SupportedSymbols = new[] { "FS", "WZ", "FZ", "PZ" };
+
+    /// <summary>
+    /// The roles this endpoint changes, per symbol; the first is the document's main contractor (<c>Dokument.Podmiot</c>,
+    /// Nexo's "Nabywca" on an FS, "Odbiorca" on a WZ, "Sprzedawca" on an FZ, "Dostawca" on a PZ).
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> SupportedRoles =
+        new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
+        {
+            ["FS"] = new[] { Buyer, Recipient, Payer },
+            ["WZ"] = new[] { Recipient, Buyer, Payer },
+            ["FZ"] = new[] { Seller },
+            ["PZ"] = new[] { Supplier },
+        };
+
+    /// <summary>The body fields the endpoint applies.</summary>
+    public static readonly IReadOnlyList<string> SupportedFields = new[]
+    {
+        "role", "contractorId", "expectedContractorId", "expectedNumber", "validateOnly",
+    };
+
+    public const int MaxNumberLength = 64;
+
+    /// <summary><c>Dokument.RolaInnegoPodmiotu</c> of a WZ: the other party (<c>NabywcaSprzedawca</c>) is the buyer.</summary>
+    public const byte OtherPartyIsBuyer = 0;
+
+    /// <summary><c>Dokument.RolaInnegoPodmiotu</c> of a WZ: the other party is the seller.</summary>
+    public const byte OtherPartyIsSeller = 1;
+
+    /// <summary>
+    /// The only <c>StatusKSeF</c> values (<c>KSeFExtensions.StatusKSeF</c>) that let a party change: no e-invoice was
+    /// generated yet, a paper invoice (<c>NieDotyczy</c>), or a document KSeF does not take (<c>NiePodlegaWysylce</c>, e.g.
+    /// WZ, PZ, FZ). Any other status, and a status that cannot be read, refuses.
+    /// </summary>
+    public static readonly IReadOnlyList<string> PassingKsefStatuses = new[]
+    {
+        "DoWyslaniaNieWygenerowano", "NieDotyczy", "NiePodlegaWysylce",
+    };
+
+    /// <summary>The document this one was made with (<c>Dokument.DokumentPowiazany</c>, e.g. a WZ's FS, a PZ's FZ).</summary>
+    public const string LinkedTo = "linked-to";
+
+    /// <summary>A document whose <c>DokumentPowiazany</c> is this one (e.g. an FS's WZ).</summary>
+    public const string LinkedFrom = "linked-from";
+
+    /// <summary>
+    /// The contractor cards a document's party fields name: <c>Podmiot</c>, <c>Odbiorca</c>, <c>NabywcaSprzedawca</c>
+    /// (with <c>RolaInnegoPodmiotu</c>), <c>Dostawca</c>, <c>MojaFirma</c>, and the card of <c>Platnik</c> (a
+    /// <c>PodmiotHistoria</c>).
+    /// </summary>
+    public sealed record PartyFields(int? Main, int? Recipient, int? Other, byte? OtherRole, int? Supplier, int? OwnCompany, int? Payer);
+
+    /// <summary>A role as Nexo reads it: the card, and the <c>Dokument</c> field it comes from (null when empty).</summary>
+    public sealed record RoleParty(string Role, int? ContractorId, string? Source);
+
+    /// <summary>A contractor card (<c>Podmiot</c>).</summary>
+    public sealed record Contractor(int Id, string? Symbol, string? Name, string? Nip, bool Active, bool OneTime, bool Undefined);
+
+    /// <summary>A settlement of the document (<c>Rozrachunek</c>) and the contractor it names.</summary>
+    public sealed record Settlement(int Id, decimal Amount, decimal Remaining, int Entries, int? ContractorId)
+    {
+        /// <summary>
+        /// What else the settlement is tied to and would keep the old contractor: a bank order, a collection document,
+        /// an assignment, an accounting note, a compensation proposal, register entries, accounting document lines.
+        /// </summary>
+        public IReadOnlyList<string> Attachments { get; init; } = Array.Empty<string>();
+
+        /// <summary><c>Rozrachunek.RachunekBankowySplaty</c>: the bank account the settlement is repaid to.</summary>
+        public int? RepaymentAccount { get; init; }
+
+        /// <summary><c>RachunekBankowySplaty.Wlasciciel</c>: the card that owns the repayment account.</summary>
+        public int? RepaymentAccountOwner { get; init; }
+
+        /// <summary>The repayment account's number (<c>NumerBezSeparatorow</c>, else <c>Numer</c>), for messages.</summary>
+        public string? RepaymentAccountNumber { get; init; }
+
+        /// <summary><c>Rozrachunek.DomyslnySposobRozliczania</c> (<c>SposobRozliczaniaRozrachunku</c>).</summary>
+        public byte RepaymentMethod { get; init; }
+
+        /// <summary><c>Rozrachunek.Podtyp.Typ</c> (<c>TypRozrachunku</c>: 1 receivable, 2 liability); null without a subtype.</summary>
+        public byte? Kind { get; init; }
+    }
+
+    /// <summary>A payment of the document (<c>PlatnoscDokumentu</c>).</summary>
+    public sealed record Payment(int Id, byte Kind, decimal Amount, bool HasCashFlow);
+
+    public sealed record LinkedDocument(int Id, string? Symbol, string? Number, string Relation);
+
+    /// <summary>
+    /// The contractor data the document prints: <c>PodmiotWybrany</c> (name, NIP, the card it was taken from) and
+    /// <c>AdresKontrahenta.LiniaCalosc</c>.
+    /// </summary>
+    public sealed record Printed(int? ContractorId, string? Name, string? Nip, string? Address);
+
+    /// <summary>Refusals and warnings of one check.</summary>
+    public sealed record Checked(List<string> Errors, List<string> Warnings);
+
+    /// <summary>A date of the document, by the bridge's field name.</summary>
+    public sealed record DatedField(string Field, DateTime? Date);
+
+    /// <summary>The document's facts, read in SQL before anything is opened.</summary>
+    public sealed record DocumentFacts(
+        int Id,
+        string? Symbol,
+        string? Number,
+        string? Branch,
+        bool Canceled,
+        PartyFields Parties,
+        string? KsefNumber,
+        string? KsefStatus,
+        int ElectronicDocuments,
+        IReadOnlyList<Settlement> Settlements,
+        IReadOnlyList<Payment> Payments,
+        int Corrections,
+        IReadOnlyList<LinkedDocument> Linked,
+        byte? BookingStatus,
+        byte? BookingSendStatus,
+        IReadOnlyList<DatedField> Dates,
+        DateTime? SubiektLock,
+        DateTime? AccountingLock,
+        bool LockUnreadable)
+    {
+        /// <summary>Deleted e-invoices Nexo keeps for the document (<c>DaneUsunietychDokumentowElektronicznych</c>).</summary>
+        public int DeletedElectronicDocuments { get; init; }
+
+        /// <summary><c>PowiazanieZDokumentemElektronicznym</c> is set.</summary>
+        public bool ElectronicDocumentLink { get; init; }
+
+        /// <summary><c>ReczniePowiazanyDokumentElektroniczny</c> is set.</summary>
+        public bool ManualElectronicDocument { get; init; }
+
+        /// <summary>
+        /// The invoice form is offline or emergency KSeF (<c>KSeFExtensions.FormaFakturyNienatychmiastowa</c>: KSEFOffline,
+        /// KSEFAwaryjna): the invoice still goes to KSeF with the parties it was issued with.
+        /// </summary>
+        public bool OfflineInvoiceForm { get; init; }
+
+        /// <summary>The document's links could not be read; nothing can be said about them, so the change is refused.</summary>
+        public bool LinksUnreadable { get; init; }
+
+        /// <summary>
+        /// The links Nexo keeps, counted in SQL apart from <see cref="DocumentFacts.Linked"/> (<c>DokumentPowiazany</c>, documents
+        /// made with this one, <c>DokumentyPowiazane</c>, realization and associations both ways); any refuses.
+        /// </summary>
+        public int LinkCount { get; init; }
+
+        /// <summary>Exported or sent JPK_V7 files whose period covers a date of the document (a warning).</summary>
+        public IReadOnlyList<string> VatFiles { get; init; } = Array.Empty<string>();
+
+        /// <summary>The JPK_V7 files could not be read (a warning).</summary>
+        public bool VatFilesUnreadable { get; init; }
+    }
+
+    /// <summary>A line's quantity, prices and VAT rate.</summary>
+    public sealed record Line(int Id, decimal Quantity, decimal UnitNet, decimal UnitGross, decimal Net, decimal Gross, string? VatRate);
+
+    /// <summary>A payment's kind, amount, due date and payment form (<c>FormaPlatnosci</c>).</summary>
+    public sealed record PaymentTerms(int Id, byte Kind, decimal Amount, DateTime? DueDate)
+    {
+        public int? FormId { get; init; }
+    }
+
+    /// <summary>
+    /// What a party change must not move: amounts, currency, calculation method, transaction, price level, VAT flags,
+    /// invoice form, lines and payments. <see cref="DeliveryMethod"/> may move (a warning).
+    /// </summary>
+    public sealed record Content(
+        decimal Net,
+        decimal Gross,
+        decimal ToPay,
+        string? Currency,
+        Guid? Calculation,
+        string? Transaction,
+        int? PriceLevel,
+        bool? VatDeductible,
+        bool SplitPayment,
+        byte? InvoiceForm,
+        int? DeliveryMethod,
+        IReadOnlyList<Line> Lines,
+        IReadOnlyList<PaymentTerms> Payments)
+    {
+        /// <summary><c>IdentyfikatorPodatkowyKlienta</c>: the kind of the customer's tax id (NIP, VAT UE, PESEL, none).</summary>
+        public byte? TaxIdKind { get; init; }
+
+        /// <summary><c>ProceduryJpkVat</c>: the JPK_V7 procedure flags.</summary>
+        public int JpkProcedures { get; init; }
+
+        /// <summary><c>TypDokumentuJpkVat</c>: the JPK_V7 document type.</summary>
+        public byte JpkDocumentType { get; init; }
+
+        /// <summary><c>PrzyczynaZwolnieniaVAT</c>, by id.</summary>
+        public int? VatExemptionReason { get; init; }
+
+        /// <summary><c>KursWalutyDokumentu.Kurs</c>.</summary>
+        public decimal? DocumentExchangeRate { get; init; }
+
+        /// <summary><c>KursWalutyVat.Kurs</c>.</summary>
+        public decimal? VatExchangeRate { get; init; }
+
+        /// <summary><c>WyliczenieVAT</c>: how VAT is calculated.</summary>
+        public int VatCalculation { get; init; }
+
+        /// <summary><c>PodlegaDeklaracjiIntrastat</c>.</summary>
+        public bool Intrastat { get; init; }
+
+        /// <summary>
+        /// <c>RachunekBankowyKlienta</c>, by its number (<see cref="AccountKey"/>): the contractor's bank account on the
+        /// document. Compared by number, because the account the new card holds is another record with the same number.
+        /// </summary>
+        public string? CustomerBankAccount { get; init; }
+    }
+
+    /// <summary>The change as Nexo made it in memory: refusals, roles that followed, warnings.</summary>
+    public sealed record Plan(List<string> Errors, List<string> Followed, List<string> Warnings);
+
+    /// <summary>The document after the save, read back in SQL.</summary>
+    public sealed record SavedState(
+        PartyFields Parties,
+        int? MainHistoryContractorId,
+        decimal Net,
+        decimal Gross,
+        IReadOnlyList<Settlement> Settlements)
+    {
+        /// <summary>The contractor bank account's key (<see cref="Content.CustomerBankAccount"/>), read back in SQL.</summary>
+        public string? CustomerBankAccount { get; init; }
+    }
+
+    /// <summary>The role name in lower case, or null when it is not one of <see cref="AllRoles"/>.</summary>
+    public static string? NormalizeRole(string? role)
+    {
+        var normalized = role?.Trim().ToLowerInvariant();
+        return normalized != null && AllRoles.Contains(normalized, StringComparer.Ordinal) ? normalized : null;
+    }
+
+    /// <summary>The roles Nexo defines for a document symbol; empty for a symbol this endpoint does not know.</summary>
+    public static IReadOnlyList<string> Roles(string? symbol) => symbol switch
+    {
+        "FS" or "WZ" => AllRoles,
+        "FZ" or "PZ" => new[] { Seller, Buyer, Recipient, Supplier },
+        _ => Array.Empty<string>(),
+    };
+
+    /// <summary>The role that is the document's main contractor (<c>Dokument.Podmiot</c>).</summary>
+    public static string MainRole(string symbol) => SupportedRoles[symbol][0];
+
+    /// <summary>
+    /// How Nexo reads <paramref name="role"/> of a <paramref name="symbol"/> document: the first non-empty field of the
+    /// role's list (<c>DokumentPodmiotExtensions._getters</c>, SDK 62.0.0.9537).
+    /// </summary>
+    public static RoleParty Party(string symbol, string role, PartyFields f) => (symbol, role) switch
+    {
+        ("FS", Seller) => First(role, (f.OwnCompany, "MojaFirma")),
+        ("FS", Buyer) => First(role, (f.Main, "Podmiot")),
+        ("FS", Recipient) => First(role, (f.Recipient, "Odbiorca"), (f.Main, "Podmiot")),
+        ("FS", Supplier) => First(role, (f.Supplier, "Dostawca"), (f.OwnCompany, "MojaFirma")),
+        ("FS", Payer) => First(role, (f.Payer, "Platnik")),
+        ("FZ", Seller) => First(role, (f.Main, "Podmiot")),
+        ("FZ", Buyer) => First(role, (f.OwnCompany, "MojaFirma")),
+        ("FZ", Recipient) => First(role, (f.Recipient, "Odbiorca"), (f.OwnCompany, "MojaFirma")),
+        ("FZ", Supplier) => First(role, (f.Supplier, "Dostawca"), (f.Main, "Podmiot")),
+        ("PZ", Seller) => First(role, (f.Other, "NabywcaSprzedawca"), (f.Main, "Podmiot")),
+        ("PZ", Buyer) or ("PZ", Recipient) => First(role, (f.OwnCompany, "MojaFirma")),
+        ("PZ", Supplier) => First(role, (f.Main, "Podmiot")),
+        ("WZ", Seller) => f.OtherRole == OtherPartyIsSeller
+            ? First(role, (f.Other, "NabywcaSprzedawca"), (f.OwnCompany, "MojaFirma"))
+            : First(role, (f.OwnCompany, "MojaFirma")),
+        ("WZ", Buyer) => f.OtherRole == OtherPartyIsBuyer
+            ? First(role, (f.Other, "NabywcaSprzedawca"), (f.Main, "Podmiot"))
+            : First(role, (f.Main, "Podmiot")),
+        ("WZ", Recipient) => First(role, (f.Main, "Podmiot")),
+        ("WZ", Supplier) => First(role, (f.OwnCompany, "MojaFirma")),
+        ("WZ", Payer) => First(role, (f.Payer, "Platnik")),
+        _ => throw new ArgumentOutOfRangeException(nameof(role), $"Nexo defines no {role} on a {symbol}."),
+    };
+
+    /// <summary>Every role of the document, as Nexo reads it from <paramref name="fields"/>.</summary>
+    public static Dictionary<string, int?> Effective(string symbol, PartyFields fields) =>
+        Roles(symbol).ToDictionary(role => role, role => Party(symbol, role, fields).ContractorId, StringComparer.Ordinal);
+
+    /// <summary>
+    /// Checks of the request that need no SDK, one message per problem, prefixed with the field. Fields the endpoint does
+    /// not know are refused, not ignored.
+    /// </summary>
+    public static List<string> CheckRequest(DocumentPartyRequest request)
+    {
+        var errors = new List<string>();
+        errors.AddRange((request.UnknownFields ?? new Dictionary<string, JsonElement>()).Keys
+            .OrderBy(key => key, StringComparer.Ordinal)
+            .Select(key => $"{key}: not applied by this endpoint (fields: {string.Join(", ", SupportedFields)})."));
+
+        if (string.IsNullOrWhiteSpace(request.Role))
+        {
+            errors.Add($"role: required, one of {string.Join(", ", AllRoles)}.");
+        }
+        else if (NormalizeRole(request.Role) == null)
+        {
+            errors.Add($"role: \"{request.Role}\" is not a party role; use one of {string.Join(", ", AllRoles)}.");
+        }
+
+        if (request.ContractorId is not int target)
+        {
+            errors.Add("contractorId: required (the contractor card the role moves to).");
+        }
+        else if (target <= 0)
+        {
+            errors.Add("contractorId: must be a contractor card id (above 0).");
+        }
+
+        if (request.ExpectedContractorId is int expected)
+        {
+            if (expected <= 0)
+            {
+                errors.Add("expectedContractorId: must be a contractor card id (above 0).");
+            }
+            else if (expected == request.ContractorId)
+            {
+                errors.Add("contractorId: it is expectedContractorId; nothing would change.");
+            }
+        }
+        else if (!request.ValidateOnly)
+        {
+            errors.Add("expectedContractorId: required to save (the card the role names now); optional with validateOnly.");
+        }
+
+        if (request.ExpectedNumber is { } number)
+        {
+            if (string.IsNullOrWhiteSpace(number))
+            {
+                errors.Add("expectedNumber: must not be blank.");
+            }
+            else if (number.Length > MaxNumberLength)
+            {
+                errors.Add($"expectedNumber: at most {MaxNumberLength} characters.");
+            }
+        }
+        else if (!request.ValidateOnly)
+        {
+            errors.Add("expectedNumber: required to save (the document's current full number); optional with validateOnly.");
+        }
+
+        return errors;
+    }
+
+    /// <summary>"documentId 113535 (FS 12/2026)".</summary>
+    public static string Name(int id, string? symbol, string? number)
+    {
+        var label = number ?? symbol;
+        return string.IsNullOrEmpty(label) ? $"documentId {id}" : $"documentId {id} ({label})";
+    }
+
+    public static string Name(DocumentFacts document) => Name(document.Id, document.Symbol, document.Number);
+
+    /// <summary>Null when this endpoint changes <paramref name="role"/> on a <paramref name="symbol"/>; otherwise why not.</summary>
+    public static string? CheckRole(int id, string? symbol, string? number, string role)
+    {
+        var name = Name(id, symbol, number);
+        if (symbol == null || !SupportedRoles.TryGetValue(symbol, out var roles))
+        {
+            return symbol is "KFS" or "KFZ" or "KWZ" or "KPZ"
+                ? $"{name}: a correction ({symbol}) is not changed here; it keeps the parties of the document it corrects."
+                : $"{name}: only {string.Join(", ", SupportedSymbols)} are changed by this endpoint.";
+        }
+
+        if (roles.Contains(role, StringComparer.Ordinal))
+        {
+            return null;
+        }
+
+        return (symbol, role) switch
+        {
+            ("FZ", Supplier) => $"{name}: on a purchase invoice the invoice's contractor is the seller (Nexo: " +
+                                "UstawSprzedawceWedlugId); supplier is a separate \"other supplier\" (DostawcaWybrany) this " +
+                                "endpoint does not change. Send role \"seller\".",
+            ("PZ", Seller) => $"{name}: on an external receipt the contractor is the supplier; the separate seller " +
+                              "(NabywcaSprzedawcaWybrany) is not changed by this endpoint. Send role \"supplier\".",
+            _ => $"{name}: the {role} of a {symbol} is not changed by this endpoint; it changes {string.Join(", ", roles)}.",
+        };
+    }
+
+    /// <summary>
+    /// Every refusal of the document before Nexo opens it, one message per problem. A document outside the key's branches
+    /// gives only <see cref="RequestBranch.NotAccessible"/>.
+    /// </summary>
+    public static List<string> CheckDocument(DocumentFacts document, string role, IReadOnlyCollection<string> grantedBranches)
+    {
+        if (!RequestBranch.Grants(grantedBranches, document.Branch))
+        {
+            return new List<string> { RequestBranch.NotAccessible("documentId", document.Id) };
+        }
+
+        var errors = new List<string>();
+        var name = Name(document);
+        if (CheckRole(document.Id, document.Symbol, document.Number, role) is { } roleError)
+        {
+            errors.Add(roleError);
+            return errors;
+        }
+
+        if (document.Canceled)
+        {
+            errors.Add($"{name}: it is cancelled.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(document.KsefNumber))
+        {
+            errors.Add($"{name}: it has KSeF number {document.KsefNumber}; the e-invoice in KSeF names its parties and does not " +
+                       "change. A wrong party on an invoice in KSeF is fixed with a correction invoice.");
+        }
+        else if (document.KsefStatus == null)
+        {
+            errors.Add($"{name}: its KSeF status (KSeFExtensions.StatusKSeF) could not be read, so it cannot be shown that no " +
+                       "e-invoice names its parties; nothing was changed.");
+        }
+        else if (!PassingKsefStatuses.Contains(document.KsefStatus, StringComparer.Ordinal))
+        {
+            errors.Add($"{name}: its KSeF status is {document.KsefStatus}; an e-invoice was generated or sent with its parties. " +
+                       $"Only {string.Join(", ", PassingKsefStatuses)} are changed here.");
+        }
+
+        if (document.ElectronicDocuments > 0)
+        {
+            errors.Add($"{name}: Nexo holds {document.ElectronicDocuments} e-invoice(s) for it (DokumentElektroniczny), which " +
+                       "keep the party they were made for.");
+        }
+
+        if (document.DeletedElectronicDocuments > 0)
+        {
+            errors.Add($"{name}: Nexo keeps {document.DeletedElectronicDocuments} deleted e-invoice(s) of it " +
+                       "(DaneUsunietychDokumentowElektronicznych); one was generated with its parties.");
+        }
+
+        if (document.ElectronicDocumentLink || document.ManualElectronicDocument)
+        {
+            errors.Add($"{name}: it is linked to an e-invoice (PowiazanieZDokumentemElektronicznym or " +
+                       "ReczniePowiazanyDokumentElektroniczny), which keeps the party it was made for.");
+        }
+
+        if (document.OfflineInvoiceForm)
+        {
+            errors.Add($"{name}: its invoice form is offline or emergency KSeF (KSEFOffline, KSEFAwaryjna); the invoice was " +
+                       "handed over with its parties and still goes to KSeF with them.");
+        }
+
+        foreach (var settlement in document.Settlements)
+        {
+            if (settlement.Entries > 0 || settlement.Remaining != settlement.Amount)
+            {
+                errors.Add($"{name}: settlement {settlement.Id} is already settled (fully or in part: " +
+                           $"{Money(settlement.Amount - settlement.Remaining)} of {Money(settlement.Amount)}); a settled " +
+                           "document keeps its contractor. Undo the settlement first.");
+            }
+
+            if (settlement.Attachments.Count > 0)
+            {
+                errors.Add($"{name}: settlement {settlement.Id} is tied to {string.Join(", ", settlement.Attachments)}, which keep " +
+                           "the old contractor. Undo those first.");
+            }
+        }
+
+        foreach (var payment in document.Payments)
+        {
+            if (payment.Kind != DocumentDatesRules.Deferred)
+            {
+                errors.Add($"{name}: payment {payment.Id} is not deferred (RodzajPlatnosci {payment.Kind}); a paid or prepaid " +
+                           "document keeps its contractor.");
+            }
+            else if (payment.HasCashFlow)
+            {
+                errors.Add($"{name}: payment {payment.Id} has a finance document (PrzeplywFinansowy); it keeps its contractor.");
+            }
+        }
+
+        if (document.BookingStatus is byte status && DocumentDatesRules.LockingBookingStatuses.Contains(status))
+        {
+            errors.Add($"{name}: its accounting status is DokumentDoKsiegowania.StatusKsiegowy {status}; a document the " +
+                       "accountant is booking or has booked keeps its contractor.");
+        }
+
+        if (document.LockUnreadable)
+        {
+            errors.Add($"{name}: Nexo's period lock (BlokadaOkresowObrachunkowych) could not be read, so the document cannot be " +
+                       "checked against it; nothing was changed.");
+        }
+        else if (document.SubiektLock is DateTime locked)
+        {
+            // Every date of the document, not only the one Nexo's lock follows: the change rewrites the whole document.
+            foreach (var date in document.Dates.Where(d => d.Date.HasValue && d.Date.Value.Date <= locked.Date))
+            {
+                errors.Add($"{name}: its {date.Field} {DocumentDatesRules.Day(date.Date)} is in a locked period (Nexo's period " +
+                           $"lock is {DocumentDatesRules.Day(locked)}); unlock it in Nexo first.");
+            }
+        }
+
+        if (document.Corrections > 0)
+        {
+            errors.Add($"{name}: it has {document.Corrections} correction(s), which keep the party it had; Nexo does not edit a " +
+                       "corrected document.");
+        }
+
+        if (document.LinksUnreadable)
+        {
+            errors.Add($"{name}: its linked documents could not be read, so it cannot be shown that none would keep the old " +
+                       "contractor; nothing was changed.");
+        }
+        else if (document.Linked.Count > 0 || document.LinkCount > 0)
+        {
+            var listed = document.Linked.Count > 0
+                ? string.Join(", ", document.Linked.Select(Describe))
+                : $"{document.LinkCount} document(s) Nexo keeps a link to";
+            errors.Add($"{name}: it is linked to {listed}; linked documents are not moved together by this endpoint, so nothing " +
+                       "was changed. Each is listed in linkedDocuments.");
+        }
+
+        return errors;
+    }
+
+    /// <summary>
+    /// The refusal of a role whose previous card and target are not two cards of one taxpayer. This version moves documents
+    /// between duplicate cards only: both cards must carry the same NIP (<see cref="CustomerNipRules.Normalize"/>), and
+    /// neither may be empty. <paramref name="previousId"/> is the card the role names now (null: the role is empty);
+    /// <paramref name="previous"/> is that card, null when it could not be read.
+    /// </summary>
+    public static List<string> CheckSameTaxpayer(string symbol, string role, int? previousId, Contractor? previous, Contractor target)
+    {
+        var errors = new List<string>();
+        if (previousId is not int previousCard)
+        {
+            errors.Add($"role: the {role} is empty; this endpoint moves a role only from one card to another card of the same " +
+                       $"taxpayer (a duplicate card). {OutOfScope(symbol, role)}");
+            return errors;
+        }
+
+        if (previous == null)
+        {
+            errors.Add($"role: contractor {previousCard}, the {role} now, could not be read, so its NIP cannot be compared; " +
+                       "nothing was changed.");
+            return errors;
+        }
+
+        var was = CustomerNipRules.Normalize(previous.Nip);
+        var now = CustomerNipRules.Normalize(target.Nip);
+        if (was == null || now == null)
+        {
+            var missing = new[] { (was, previous), (now, target) }.Where(p => p.Item1 == null).Select(p => Label(p.Item2));
+            errors.Add($"contractorId: {string.Join(" and ", missing)} has no NIP, so it cannot be shown that both cards are " +
+                       $"one taxpayer; this endpoint moves a role only between cards with the same NIP. {OutOfScope(symbol, role)}");
+        }
+        else if (was != now)
+        {
+            errors.Add($"contractorId: {Label(target)} has NIP {target.Nip}, {Label(previous)} (the {role} now) has NIP " +
+                       $"{previous.Nip}; this endpoint moves a role only between cards with the same NIP. {OutOfScope(symbol, role)}");
+        }
+        else if (!IsPlausibleTaxId(now))
+        {
+            errors.Add($"contractorId: {Label(previous)} and {Label(target)} both have NIP \"{target.Nip}\", which is neither a " +
+                       "Polish NIP with a valid check digit nor an EU VAT number with its country prefix, so it does not show " +
+                       "that both cards are one taxpayer. Correct the NIP on the cards first; nothing was changed.");
+        }
+
+        return errors;
+    }
+
+    /// <summary>
+    /// EU VAT number prefixes (VIES) other than Poland's: a Polish number must be a NIP with a valid check digit. Greece is
+    /// EL, Northern Ireland XI.
+    /// </summary>
+    public static readonly IReadOnlySet<string> EuVatPrefixes = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE", "EL", "ES", "FI", "FR", "HR", "HU", "IE", "IT", "LT", "LU", "LV",
+        "MT", "NL", "PT", "RO", "SE", "SI", "SK", "XI",
+    };
+
+    /// <summary>
+    /// True when a normalized tax id (<see cref="CustomerNipRules.Normalize"/>) can name a taxpayer: ten digits with a
+    /// valid NIP check digit (<see cref="CustomerCreator.IsValidPolishNip"/>) and not one digit repeated, or an EU prefix
+    /// (<see cref="EuVatPrefixes"/>) followed by 2–13 letters and digits, at least two of them digits. A placeholder such as
+    /// "BRAK" is not.
+    /// </summary>
+    public static bool IsPlausibleTaxId(string? normalized)
+    {
+        if (string.IsNullOrEmpty(normalized))
+        {
+            return false;
+        }
+
+        if (normalized.Length == 10 && normalized.All(char.IsAsciiDigit))
+        {
+            // One digit ten times (0000000000, 1111111111) passes the check digit, but is a placeholder.
+            return normalized.Distinct().Count() > 1 && CustomerCreator.IsValidPolishNip(normalized);
+        }
+
+        var rest = normalized.Length > 2 ? normalized[2..] : string.Empty;
+        return EuVatPrefixes.Contains(normalized[..Math.Min(2, normalized.Length)])
+               && rest.Length is >= 2 and <= 13
+               && rest.All(char.IsAsciiLetterOrDigit)
+               && rest.Count(char.IsAsciiDigit) >= 2;
+    }
+
+    /// <summary>The printed records a party change is checked on: the field, what it prints for, and whether it may be absent before.</summary>
+    public sealed record PrintedField(string Field, string What, bool MayAppear);
+
+    /// <summary>The main contractor: <c>PodmiotWybrany</c> with <c>AdresKontrahenta</c>; always printed.</summary>
+    public static readonly PrintedField MainPrinted = new("PodmiotWybrany", "contractor", false);
+
+    /// <summary>The recipient: <c>OdbiorcaWybrany</c> with <c>AdresOdbiorcy</c>; may appear when a recipient follows from empty.</summary>
+    public static readonly PrintedField RecipientPrinted = new("OdbiorcaWybrany", "recipient", true);
+
+    /// <summary>The payer: <c>Platnik</c> (its own history record) with <c>AdresPlatnika</c>; may appear like the recipient.</summary>
+    public static readonly PrintedField PayerPrinted = new("Platnik", "payer", true);
+
+    /// <summary>
+    /// What Nexo would print after the change (Nexo's copy) against what the document prints now (SQL), for one printed
+    /// record (<paramref name="field"/>; the main contractor by default). Another NIP refuses, and so does a record that
+    /// disappears; another name or address is a warning that lists them, and so is a recipient or payer record that
+    /// appears where there was none (a role that followed from empty).
+    /// </summary>
+    public static Checked CheckPrinted(string name, Printed? before, Printed? after, PrintedField? field = null)
+    {
+        field ??= MainPrinted;
+        var errors = new List<string>();
+        var warnings = new List<string>();
+        if (field.MayAppear && before == null)
+        {
+            if (after != null)
+            {
+                warnings.Add($"{name}: it would print a {field.What} it did not print before ({field.Field}): \"{Text(after.Name)}\", " +
+                             $"NIP {Text(after.Nip)}, address \"{Text(after.Address)}\". Check the printout.");
+            }
+
+            return new Checked(errors, warnings);
+        }
+
+        if (field.MayAppear && after == null)
+        {
+            errors.Add($"{name}: Nexo would no longer print its {field.What} \"{Text(before!.Name)}\" ({field.Field}). Nothing was saved.");
+            return new Checked(errors, warnings);
+        }
+
+        if (CustomerNipRules.Normalize(before?.Nip) != CustomerNipRules.Normalize(after?.Nip))
+        {
+            var whose = ReferenceEquals(field, MainPrinted) ? string.Empty : $"the {field.What}'s ";
+            errors.Add($"{name}: Nexo would print {whose}NIP {Text(after?.Nip)} instead of {Text(before?.Nip)} ({field.Field}); " +
+                       "a party change keeps the taxpayer. Nothing was saved.");
+        }
+
+        var differences = new List<string>();
+        if (!SameText(before?.Name, after?.Name))
+        {
+            differences.Add($"name \"{Text(before?.Name)}\" → \"{Text(after?.Name)}\"");
+        }
+
+        if (!SameText(before?.Address, after?.Address))
+        {
+            differences.Add($"address \"{Text(before?.Address)}\" → \"{Text(after?.Address)}\"");
+        }
+
+        if (differences.Count > 0)
+        {
+            var what = ReferenceEquals(field, MainPrinted) ? "contractor" : $"{field.What} ({field.Field})";
+            warnings.Add($"{name}: the printed {what} data changes: {string.Join("; ", differences)}. Check the printout.");
+        }
+
+        return new Checked(errors, warnings);
+    }
+
+    /// <summary>The Nexo values that make a liability lose its repayment account when it moves (see <see cref="CheckRepaymentAccounts"/>).</summary>
+    public const byte LiabilityKind = 2;
+
+    /// <summary><c>SposobRozliczaniaRozrachunku.OperacjaBankowa</c> (2) and <c>DyspozycjaBankowa</c> (3).</summary>
+    public static readonly IReadOnlyList<byte> BankRepaymentMethods = new byte[] { 2, 3 };
+
+    /// <summary>
+    /// Refusals of settlements that would lose their repayment account when they move to <paramref name="financialParty"/>.
+    /// Nexo's <c>RozrachunekBO.AktualizujRachunekBankowySplaty</c> [IL], run when a settlement's <c>Podmiot</c> changes,
+    /// clears <c>RachunekBankowySplaty</c> of a liability (<c>Podtyp.Typ</c> 2) repaid by bank (<c>DomyslnySposobRozliczania</c>
+    /// 2 or 3) when the account's owner (<c>Wlasciciel</c>) is not the settlement's new contractor. The read-back would
+    /// then find the account gone after a real save, so this refuses before it.
+    /// </summary>
+    public static List<string> CheckRepaymentAccounts(string name, IReadOnlyList<Settlement> settlements, int financialParty)
+    {
+        var errors = new List<string>();
+        foreach (var s in settlements)
+        {
+            var moves = s.ContractorId != financialParty;
+            if (!moves || s.RepaymentAccount == null || s.Kind != LiabilityKind || !BankRepaymentMethods.Contains(s.RepaymentMethod)
+                || s.RepaymentAccountOwner == financialParty)
+            {
+                continue;
+            }
+
+            var owner = s.RepaymentAccountOwner is int ownerId ? $"of contractor {ownerId}" : "without an owner (Wlasciciel)";
+            errors.Add($"{name}: settlement {s.Id} is a liability repaid by bank to account {MaskAccount(AccountKey(s.RepaymentAccountNumber))} " +
+                       $"{owner} (RachunekBankowySplaty); Nexo clears that account when the settlement moves to " +
+                       $"contractor {financialParty}. In Subiekt, clear the settlement's repayment account or set an account of " +
+                       $"contractor {financialParty}, then retry; nothing was saved.");
+        }
+
+        return errors;
+    }
+
+    /// <summary>A bank account of a card: id, <c>Aktywny</c>, and its number's key (<see cref="AccountKey"/>).</summary>
+    public sealed record BankAccount(int Id, bool Active, string? Key);
+
+    /// <summary>The account to put on the document (null: none to put) with a warning that says so, or the refusal.</summary>
+    public sealed record AccountChoice(int? AccountId, string? Error, string? Warning = null);
+
+    /// <summary>
+    /// What to do with the document's contractor bank account after the setter. Nexo clears <c>RachunekBankowyKlienta</c>
+    /// when the main card leaves an FS or FZ [IL]. <paramref name="before"/> is the account's key before the change,
+    /// <paramref name="stillSet"/> whether the copy still has one. When it was cleared, the new main card's active account
+    /// with the same number is chosen (the lowest id); without one, the refusal says which account to add.
+    /// </summary>
+    public static AccountChoice KeepCustomerAccount(string name, string? before, bool stillSet, int? card, IEnumerable<BankAccount> cardAccounts)
+    {
+        if (before == null || stillSet)
+        {
+            return new AccountChoice(null, null);
+        }
+
+        if (before.StartsWith('('))
+        {
+            return new AccountChoice(null,
+                $"{name}: Nexo removes its contractor bank account {before} (RachunekBankowyKlienta) with the old contractor; " +
+                "an account without a number cannot be found on the new card. Nothing was saved.");
+        }
+
+        var match = card == null
+            ? null
+            : cardAccounts.Where(a => a.Active && a.Key == before).OrderBy(a => a.Id).FirstOrDefault();
+        return match == null
+            ? new AccountChoice(null, CustomerAccountMissing(name, before, card))
+            : new AccountChoice(match.Id, null,
+                $"{name}: Nexo removes its contractor bank account {MaskAccount(before)} (RachunekBankowyKlienta) with the old " +
+                $"contractor; the bridge puts back the same number from contractor {card} (account {match.Id}).");
+    }
+
+    /// <summary>
+    /// The refusal when Nexo cleared the document's contractor bank account (<c>RachunekBankowyKlienta</c>) with the old
+    /// main card and the new card <paramref name="card"/> holds no active account with the same number.
+    /// </summary>
+    public static string CustomerAccountMissing(string name, string? account, int? card) =>
+        card is int id
+            ? $"{name}: Nexo removes its contractor bank account {MaskAccount(account)} (RachunekBankowyKlienta) with the old " +
+              $"contractor, and contractor {id} has no active account with that number. Add account {MaskAccount(account)} to " +
+              $"card {id} first (Subiekt or PUT /api/customers/{id} bankAccount), then retry; nothing was saved."
+            : $"{name}: Nexo removes its contractor bank account {MaskAccount(account)} (RachunekBankowyKlienta) and the " +
+              "document names no main contractor to take it from; nothing was saved.";
+
+    /// <summary>
+    /// The comparison key of a bank account number (<see cref="BankAccountNumberRules.Key"/>: letters and digits, upper
+    /// case, an NRB without "PL"); null when there is none.
+    /// </summary>
+    public static string? AccountKey(string? number) => BankAccountNumberRules.Key(number);
+
+    /// <summary>An account number for a message: the first two and the last four characters, the rest masked.</summary>
+    public static string MaskAccount(string? key) => key switch
+    {
+        null or "" => "(none)",
+        { Length: <= 6 } => new string('*', key.Length),
+        _ => key[..2] + new string('*', key.Length - 6) + key[^4..],
+    };
+
+    /// <summary>
+    /// The card a settlement of the document must name, as Nexo's <c>DokumentPodmiotExtensions.PodmiotFinansowy</c> reads
+    /// it [IL]: the payer of a sales document (FS; a WZ is assumed to be one), the seller of a purchase document (FZ: the
+    /// main contractor; PZ: <c>NabywcaSprzedawca</c>, else the main contractor). The writer checks this table against Nexo's
+    /// own reading before every save that has a settlement.
+    /// </summary>
+    public static int? FinancialParty(string symbol, PartyFields fields) => symbol switch
+    {
+        "FS" or "WZ" => fields.Payer,
+        "FZ" or "PZ" => Party(symbol, Seller, fields).ContractorId,
+        _ => null,
+    };
+
+    /// <summary>
+    /// The checks of <see cref="NotKept"/> that hold for any saved document, on a document whose role already names the
+    /// target (a replay): the printed data belongs to the main contractor, and each settlement names the financial party.
+    /// </summary>
+    public static List<string> NotKeptOnReplay(string symbol, PartyFields fields, int? mainHistoryContractorId, IReadOnlyList<Settlement> settlements)
+    {
+        var errors = new List<string>();
+        if (mainHistoryContractorId != fields.Main)
+        {
+            errors.Add($"the printed contractor data (PodmiotWybrany) belongs to {Card(mainHistoryContractorId)}, the document " +
+                       $"names {Card(fields.Main)}.");
+        }
+
+        var financialParty = FinancialParty(symbol, fields);
+        foreach (var settlement in settlements.Where(s => s.ContractorId != financialParty))
+        {
+            errors.Add($"settlement {settlement.Id} names {Card(settlement.ContractorId)}; the document's financial party is " +
+                       $"{Card(financialParty)}. Correct the settlement in Nexo.");
+        }
+
+        return errors;
+    }
+
+    /// <summary>Refusals of the card the role moves to.</summary>
+    public static List<string> CheckTarget(Contractor? card, int id)
+    {
+        if (card == null)
+        {
+            return new List<string> { $"contractorId: there is no contractor card {id}." };
+        }
+
+        var errors = new List<string>();
+        var label = Label(card);
+        if (!card.Active)
+        {
+            errors.Add($"contractorId: {label} is inactive; Nexo does not put an inactive card on a document " +
+                       "(PodmiotJestNieaktywny). Activate it first.");
+        }
+
+        if (card.Undefined)
+        {
+            errors.Add($"contractorId: {label} is Nexo's undefined contractor (Nieokreslony).");
+        }
+
+        if (card.OneTime)
+        {
+            errors.Add($"contractorId: {label} is a one-time card (Jednorazowy); a saved document moves only to a regular card.");
+        }
+
+        return errors;
+    }
+
+    /// <summary>
+    /// The number conflict (409), checked before <see cref="IsAlreadyApplied"/>: a request sent to the wrong document id
+    /// must not answer 200 because that document happens to name the card already.
+    /// </summary>
+    public static List<string> CheckExpectedNumber(DocumentFacts document, DocumentPartyRequest request)
+    {
+        var conflicts = new List<string>();
+        if (request.ExpectedNumber != null && !DocumentDatesRules.SameNumber(request.ExpectedNumber, document.Number))
+        {
+            conflicts.Add($"expectedNumber: {Name(document)} has number {document.Number ?? "(none)"}, not {request.ExpectedNumber}; " +
+                          "nothing was changed.");
+        }
+
+        return conflicts;
+    }
+
+    /// <summary>
+    /// Conflicts with what the client expects (409): the number (<see cref="CheckExpectedNumber"/>, also checked before
+    /// the replay), and the card the role names now. The card is checked after <see cref="IsAlreadyApplied"/>, so a retry
+    /// after a save answers 200 with <c>changed: false</c>.
+    /// </summary>
+    public static List<string> CheckExpected(DocumentFacts document, DocumentPartyRequest request, string role, int? current)
+    {
+        var conflicts = CheckExpectedNumber(document, request);
+        var name = Name(document);
+        if (request.ExpectedContractorId is int expected && expected != current)
+        {
+            conflicts.Add($"expectedContractorId: the {role} of {name} is {Card(current)}, not contractor {expected}; nothing was changed.");
+        }
+
+        return conflicts;
+    }
+
+    /// <summary>True when the role already names <paramref name="target"/>: a replay of a saved change.</summary>
+    public static bool IsAlreadyApplied(int? current, int target) => current == target;
+
+    /// <summary>Warnings that do not stop the change.</summary>
+    public static List<string> Warnings(DocumentFacts document)
+    {
+        var warnings = new List<string>();
+        var name = Name(document);
+        if (document.BookingSendStatus == DocumentDatesRules.SentToOffice)
+        {
+            warnings.Add($"{name} was already sent to the accounting office (DokumentDoKsiegowania.StatusWysylki = " +
+                         $"{DocumentDatesRules.SentToOffice}); tell the office about the new contractor.");
+        }
+
+        if (!document.LockUnreadable && document.AccountingLock is DateTime locked
+            && document.Dates.Any(d => d.Date.HasValue && d.Date.Value.Date <= locked.Date))
+        {
+            warnings.Add($"{name} has a date on or before the accounting lock ({DocumentDatesRules.Day(locked)}); the accountant " +
+                         "should know the contractor changed.");
+        }
+
+        if (document.VatFiles.Count > 0)
+        {
+            warnings.Add($"{name}: {string.Join(", ", document.VatFiles)} already covers its dates; the accountant decides whether " +
+                         "the JPK_V7 must be corrected for the new contractor.");
+        }
+        else if (document.VatFilesUnreadable)
+        {
+            warnings.Add($"{name}: the JPK_V7 files could not be read, so it is not known whether one already covers its dates.");
+        }
+
+        return warnings;
+    }
+
+    /// <summary>
+    /// Roles Nexo reads on the opened document (<paramref name="nexo"/>) that differ from <see cref="Party"/> applied to
+    /// the document's fields (<paramref name="fields"/>, from SQL or from Nexo's copy): the document changed in between,
+    /// or the role table does not match Nexo. Either refuses.
+    /// </summary>
+    public static List<string> CheckRoles(string name, IReadOnlyList<string> roles, IReadOnlyDictionary<string, int?> fields,
+        IReadOnlyDictionary<string, int?> nexo, string fieldsSource)
+    {
+        return roles
+            .Where(role => Value(fields, role) != Value(nexo, role))
+            .Select(role => $"{name}: Nexo reads its {role} as {Card(Value(nexo, role))}, {fieldsSource} as " +
+                            $"{Card(Value(fields, role))}; nothing was saved. Read the document again.")
+            .ToList();
+    }
+
+    /// <summary>
+    /// The change as Nexo made it in memory. The requested role must name <paramref name="target"/>. Another role may move
+    /// only from the previous card (or from empty) to the target, as the payer of an FS follows its buyer; any other move
+    /// refuses.
+    /// </summary>
+    public static Plan CheckPlanned(
+        string name,
+        string role,
+        int? previous,
+        int target,
+        IReadOnlyList<string> roles,
+        IReadOnlyDictionary<string, int?> before,
+        IReadOnlyDictionary<string, int?> after)
+    {
+        var errors = new List<string>();
+        var followed = new List<string>();
+        var warnings = new List<string>();
+        if (Value(after, role) != target)
+        {
+            errors.Add($"{name}: Nexo set its {role} to {Card(Value(after, role))}, not contractor {target} (e.g. the head " +
+                       "office of the card); nothing was saved.");
+        }
+
+        foreach (var other in roles.Where(r => r != role))
+        {
+            var was = Value(before, other);
+            var now = Value(after, other);
+            if (was == now)
+            {
+                continue;
+            }
+
+            if (now == target && (was == previous || was == null))
+            {
+                followed.Add(other);
+                warnings.Add(was == null
+                    ? $"{name}: its {other} was empty; Nexo sets it to contractor {target} with the {role}."
+                    : $"{name}: Nexo moves its {other} from contractor {was} to contractor {target} with the {role}.");
+                continue;
+            }
+
+            errors.Add($"{name}: with the {role} Nexo would also change its {other} from {Card(was)} to {Card(now)}, which " +
+                       "was not asked; nothing was saved. Change it in Nexo.");
+        }
+
+        return new Plan(errors, followed, warnings);
+    }
+
+    /// <summary>Everything a party change must not move, compared before and after Nexo made it in memory.</summary>
+    public static List<string> ContentChanges(string name, Content before, Content after)
+    {
+        var changes = new List<string>();
+        void Compare<T>(string what, T was, T now, Func<T, string> show)
+        {
+            if (!EqualityComparer<T>.Default.Equals(was, now))
+            {
+                changes.Add($"{name}: Nexo would change its {what} from {show(was)} to {show(now)} with the new contractor; " +
+                            "nothing was saved. A party change keeps the document's amounts, VAT and payments.");
+            }
+        }
+
+        Compare("net value", before.Net, after.Net, Money);
+        Compare("gross value", before.Gross, after.Gross, Money);
+        Compare("amount to pay", before.ToPay, after.ToPay, Money);
+        Compare("currency", before.Currency, after.Currency, Text);
+        Compare("calculation method (OperacjePrzeliczaniaPozycji)", before.Calculation, after.Calculation, g => g?.ToString() ?? "(none)");
+        Compare("transaction (TransakcjaHandlowa)", before.Transaction, after.Transaction, Text);
+        Compare("price level (PoziomCen)", before.PriceLevel, after.PriceLevel, i => i?.ToString(CultureInfo.InvariantCulture) ?? "(none)");
+        Compare("VAT deduction flag (VatPodlegaOdliczeniu)", before.VatDeductible, after.VatDeductible, Bool);
+        Compare("split payment flag (WymagaPodzielonejPlatnosci)", before.SplitPayment, after.SplitPayment, b => Bool(b));
+        Compare("invoice form (FormaFaktury)", before.InvoiceForm, after.InvoiceForm, b => b?.ToString(CultureInfo.InvariantCulture) ?? "(none)");
+        Compare("tax id kind (IdentyfikatorPodatkowyKlienta)", before.TaxIdKind, after.TaxIdKind, b => b?.ToString(CultureInfo.InvariantCulture) ?? "(none)");
+        Compare("JPK_V7 procedures (ProceduryJpkVat)", before.JpkProcedures, after.JpkProcedures, i => i.ToString(CultureInfo.InvariantCulture));
+        Compare("JPK_V7 document type (TypDokumentuJpkVat)", before.JpkDocumentType, after.JpkDocumentType, b => b.ToString(CultureInfo.InvariantCulture));
+        Compare("VAT exemption reason (PrzyczynaZwolnieniaVAT)", before.VatExemptionReason, after.VatExemptionReason, Id);
+        Compare("exchange rate (KursWalutyDokumentu)", before.DocumentExchangeRate, after.DocumentExchangeRate, Rate);
+        Compare("VAT exchange rate (KursWalutyVat)", before.VatExchangeRate, after.VatExchangeRate, Rate);
+        Compare("VAT calculation (WyliczenieVAT)", before.VatCalculation, after.VatCalculation, i => i.ToString(CultureInfo.InvariantCulture));
+        Compare("Intrastat flag (PodlegaDeklaracjiIntrastat)", before.Intrastat, after.Intrastat, b => Bool(b));
+        Compare("contractor bank account (RachunekBankowyKlienta)", before.CustomerBankAccount, after.CustomerBankAccount, MaskAccount);
+
+        var lines = after.Lines.ToDictionary(l => l.Id);
+        foreach (var line in before.Lines)
+        {
+            if (!lines.TryGetValue(line.Id, out var now))
+            {
+                changes.Add($"{name}: Nexo would remove or replace line {line.Id}; nothing was saved.");
+            }
+            else if (now != line)
+            {
+                changes.Add($"{name}: Nexo would change line {line.Id} from {Describe(line)} to {Describe(now)}; nothing was saved.");
+            }
+        }
+
+        foreach (var added in after.Lines.Where(l => before.Lines.All(b => b.Id != l.Id)))
+        {
+            changes.Add($"{name}: Nexo would add line {Describe(added)}; nothing was saved.");
+        }
+
+        var payments = after.Payments.ToDictionary(p => p.Id);
+        foreach (var payment in before.Payments)
+        {
+            if (!payments.TryGetValue(payment.Id, out var now))
+            {
+                changes.Add($"{name}: Nexo would remove or replace payment {payment.Id}; nothing was saved.");
+            }
+            else if (now != payment)
+            {
+                changes.Add($"{name}: Nexo would change payment {payment.Id} from {Describe(payment)} to {Describe(now)} (the new " +
+                            "contractor's terms); nothing was saved.");
+            }
+        }
+
+        foreach (var added in after.Payments.Where(p => before.Payments.All(b => b.Id != p.Id)))
+        {
+            changes.Add($"{name}: Nexo would add payment {Describe(added)}; nothing was saved.");
+        }
+
+        return changes;
+    }
+
+    /// <summary>What may move with the contractor and is only reported.</summary>
+    public static List<string> SideEffects(string name, Content before, Content after)
+    {
+        var warnings = new List<string>();
+        if (before.DeliveryMethod != after.DeliveryMethod)
+        {
+            warnings.Add($"{name}: Nexo changes its delivery method (SposobDostawy) from {Id(before.DeliveryMethod)} to " +
+                         $"{Id(after.DeliveryMethod)}, the new contractor's default.");
+        }
+
+        return warnings;
+    }
+
+    /// <summary>
+    /// What Nexo did not keep, compared in SQL after the save: the requested role, every other role against Nexo's plan,
+    /// the main party's printed data, the totals, each settlement's contractor against the document's financial party
+    /// (<c>DokumentPodmiotExtensions.PodmiotFinansowy</c>, read before the save), and each settlement's repayment bank
+    /// account against <paramref name="settlementsBefore"/>.
+    /// </summary>
+    public static List<string> NotKept(
+        string symbol,
+        string role,
+        int target,
+        IReadOnlyDictionary<string, int?> planned,
+        SavedState saved,
+        int? financialParty,
+        decimal netBefore,
+        decimal grossBefore,
+        IReadOnlyList<Settlement> settlementsBefore,
+        string? customerBankAccountBefore)
+    {
+        var errors = new List<string>();
+        var effective = Effective(symbol, saved.Parties);
+        if (saved.CustomerBankAccount != customerBankAccountBefore)
+        {
+            errors.Add($"the contractor bank account (RachunekBankowyKlienta) is {MaskAccount(saved.CustomerBankAccount)}, it was " +
+                       $"{MaskAccount(customerBankAccountBefore)}.");
+        }
+
+        if (Value(effective, role) != target)
+        {
+            errors.Add($"{role}: saved as {Card(Value(effective, role))}, not contractor {target}.");
+        }
+
+        foreach (var other in Roles(symbol).Where(r => r != role && Value(effective, r) != Value(planned, r)))
+        {
+            errors.Add($"{other}: saved as {Card(Value(effective, other))}; Nexo had it as {Card(Value(planned, other))} before the save.");
+        }
+
+        if (saved.MainHistoryContractorId != saved.Parties.Main)
+        {
+            errors.Add($"the printed contractor data (PodmiotWybrany) belongs to {Card(saved.MainHistoryContractorId)}, the document " +
+                       $"names {Card(saved.Parties.Main)}.");
+        }
+
+        if (saved.Net != netBefore || saved.Gross != grossBefore)
+        {
+            errors.Add($"totals: net {Money(netBefore)} → {Money(saved.Net)}, gross {Money(grossBefore)} → {Money(saved.Gross)}.");
+        }
+
+        foreach (var settlement in saved.Settlements.Where(s => s.ContractorId != financialParty))
+        {
+            errors.Add($"settlement {settlement.Id} names {Card(settlement.ContractorId)}; the document's financial party is " +
+                       $"{Card(financialParty)}. Correct the settlement in Nexo.");
+        }
+
+        var accounts = settlementsBefore.ToDictionary(s => s.Id, s => s.RepaymentAccount);
+        foreach (var settlement in saved.Settlements)
+        {
+            if (!accounts.TryGetValue(settlement.Id, out var was))
+            {
+                errors.Add($"settlement {settlement.Id} was not on the document before the save.");
+            }
+            else if (was != settlement.RepaymentAccount)
+            {
+                errors.Add($"settlement {settlement.Id}: its repayment bank account (RachunekBankowySplaty) moved from {Id(was)} to " +
+                           $"{Id(settlement.RepaymentAccount)}.");
+            }
+        }
+
+        foreach (var gone in settlementsBefore.Where(b => saved.Settlements.All(s => s.Id != b.Id)))
+        {
+            errors.Add($"settlement {gone.Id} is no longer on the document.");
+        }
+
+        return errors;
+    }
+
+    /// <summary>The document's fields that still name <paramref name="previous"/>.</summary>
+    public static List<string> RemainingReferences(int? previous, PartyFields fields, IReadOnlyList<Settlement> settlements)
+    {
+        if (previous is not int card)
+        {
+            return new List<string>();
+        }
+
+        var references = new (int? Id, string Field)[]
+            {
+                (fields.Main, "Podmiot"),
+                (fields.Recipient, "Odbiorca"),
+                (fields.Other, "NabywcaSprzedawca"),
+                (fields.Supplier, "Dostawca"),
+                (fields.Payer, "Platnik"),
+            }
+            .Where(f => f.Id == card)
+            .Select(f => $"Dokument.{f.Field} still names contractor {card}.")
+            .ToList();
+        references.AddRange(settlements.Where(s => s.ContractorId == card).Select(s => $"settlement {s.Id} still names contractor {card}."));
+        return references;
+    }
+
+    /// <summary>"contractor 12 (K0001, Firma)".</summary>
+    public static string Label(Contractor card)
+    {
+        var parts = new[] { card.Symbol, card.Name }.Where(p => !string.IsNullOrWhiteSpace(p)).ToList();
+        return parts.Count == 0 ? $"contractor {card.Id}" : $"contractor {card.Id} ({string.Join(", ", parts)})";
+    }
+
+    private static RoleParty First(string role, params (int? Id, string Field)[] fields)
+    {
+        foreach (var (id, field) in fields)
+        {
+            if (id.HasValue)
+            {
+                return new RoleParty(role, id, field);
+            }
+        }
+
+        return new RoleParty(role, null, null);
+    }
+
+    private static int? Value(IReadOnlyDictionary<string, int?> roles, string role) =>
+        roles.TryGetValue(role, out var id) ? id : null;
+
+    private static string Card(int? id) => id is int value ? $"contractor {value}" : "empty";
+
+    private static string Describe(LinkedDocument document) =>
+        $"{document.Number ?? document.Symbol ?? "document"} (id {document.Id}, {document.Relation})";
+
+    private static string Describe(Line line) =>
+        $"{line.Quantity.ToString(CultureInfo.InvariantCulture)} × {Money(line.UnitNet)} net / {Money(line.UnitGross)} gross, " +
+        $"{Money(line.Net)} net / {Money(line.Gross)} gross, VAT {line.VatRate ?? "(none)"}";
+
+    private static string Describe(PaymentTerms payment) =>
+        $"kind {payment.Kind}, {Money(payment.Amount)}, due {DocumentDatesRules.Day(payment.DueDate)}, form {Id(payment.FormId)}";
+
+    /// <summary>Why a different taxpayer is not this endpoint's change.</summary>
+    private static string OutOfScope(string symbol, string role) => symbol switch
+    {
+        "FS" => $"A different {role} is a different invoice: issue a correction invoice (KFS); that is out of scope here.",
+        "FZ" => "A different seller is another supplier's invoice: correct it, or delete it and enter the supplier's invoice; " +
+                "that is out of scope here.",
+        _ => $"A different {role} is out of scope here: correct the {symbol} in Nexo.",
+    };
+
+    private static bool SameText(string? a, string? b) =>
+        string.Equals(a?.Trim() ?? string.Empty, b?.Trim() ?? string.Empty, StringComparison.Ordinal);
+
+    private static string Rate(decimal? rate) => rate?.ToString("0.######", CultureInfo.InvariantCulture) ?? "(none)";
+
+    private static string Money(decimal amount) => amount.ToString("0.00", CultureInfo.InvariantCulture);
+
+    private static string Text(string? value) => string.IsNullOrEmpty(value) ? "(none)" : value;
+
+    private static string Id(int? value) => value?.ToString(CultureInfo.InvariantCulture) ?? "(none)";
+
+    private static string Bool(bool? value) => value == true ? "true" : value == false ? "false" : "(none)";
+}
