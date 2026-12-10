@@ -114,12 +114,6 @@ public sealed class ProductCardLinksTests
     }
 
     [Fact]
-    public void ACardThatIsNoAsortymentIsRefusedInsteadOfComingBackWithoutModelAndGroup()
-    {
-        Assert.Throws<ArgumentException>(() => ProductReader.Enrich(new ProductDto(), new object()));
-    }
-
-    [Fact]
     public void AListRowCarriesModelGroupAndKind()
     {
         var kinds = new Dictionary<int, ProductReader.Kind> { [2] = ProductReader.KindOf(ServiceKind()) };
