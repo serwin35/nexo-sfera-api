@@ -26,8 +26,10 @@ namespace NexoSferaApi.Helpers;
 /// (<c>Pozycje.Dodaj(id, quantity)</c>, then <c>StawkaVat</c> and <c>Cena.NettoPrzedRabatem</c>); <c>Przelicz()</c>; then
 /// the one deferred payment through the typed <c>IPlatnosciNaDokumencie</c> (<c>Usun</c> whatever the fill put there,
 /// <c>CzyMoznaDodacPlatnosc</c>, <c>DodajPlatnoscOdroczona(form)</c> with <c>Termin</c> or <c>TerminDni</c>). Every check of
-/// <see cref="PurchaseInvoiceFromReceiptsRules"/> runs before <c>Zapisz()</c>; any refusal saves nothing. No number is
-/// reserved: Nexo gives it in <c>Zapisz()</c>, so a dry run (<c>validateOnly</c>) takes none. The number shown before
+/// <see cref="PurchaseInvoiceFromReceiptsRules"/> runs before <c>Zapisz()</c>; any refusal saves nothing. After the save
+/// the saved lines and realization records are read back in SQL and each requested PZ line must be fully realized
+/// (<see cref="PurchaseInvoiceFromReceiptsRules.NotKeptRealization"/>), else the answer is <see cref="Status.NotKept"/>.
+/// No number is reserved: Nexo gives it in <c>Zapisz()</c>, so a dry run (<c>validateOnly</c>) takes none. The number shown before
 /// the save is <c>ZrodloNumerowRezerwujace.PodajPrzewidywanyNumer</c>, which reserves nothing (as
 /// <see cref="NextNumberPreview"/>); this class never calls the reserving members (a unit test reads this file for them).
 /// </para>
@@ -53,6 +55,12 @@ public static class PurchaseInvoiceFromReceipts
 
         /// <summary><c>Zapisz()</c> threw: the outcome is unknown to the bridge (500).</summary>
         SaveFailed,
+
+        /// <summary>
+        /// Saved, but the read-back does not show every requested PZ line fully realized by it, or could not be read (500,
+        /// <c>notKept</c>; the result carries the id).
+        /// </summary>
+        NotKept,
     }
 
     /// <summary>Result of <see cref="Create"/>.</summary>
@@ -380,6 +388,22 @@ public static class PurchaseInvoiceFromReceipts
             logger.LogWarning(ex, "[FZ from PZ] Reading back what {Id} realizes failed", documentId);
             result.Warnings.Add($"Saved; reading back the receipts it realizes failed, see GET /api/documents/{documentId} (relatedDocuments).");
         }
+
+        var notKept = CheckSavedRealization(sfera, documentId, ordered, result, logger);
+        if (notKept.Count > 0)
+        {
+            result.NotKept.AddRange(notKept);
+            var outcome = new Outcome
+            {
+                Status = Status.NotKept,
+                Message = $"Purchase invoice {result.Number} (id {documentId}) saved, but it does not realize its receipts in full as read back; " +
+                          "check it in Subiekt before going on",
+                Result = result,
+            };
+            outcome.Errors.AddRange(notKept);
+            return outcome;
+        }
+
         logger.LogInformation("[FZ from PZ] Saved {Number} (id {Id}) realizing {Ids}, gross {Gross}",
             result.Number, documentId, string.Join(",", ids), result.TotalGross);
         return new Outcome { Status = Status.Ok, Message = $"Purchase invoice {result.Number} saved", Result = result };
@@ -587,8 +611,91 @@ public static class PurchaseInvoiceFromReceipts
                 SdkMember.Text(() => p.AsortymentAktualny?.Symbol),
                 p.Ilosc,
                 Realizations(p),
-                additional.Contains(p)))
+                additional.Contains(p),
+                SdkMember.Read(() => (decimal?)p.IloscWJednostceBazowej, null)))
             .ToList();
+
+    /// <summary>
+    /// After the save, how the saved invoice realizes the requested PZ, read back in SQL: <c>savedRealization</c>, and the
+    /// <c>notKept</c> statements of <see cref="Rules.NotKeptRealization"/>. A read-back that fails is itself not kept: the
+    /// full realization cannot be shown.
+    /// </summary>
+    private static List<string> CheckSavedRealization(
+        Uchwyt sfera,
+        int documentId,
+        IReadOnlyList<Rules.ReceiptFacts> receipts,
+        PurchaseInvoiceFromReceiptsDto result,
+        ILogger logger)
+    {
+        var saved = $"Saved {result.Number ?? "the invoice"} (id {documentId})";
+        List<string> notKept;
+        try
+        {
+            var lines = SavedLines(sfera, documentId);
+            result.SavedRealization = Rules.SavedRealization(receipts, lines)
+                .Select(row => new PurchaseInvoiceRealizationDto
+                {
+                    ReceiptId = row.ReceiptId,
+                    ReceiptLineId = row.ReceiptLineId,
+                    BaseQuantity = row.BaseQuantity,
+                    InvoiceLines = row.InvoiceLines.ToList(),
+                    InvoicedBaseQuantity = row.InvoicedBaseQuantity,
+                    RecordQuantity = row.RecordQuantity,
+                })
+                .ToList();
+            notKept = Rules.NotKeptRealization(saved, receipts, lines);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            logger.LogError(ex, "[FZ from PZ] Reading back how {Id} realizes the receipts failed", documentId);
+            notKept = new List<string> { Rules.RealizationReadBackFailed(saved, documentId) };
+        }
+
+        foreach (var problem in notKept)
+        {
+            logger.LogWarning("[FZ from PZ] {Problem}", problem);
+        }
+
+        return notKept;
+    }
+
+    /// <summary>
+    /// The saved invoice's lines in order, with their base-unit quantity and the realization records Nexo stored
+    /// (<c>RealizacjaPozycji</c> with <c>Istnieje</c>: the records that count), read in SQL as flat projections: entities
+    /// the shared context loaded before the save keep the values they had then.
+    /// </summary>
+    private static List<Rules.LineFacts> SavedLines(Uchwyt sfera, int documentId)
+    {
+        var lines = sfera.Dokumenty().Dane.Wszystkie()
+            .Where(d => d.Id == documentId)
+            .SelectMany(d => d.Pozycje.Select(p => new
+            {
+                p.Id,
+                p.LP,
+                p.AsortymentAktualnyId,
+                ProductSymbol = p.AsortymentAktualny == null ? null : p.AsortymentAktualny.Symbol,
+                p.Ilosc,
+                p.IloscWJednostceBazowej,
+            }))
+            .ToList();
+        var records = sfera.Dokumenty().Dane.Wszystkie()
+            .Where(d => d.Id == documentId)
+            .SelectMany(d => d.Pozycje)
+            .SelectMany(p => p.PozycjeRealizowane)
+            .Where(r => r.Istnieje)
+            .Select(r => new { r.PozycjaRealizujacaId, r.PozycjaRealizowanaId, r.Ilosc })
+            .ToList()
+            .ToLookup(r => r.PozycjaRealizujacaId);
+
+        return lines
+            .OrderBy(p => p.LP)
+            .Select((p, index) =>
+            {
+                var realized = Rules.Realizations(records[p.Id].Select(r => new Rules.RealizationRef(null, r.PozycjaRealizowanaId, r.Ilosc)));
+                return new Rules.LineFacts(index + 1, p.AsortymentAktualnyId, p.ProductSymbol, p.Ilosc, realized, realized.Count == 0, p.IloscWJednostceBazowej);
+            })
+            .ToList();
+    }
 
     /// <summary>
     /// The receipt lines an invoice line realizes. <c>PozycjeRealizowane</c> holds the realization records
@@ -710,6 +817,7 @@ public static class PurchaseInvoiceFromReceipts
                     ProductSymbol = SdkMember.Text(() => p.AsortymentAktualny?.Symbol),
                     ProductName = SdkMember.Text(() => p.AsortymentAktualny?.Nazwa),
                     Quantity = p.Ilosc,
+                    BaseQuantity = SdkMember.Read(() => (decimal?)p.IloscWJednostceBazowej, null),
                     Unit = SdkMember.Text(() => p.JednostkaMiaryAs?.JednostkaMiary?.Symbol),
                     PriceNet = SdkMember.Read(() => p.Cena.NettoPoRabacie, 0m),
                     VatRate = SdkMember.Text(() => p.StawkaVat?.Symbol),

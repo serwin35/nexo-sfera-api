@@ -25,6 +25,7 @@ public sealed class CustomerUpdateContractTests(NexoApiFactory factory) : IClass
         using var document = JsonDocument.Parse(json);
         var data = document.RootElement.GetProperty("data");
         Assert.Equal(CustomerUpdateRules.WritableFields, Strings(data.GetProperty("customerUpdateFields")));
+        Assert.True(data.GetProperty("customerUpdateValidateOnly").GetBoolean());
         Assert.Equal(CustomerNipRules.NormalizedOperations, Strings(data.GetProperty("customerNipNormalized")));
     }
 
@@ -33,15 +34,42 @@ public sealed class CustomerUpdateContractTests(NexoApiFactory factory) : IClass
     {
         var response = await Send(HttpMethod.Put, "/api/customers/77",
             "{\"email\":\"biuro@firma.pl\",\"phone\":\"600100200\",\"website\":\"https://firma.pl\",\"isActive\":false," +
-            "\"address\":{\"city\":\"Łódź\"},\"tradeCreditLimit\":5000}");
+            "\"address\":{\"city\":\"Łódź\"},\"tradeCreditLimit\":5000,\"bankAccount\":\"PL61109010140000071219812874\"," +
+            "\"paymentTermSales\":14,\"paymentTermPurchase\":30,\"maxCreditPaymentTerm\":60,\"euTaxId\":\"DE123456789\"," +
+            "\"notes\":\"Z ILUO\",\"messageText\":\"Uwaga\",\"displayMessage\":true,\"isOneTime\":false," +
+            "\"vatDeductible\":true,\"bankName\":\"mBank\",\"validateOnly\":true}");
         var json = await response.Content.ReadAsStringAsync();
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Contains("tradeCreditLimit: not supported by PUT /api/customers/{id}", json);
-        foreach (var field in new[] { "email", "phone", "website", "isActive", "address" })
+        Assert.Contains("bankName: not supported by PUT /api/customers/{id}", json);
+        foreach (var field in CustomerUpdateRules.WritableFields)
         {
             Assert.DoesNotContain($"{field}: not supported", json);
         }
+    }
+
+    [Fact]
+    public async Task AMisspeltValidateOnlyIsRefusedNotSaved()
+    {
+        var response = await Send(HttpMethod.Put, "/api/customers/77", "{\"notes\":\"Z ILUO\",\"validate_only\":true}");
+        var json = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("validate_only: unknown field; PUT /api/customers/{id} takes", json);
+        using var document = JsonDocument.Parse(json);
+        Assert.False(document.RootElement.GetProperty("saved").GetBoolean());
+    }
+
+    [Fact]
+    public async Task UpdateRefusesAWrongAccountNumberBeforeNexo()
+    {
+        var response = await Send(HttpMethod.Put, "/api/customers/77",
+            "{\"bankAccount\":\"61 1090 1014 0000 0712 1981 2875\",\"validateOnly\":true}");
+        var json = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("Invalid customer update; nothing was saved", json);
+        Assert.Contains("bankAccount: 61109010140000071219812875 is not a valid Polish account number (NRB check digits).", json);
     }
 
     [Fact]

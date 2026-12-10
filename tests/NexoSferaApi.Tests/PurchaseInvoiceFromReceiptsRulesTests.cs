@@ -33,7 +33,7 @@ public sealed class PurchaseInvoiceFromReceiptsRulesTests
         bool invoiceable = true) =>
         new(id, symbol, $"{symbol} MG/2023/12/{id}", new DateTime(2023, 12, 29), "F/000252/12/23", supplierId, "[BAX] BEHAPEX II",
             warehouseId, "MG", branch, currency, 1740.00m, 2140.20m,
-            positions ?? new[] { new Rules.ReceiptPosition(id * 10 + 1, 7001, 10m), new Rules.ReceiptPosition(id * 10 + 2, 7002, 2m) },
+            positions ?? new[] { new Rules.ReceiptPosition(id * 10 + 1, 7001, 10m, 10m), new Rules.ReceiptPosition(id * 10 + 2, 7002, 2m, 2m) },
             realizedBy ?? Array.Empty<Rules.LinkedDocument>(),
             related ?? Array.Empty<Rules.LinkedDocument>(),
             linked,
@@ -408,22 +408,183 @@ public sealed class PurchaseInvoiceFromReceiptsRulesTests
     {
         var lines = new[]
         {
-            new Rules.LineFacts(1, 7001, "P7001", 4m, new[] { new Rules.RealizedLine(1461, 4m) }, false),
+            new Rules.LineFacts(1, 7001, "P7001", 4m, new[] { new Rules.RealizedLine(1461, 0m) }, false, 4m),
             Line(2, 7002, 2m, 1462),
         };
 
-        Assert.Equal(new[] { "lines: line 1461 of PZ MG/2023/12/146 (id 146) is realized for 4 of 10; a partial realization is refused." },
-            Rules.CheckRealization(new[] { Receipt() }, lines, additionalRequested: 0));
+        Assert.Equal(new[]
+        {
+            "lines: line 1461 of PZ MG/2023/12/146 (id 146) is invoiced for 4 of 10 in the base unit (invoice line 1); a partial realization is refused.",
+        }, Rules.CheckRealization(new[] { Receipt() }, lines, additionalRequested: 0));
+    }
+
+    [Fact]
+    public void RealizationRecordsWithoutAQuantityBeforeTheSaveDoNotRefuseAFullyCoveredLine()
+    {
+        // Production 9.12, PZ MG/2023/01/2 (id 100557), one line of 1: Nexo's PZ→FZ records carry no quantity before Zapisz()
+        // (StrategiaRealizacjiPrzyjeciaDoDZ never sets RealizacjaPozycji.Ilosc). The invoice line's own quantity covers it.
+        var receipt = Receipt(id: 100557, positions: new[] { new Rules.ReceiptPosition(102783, 7001, 1m, 1m) });
+        var lines = new[] { new Rules.LineFacts(1, 7001, "P7001", 1m, new[] { new Rules.RealizedLine(102783, 0m) }, false, 1m) };
+
+        Assert.Empty(Rules.CheckRealization(new[] { receipt }, lines, additionalRequested: 0));
+    }
+
+    [Fact]
+    public void ARecordClaimingTheWholeQuantityDoesNotHideAPartialLine()
+    {
+        // Coverage comes from the invoice line, never from what a record says.
+        var lines = new[]
+        {
+            new Rules.LineFacts(1, 7001, "P7001", 4m, new[] { new Rules.RealizedLine(1461, 10m) }, false, 4m),
+            Line(2, 7002, 2m, 1462),
+        };
+
+        Assert.Equal(new[]
+        {
+            "lines: line 1461 of PZ MG/2023/12/146 (id 146) is invoiced for 4 of 10 in the base unit (invoice line 1); a partial realization is refused.",
+        }, Rules.CheckRealization(new[] { Receipt() }, lines, additionalRequested: 0));
+    }
+
+    [Fact]
+    public void AnInvoiceLineForMoreThanThePzLineIsRefused()
+    {
+        var lines = new[] { Line(1, 7001, 12m, 1461), Line(2, 7002, 2m, 1462) };
+
+        Assert.Equal(new[]
+        {
+            "lines: line 1461 of PZ MG/2023/12/146 (id 146) is invoiced for 12 of 10 in the base unit (invoice line 1); an invoice for more than the PZ is refused.",
+        }, Rules.CheckRealization(new[] { Receipt() }, lines, additionalRequested: 0));
     }
 
     [Fact]
     public void ARealizationInTheBaseUnitCoversTheLine()
     {
-        // 1 carton of 12 on the PZ, realized as 12 pieces.
+        // 1 carton of 12 on the PZ: the invoice line in cartons (1, base 12) or in pieces (12, base 12) covers it.
         var receipt = Receipt(positions: new[] { new Rules.ReceiptPosition(1461, 7001, 1m, 12m) });
-        var lines = new[] { new Rules.LineFacts(1, 7001, "P7001", 1m, new[] { new Rules.RealizedLine(1461, 12m) }, false) };
 
-        Assert.Empty(Rules.CheckRealization(new[] { receipt }, lines, additionalRequested: 0));
+        Assert.Empty(Rules.CheckRealization(new[] { receipt },
+            new[] { new Rules.LineFacts(1, 7001, "P7001", 1m, new[] { new Rules.RealizedLine(1461, 0m) }, false, 12m) }, additionalRequested: 0));
+        Assert.Empty(Rules.CheckRealization(new[] { receipt },
+            new[] { new Rules.LineFacts(1, 7001, "P7001", 12m, new[] { new Rules.RealizedLine(1461, 0m) }, false, 12m) }, additionalRequested: 0));
+    }
+
+    [Fact]
+    public void APartialRealizationInTheBaseUnitIsRefusedEvenWhenTheLineUnitQuantityMatches()
+    {
+        // 1 carton of 12 on the PZ; the invoice line says 1, but in a unit of 6 pieces.
+        var receipt = Receipt(positions: new[] { new Rules.ReceiptPosition(1461, 7001, 1m, 12m) });
+        var lines = new[] { new Rules.LineFacts(1, 7001, "P7001", 1m, new[] { new Rules.RealizedLine(1461, 0m) }, false, 6m) };
+
+        Assert.Equal(new[]
+        {
+            "lines: line 1461 of PZ MG/2023/12/146 (id 146) is invoiced for 6 of 12 in the base unit (invoice line 1); a partial realization is refused.",
+        }, Rules.CheckRealization(new[] { receipt }, lines, additionalRequested: 0));
+    }
+
+    [Fact]
+    public void ManyReceiptsAreCoveredLineByLineAndAPartialOneIsNamed()
+    {
+        var receipts = new[] { Receipt(), Receipt(id: 147) };
+        var full = new[] { Line(1, 7001, 10m, 1461), Line(2, 7002, 2m, 1462), Line(3, 7001, 10m, 1471), Line(4, 7002, 2m, 1472) };
+        var partial = new[] { Line(1, 7001, 10m, 1461), Line(2, 7002, 2m, 1462), Line(3, 7001, 10m, 1471), Line(4, 7002, 1.5m, 1472) };
+
+        Assert.Empty(Rules.CheckRealization(receipts, full, additionalRequested: 0));
+        Assert.Equal(new[]
+        {
+            "lines: line 1472 of PZ MG/2023/12/147 (id 147) is invoiced for 1.5 of 2 in the base unit (invoice line 4); a partial realization is refused.",
+        }, Rules.CheckRealization(receipts, partial, additionalRequested: 0));
+    }
+
+    [Fact]
+    public void AConsolidatedLineCoversTheSumOfItsPzLines()
+    {
+        // Two PZ lines of one product on one invoice line: their base quantities add up.
+        var receipt = Receipt(positions: new[] { new Rules.ReceiptPosition(1461, 7001, 10m, 10m), new Rules.ReceiptPosition(1462, 7001, 2m, 2m) });
+        var records = new[] { new Rules.RealizedLine(1461, 0m), new Rules.RealizedLine(1462, 0m) };
+
+        Assert.Empty(Rules.CheckRealization(new[] { receipt },
+            new[] { new Rules.LineFacts(1, 7001, "P7001", 12m, records, false, 12m) }, additionalRequested: 0));
+        Assert.Equal(new[]
+        {
+            "lines: lines 1461, 1462 of PZ MG/2023/12/146 (id 146) are invoiced for 11 of 12 in the base unit (invoice line 1); a partial realization is refused.",
+        }, Rules.CheckRealization(new[] { receipt }, new[] { new Rules.LineFacts(1, 7001, "P7001", 11m, records, false, 11m) }, additionalRequested: 0));
+    }
+
+    [Fact]
+    public void AnUnknownBaseQuantityRefusesBecauseCoverageCannotBeShown()
+    {
+        var known = Receipt(positions: new[] { new Rules.ReceiptPosition(1461, 7001, 10m, 10m) });
+        var unknown = Receipt(positions: new[] { new Rules.ReceiptPosition(1461, 7001, 10m) });
+
+        Assert.Equal(new[]
+        {
+            "lines: line 1461 of PZ MG/2023/12/146 (id 146): the base-unit quantity of invoice line 1 (P7001) is unknown, so its full realization cannot be shown.",
+        }, Rules.CheckRealization(new[] { known },
+            new[] { new Rules.LineFacts(1, 7001, "P7001", 10m, new[] { new Rules.RealizedLine(1461, 0m) }, false) }, additionalRequested: 0));
+        Assert.Equal(new[]
+        {
+            "lines: line 1461 of PZ MG/2023/12/146 (id 146): the base-unit quantity of the receipt line is unknown, so its full realization cannot be shown.",
+        }, Rules.CheckRealization(new[] { unknown }, new[] { Line(1, 7001, 10m, 1461) }, additionalRequested: 0));
+    }
+
+    [Fact]
+    public void QuantitiesAreComparedToTheSixDecimalsNexoStores()
+    {
+        var receipt = Receipt(positions: new[] { new Rules.ReceiptPosition(1461, 7001, 1m, 0.333333m) });
+        var records = new[] { new Rules.RealizedLine(1461, 0m) };
+
+        Assert.Empty(Rules.CheckRealization(new[] { receipt },
+            new[] { new Rules.LineFacts(1, 7001, "P7001", 1m, records, false, 1m / 3m) }, additionalRequested: 0));
+        Assert.Single(Rules.CheckRealization(new[] { receipt },
+            new[] { new Rules.LineFacts(1, 7001, "P7001", 1m, records, false, 0.333331m) }, additionalRequested: 0));
+    }
+
+    [Fact]
+    public void AfterTheSaveRecordsWithoutAQuantityAndFullLinesAreKept()
+    {
+        // What Nexo is expected to store on a PZ→FZ realization: links, the invoice line's quantity, records holding 0.
+        var lines = new[] { Saved(1, 10m, (1461, 0m)), Saved(2, 2m, (1462, 0m)), Saved(3, 1m) };
+
+        Assert.Empty(Rules.NotKeptRealization("Saved FZ 2023/12/9 (id 900)", new[] { Receipt() }, lines));
+        Assert.Empty(Rules.NotKeptRealization("Saved FZ 2023/12/9 (id 900)", new[] { Receipt() },
+            new[] { Saved(1, 10m, (1461, 10m)), Saved(2, 2m, (1462, 2m)) }));
+    }
+
+    [Fact]
+    public void AfterTheSaveAPartialOrMissingRealizationIsNotKept()
+    {
+        const string saved = "Saved FZ 2023/12/9 (id 900)";
+
+        Assert.Equal(new[]
+        {
+            "Saved FZ 2023/12/9 (id 900), but line 1461 of PZ MG/2023/12/146 (id 146) is invoiced for 4 of 10 in the base unit (invoice line 1): a partial realization.",
+        }, Rules.NotKeptRealization(saved, new[] { Receipt() }, new[] { Saved(1, 4m, (1461, 0m)), Saved(2, 2m, (1462, 0m)) }));
+        Assert.Equal(new[]
+        {
+            "Saved FZ 2023/12/9 (id 900), but the realization records of line 1461 of PZ MG/2023/12/146 (id 146) hold 4 of 10 (RealizacjaPozycji.Ilosc).",
+        }, Rules.NotKeptRealization(saved, new[] { Receipt() }, new[] { Saved(1, 10m, (1461, 4m)), Saved(2, 2m, (1462, 0m)) }));
+        Assert.Equal(new[]
+        {
+            "Saved FZ 2023/12/9 (id 900), but line 1462 of PZ MG/2023/12/146 (id 146) is not on the invoice.",
+        }, Rules.NotKeptRealization(saved, new[] { Receipt() }, new[] { Saved(1, 10m, (1461, 0m)), Saved(2, 2m) }));
+    }
+
+    [Fact]
+    public void TheSavedRealizationShowsEachPzLineAsNexoStoredIt()
+    {
+        var rows = Rules.SavedRealization(new[] { Receipt(), Receipt(id: 147) },
+            new[] { Saved(1, 10m, (1461, 0m)), Saved(2, 2m, (1462, 0m)), Saved(3, 10m, (1471, 0m)), Saved(4, 2m, (1472, 0m)), Saved(5, 1m) });
+
+        Assert.Equal(new[] { (146, 1461), (146, 1462), (147, 1471), (147, 1472) }, rows.Select(r => (r.ReceiptId, r.ReceiptLineId)));
+        Assert.Equal(new[] { 1 }, rows[0].InvoiceLines);
+        Assert.Equal(10m, rows[0].BaseQuantity);
+        Assert.Equal(10m, rows[0].InvoicedBaseQuantity);
+        Assert.Equal(0m, rows[0].RecordQuantity);
+        Assert.Equal(new[] { 4 }, rows[3].InvoiceLines);
+        Assert.Equal(
+            "Saved FZ 2023/12/9 (id 900), but reading back how it realizes the receipts failed (see the bridge log); check " +
+            "GET /api/documents/900 (relatedDocuments) and the PZ in Subiekt before going on.",
+            Rules.RealizationReadBackFailed("Saved FZ 2023/12/9 (id 900)", 900));
     }
 
     [Fact]
@@ -607,9 +768,17 @@ public sealed class PurchaseInvoiceFromReceiptsRulesTests
         Assert.Contains("PodajPrzewidywanyNumer", code);
     }
 
-    /// <summary>An invoice line from the receipts realizing the given PZ lines, each for the line's whole quantity.</summary>
+    /// <summary>
+    /// An invoice line from the receipts realizing the given PZ lines, in the base unit (base quantity = quantity), with the
+    /// records as Nexo fills them before the save: linked, holding no quantity.
+    /// </summary>
     private static Rules.LineFacts Line(int number, int productId, decimal quantity, params int[] realized) =>
-        new(number, productId, $"P{productId}", quantity, realized.Select(id => new Rules.RealizedLine(id, quantity)).ToArray(), false);
+        new(number, productId, $"P{productId}", quantity, realized.Select(id => new Rules.RealizedLine(id, 0m)).ToArray(), false, quantity);
+
+    /// <summary>A line read back after the save: base quantity and what its realization records hold.</summary>
+    private static Rules.LineFacts Saved(int number, decimal baseQuantity, params (int LineId, decimal Held)[] realized) =>
+        new(number, 7000 + number, $"P{7000 + number}", baseQuantity, realized.Select(r => new Rules.RealizedLine(r.LineId, r.Held)).ToArray(),
+            realized.Length == 0, baseQuantity);
 
     private static string SourceRoot()
     {

@@ -144,13 +144,13 @@ Membership is `Podmiot.Grupy`, a many-to-many `ICollection<Grupa>`. `Podmiot.Gru
 
 | Capability | Bridge | Status | WolfFire |
 |---|---|---|---|
-| Read | `GET /api/documents`, `/{id}`, `/by-number` | partial: full scans; several DTO names wrong. False 404s were seen on 2026-10-06 | H: every document sync |
-| Create FS / FZ / PA | `POST /api/documents/sales-invoice`, `purchase-invoice`, `receipt` | write. Payment method on documents is being fixed in another session | H later (write flag) |
+| Read | `GET /api/documents`, `/{id}`, `/by-number` | partial: full scans; several DTO names wrong. False 404s were seen on 2026-10-06. `/by-number` is one typed query since 2026-12-09: exact full number, 409 when several, branch-scoped | H: every document sync |
+| Create FS / FZ / PA | `POST /api/documents/sales-invoice`, `purchase-invoice`, `receipt` | write. Payment method on documents is being fixed in another session. FZ lines are matched to cards first; a line that cannot be written refuses the request (2026-12-09) | H later (write flag) |
 | Realise ZK into FS / PA | `POST /api/documents/realize-orders` | **broken: `WypelnijNaPodstawieZK(object[], ...)` cannot bind** (`List<object>`) | **H: `RealizeOrderInNexoJob`** (write flag) |
 | Advance / VAT margin invoice | `advance-invoice`, `vat-margin-invoice` | partial: 500 when a line price or discount is sent | L |
 | Corrections | `sales-invoice-correction`, `purchase-invoice-correction`, `receipt-return`, `/api/warehouse-documents/pz-correction` | typed with a corrected document: KFS/ZW (`SalesCorrectionWriter`), KFZ/KPZ (`PurchaseCorrectionWriter`, `validateOnly`; product swap unverified). The KFS path without an original still binds `PozycjeKorygowane` / `Koryguj`, which do not exist | M |
-| Edit header | `PATCH /api/documents/{id}` | broken (`Edytuj`) | L |
-| Associations | `POST /{id}/associate`, `DELETE ...` | broken: reports success without saving | L |
+| Edit header | `PATCH /api/documents/{id}` | write, typed, all or nothing with read-back (2026-12-09); `dueDate`, `description`, `wystawilaOsobaId`, `saleDate` outside ZK, a cancel status, one of another type or one that behaves differently are refused | L |
+| Associations | `POST /{id}/associate`, `DELETE ...` | write: a `Skojarzenie`, read back (2026-12-09); links Nexo keeps itself are refused | L |
 | Delete / cancel | - | - | L |
 
 ### 2.7 Warehouse documents (PZ, WZ, RW, PW, MM)
@@ -160,7 +160,7 @@ Membership is `Podmiot.Grupy`, a many-to-many `ICollection<Grupa>`. `Podmiot.Gru
 | Create WZ / PZ / RW / PW | `IWydaniaZewnetrzne`, `IPrzyjeciaZewnetrzne`, `IRozchodyWewnetrzne`, `IPrzychodyWewnetrzne` | `POST /api/warehouse-documents/wz/pz/rw/pw`, `rw/from-order` | write (the PZ external date is dropped) | M: monthly RW/PW for shipping materials are typed by hand today |
 | Create MM | `IWydaniaMiedzymagazynowe` (`DaneDomyslne.WydanieMiedzymagazynowe`), `IPrzyjeciaMiedzymagazynowe.WypelnijNaPodstawieMMW` | `POST .../mm` | **broken: always 500** (`PrzesuniecieMiedzymagazynowe`) | M: WMS (write-free by design today) |
 | Read | `Dane`, `Pozycje` | `GET /api/warehouse-documents` | partial: only WZ/PZ are queried, no paging skip, empty dates and values. No `GET /{id}` (WolfFire uses `/api/documents/{id}`) | M |
-| Edit / delete / fill from ZK or ZD / corrections | `Znajdz` + `Zapisz`, `Usun()`, `WypelnijNaPodstawieZK/ZD`, `IKorekty*` | `PATCH` (broken, `Edytuj`) | - | L-M |
+| Edit / delete / fill from ZK or ZD / corrections | `Znajdz` + `Zapisz`, `Usun()`, `WypelnijNaPodstawieZK/ZD`, `IKorekty*` | `PATCH` (header text fields of WZ, PZ, RW, PW, MMW, typed since 2026-12-09) | header only | L-M |
 
 ### 2.8 Orders (ZK, ZD, offers)
 
