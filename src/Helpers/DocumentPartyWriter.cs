@@ -82,6 +82,13 @@ public static class DocumentPartyWriter
         Entries = r.Pozycje.SelectMany(h => h.Rozliczenia).Count(),
         ContractorId = r.Podmiot == null ? (int?)null : r.Podmiot.Id,
         RepaymentAccount = r.RachunekBankowySplaty == null ? (int?)null : r.RachunekBankowySplaty.Id,
+        RepaymentAccountOwner = r.RachunekBankowySplaty == null || r.RachunekBankowySplaty.Wlasciciel == null
+            ? (int?)null
+            : r.RachunekBankowySplaty.Wlasciciel.Id,
+        RepaymentAccountCompact = r.RachunekBankowySplaty == null ? null : r.RachunekBankowySplaty.NumerBezSeparatorow,
+        RepaymentAccountNumber = r.RachunekBankowySplaty == null ? null : r.RachunekBankowySplaty.Numer,
+        RepaymentMethod = r.DomyslnySposobRozliczania,
+        Kind = r.Podtyp == null ? (byte?)null : r.Podtyp.Typ,
         BankOrder = r.DyspozycjaBankowa != null,
         CollectionDocument = r.DokumentWindykacyjny != null,
         Assignment = r.Cesja != null || r.RozrachunekCesyjny != null || r.SplataCesyjna != null,
@@ -160,6 +167,13 @@ public static class DocumentPartyWriter
             .Select(l => new RelatedDocumentDto { Id = l.Id, Symbol = l.Symbol, Number = l.Number, RelationType = l.Relation })
             .ToList();
 
+        // The number first: a request sent to the wrong id answers 409, even when that document names the card already.
+        var wrongNumber = Rules.CheckExpectedNumber(facts, request);
+        if (wrongNumber.Count > 0)
+        {
+            return NotAsExpected(name, wrongNumber, result);
+        }
+
         if (Rules.IsAlreadyApplied(current, target))
         {
             return Replayed(symbol, role, target, request, facts, read, result, name, logger, id);
@@ -168,9 +182,7 @@ public static class DocumentPartyWriter
         var conflicts = Rules.CheckExpected(facts, request, role, current);
         if (conflicts.Count > 0)
         {
-            var outcome = new Outcome { Status = Status.NotAsExpected, Message = $"{name} is not as expected; nothing was changed", Result = result };
-            outcome.Errors.AddRange(conflicts);
-            return outcome;
+            return NotAsExpected(name, conflicts, result);
         }
 
         var errors = Rules.CheckDocument(facts, role, grantedBranches);
@@ -335,6 +347,12 @@ public static class DocumentPartyWriter
                 new List<string> { $"{name}: Nexo refused contractor {target} as its {role}: {set.Komunikat ?? "no reason given"}" }, result));
         }
 
+        // Nexo clears RachunekBankowyKlienta when the main card leaves an FS or FZ (DokumentPart.PodmiotOfDokumentUnset,
+        // WeryfikacjaPodatnikowHelpers.DokumentObslugujeRachunekBankowy [IL]): the same number is put back from the new card
+        // before the content is compared.
+        var accountErrors = KeepCustomerBankAccount(data, contentBefore.CustomerBankAccount, name, result.Warnings);
+        errors.AddRange(accountErrors);
+
         var planned = NexoRoles(data, roles, errors);
         var plannedFields = Fields(data);
         errors.AddRange(Rules.CheckRoles(name, roles, Rules.Effective(symbol, plannedFields), planned, "its fields"));
@@ -347,6 +365,12 @@ public static class DocumentPartyWriter
         try
         {
             var contentAfter = Content(data);
+            if (accountErrors.Count > 0)
+            {
+                // Already refused above, with the account to add.
+                contentAfter = contentAfter with { CustomerBankAccount = contentBefore.CustomerBankAccount };
+            }
+
             errors.AddRange(Rules.ContentChanges(name, contentBefore, contentAfter));
             result.Warnings.AddRange(Rules.SideEffects(name, contentBefore, contentAfter));
         }
@@ -358,9 +382,17 @@ public static class DocumentPartyWriter
         try
         {
             var printed = PrintedOf(data);
-            var check = Rules.CheckPrinted(name, read.Printed, printed);
-            errors.AddRange(check.Errors);
-            result.Warnings.AddRange(check.Warnings);
+            foreach (var check in new[]
+                     {
+                         Rules.CheckPrinted(name, read.Printed, printed),
+                         Rules.CheckPrinted(name, read.RecipientPrinted, RecipientPrintedOf(data), Rules.RecipientPrinted),
+                         Rules.CheckPrinted(name, read.PayerPrinted, PayerPrintedOf(data), Rules.PayerPrinted),
+                     })
+            {
+                errors.AddRange(check.Errors);
+                result.Warnings.AddRange(check.Warnings);
+            }
+
             result.MainPartyAfter = HistoryOf(data, printed);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -390,6 +422,11 @@ public static class DocumentPartyWriter
             {
                 errors.Add($"{name}: Nexo names contractor {financialParty} as its financial party (PodmiotFinansowy), the " +
                            $"bridge expects {Rules.FinancialParty(symbol, plannedFields)?.ToString() ?? "none"}; nothing was saved.");
+            }
+            else
+            {
+                // A liability repaid by bank loses an account of another card when it moves (RozrachunekBO [IL]).
+                errors.AddRange(Rules.CheckRepaymentAccounts(name, facts.Settlements, financialParty.Value));
             }
         }
 
@@ -480,7 +517,10 @@ public static class DocumentPartyWriter
         try
         {
             var row = ReadPartyRow(sfera, id) ?? throw new InvalidOperationException("the document is gone");
-            var saved = new Rules.SavedState(Fields(row), row.MainHistoryContractorId, row.Net, row.Gross, ReadSettlements(sfera, id));
+            var saved = new Rules.SavedState(Fields(row), row.MainHistoryContractorId, row.Net, row.Gross, ReadSettlements(sfera, id))
+            {
+                CustomerBankAccount = AccountKey(row.CustomerAccountId, row.CustomerAccountCompact, row.CustomerAccountNumber),
+            };
             result.MainPartyAfter = History(row);
 
             foreach (var (id2, card) in Contractors(sfera, Rules.Effective(symbol, saved.Parties).Values.Where(v => v.HasValue && !cards.ContainsKey(v.Value))))
@@ -497,7 +537,8 @@ public static class DocumentPartyWriter
             }
 
             result.RemainingReferences = Rules.RemainingReferences(current, saved.Parties, saved.Settlements);
-            result.NotKept = Rules.NotKept(symbol, role, target, planned, saved, financialParty, read.Net, read.Gross, read.Facts.Settlements);
+            result.NotKept = Rules.NotKept(symbol, role, target, planned, saved, financialParty, read.Net, read.Gross, read.Facts.Settlements,
+                read.CustomerBankAccount);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -582,7 +623,10 @@ public static class DocumentPartyWriter
             VatFiles = vatFiles ?? new List<string>(),
             VatFilesUnreadable = vatFiles == null,
         };
-        return new FactsRead(facts, History(row), Printed(row), row.Net, row.Gross);
+        return new FactsRead(facts, History(row), Printed(row), RecipientPrinted(row), PayerPrinted(row), row.Net, row.Gross)
+        {
+            CustomerBankAccount = AccountKey(row.CustomerAccountId, row.CustomerAccountCompact, row.CustomerAccountNumber),
+        };
     }
 
     /// <summary>The party fields, printed contractor data, totals and KSeF facts of the document, read in SQL.</summary>
@@ -610,6 +654,20 @@ public static class DocumentPartyWriter
                 MainHistoryName = d.PodmiotWybrany == null ? null : d.PodmiotWybrany.Nazwa,
                 MainHistoryNip = d.PodmiotWybrany == null ? null : d.PodmiotWybrany.NIP,
                 MainAddress = d.AdresKontrahenta == null ? null : d.AdresKontrahenta.LiniaCalosc,
+                RecipientHistoryId = d.OdbiorcaWybrany == null ? (int?)null : d.OdbiorcaWybrany.Id,
+                RecipientHistoryContractorId = d.OdbiorcaWybrany == null || d.OdbiorcaWybrany.PodmiotDlaKtoregoHistoria == null
+                    ? (int?)null
+                    : d.OdbiorcaWybrany.PodmiotDlaKtoregoHistoria.Id,
+                RecipientHistoryName = d.OdbiorcaWybrany == null ? null : d.OdbiorcaWybrany.Nazwa,
+                RecipientHistoryNip = d.OdbiorcaWybrany == null ? null : d.OdbiorcaWybrany.NIP,
+                RecipientAddress = d.AdresOdbiorcy == null ? null : d.AdresOdbiorcy.LiniaCalosc,
+                PayerHistoryId = d.Platnik == null ? (int?)null : d.Platnik.Id,
+                PayerHistoryName = d.Platnik == null ? null : d.Platnik.Nazwa,
+                PayerHistoryNip = d.Platnik == null ? null : d.Platnik.NIP,
+                PayerAddress = d.AdresPlatnika == null ? null : d.AdresPlatnika.LiniaCalosc,
+                CustomerAccountId = d.RachunekBankowyKlienta == null ? (int?)null : d.RachunekBankowyKlienta.Id,
+                CustomerAccountCompact = d.RachunekBankowyKlienta == null ? null : d.RachunekBankowyKlienta.NumerBezSeparatorow,
+                CustomerAccountNumber = d.RachunekBankowyKlienta == null ? null : d.RachunekBankowyKlienta.Numer,
                 KsefNumber = d.NumerKSeFDokumentu == null ? null : d.NumerKSeFDokumentu.Numer,
                 ElectronicDocuments = d.DokumentyElektroniczne.Count(),
                 DeletedElectronicDocuments = d.DaneUsunietychDokumentowElektronicznych.Count(),
@@ -807,6 +865,10 @@ public static class DocumentPartyWriter
             {
                 Attachments = Attachments(s),
                 RepaymentAccount = s.RepaymentAccount,
+                RepaymentAccountOwner = s.RepaymentAccountOwner,
+                RepaymentAccountNumber = string.IsNullOrWhiteSpace(s.RepaymentAccountCompact) ? s.RepaymentAccountNumber : s.RepaymentAccountCompact,
+                RepaymentMethod = s.RepaymentMethod,
+                Kind = s.Kind,
             })
             .ToList();
     }
@@ -927,8 +989,60 @@ public static class DocumentPartyWriter
         VatExchangeRate = data.KursWalutyVat?.Kurs,
         VatCalculation = data.WyliczenieVAT,
         Intrastat = data.PodlegaDeklaracjiIntrastat,
-        CustomerBankAccount = data.RachunekBankowyKlienta?.Id,
+        CustomerBankAccount = AccountKey(data.RachunekBankowyKlienta),
     };
+
+    /// <summary>
+    /// The comparison key of an account's number (<see cref="Rules.AccountKey"/>); an account without a number is named by
+    /// its id, so clearing it is still a change.
+    /// </summary>
+    private static string? AccountKey(RachunekBankowy? account) =>
+        account == null ? null : AccountKey(account.Id, account.NumerBezSeparatorow, account.Numer);
+
+    private static string? AccountKey(int? id, string? compact, string? number) => id == null
+        ? null
+        : Rules.AccountKey(string.IsNullOrWhiteSpace(compact) ? number : compact) ?? $"(account {id} without a number)";
+
+    /// <summary>
+    /// Puts the document's contractor bank account back when Nexo cleared it with the old main card
+    /// (<see cref="Rules.KeepCustomerAccount"/>): the new card's active account with the same number, taken from the card
+    /// on Nexo's copy so that it belongs to the copy's context. Without one, a refusal that names the account to add.
+    /// Nothing to do when there was no account, or one is still set (the content guard compares the numbers).
+    /// </summary>
+    private static List<string> KeepCustomerBankAccount(Dokument data, string? accountBefore, string name, List<string> warnings)
+    {
+        try
+        {
+            if (accountBefore == null || data.RachunekBankowyKlienta != null)
+            {
+                return new List<string>();
+            }
+
+            var card = data.Podmiot;
+            var accounts = card?.Rachunki.Where(r => r != null).ToList() ?? new List<RachunekBankowy>();
+            var choice = Rules.KeepCustomerAccount(name, accountBefore, stillSet: false, card?.Id,
+                accounts.Select(r => new Rules.BankAccount(r.Id, r.Aktywny, AccountKey(r))));
+            if (choice.Error != null)
+            {
+                return new List<string> { choice.Error };
+            }
+
+            if (choice.AccountId is int accountId)
+            {
+                data.RachunekBankowyKlienta = accounts.First(r => r.Id == accountId);
+                warnings.Add(choice.Warning!);
+            }
+
+            return new List<string>();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return new List<string>
+            {
+                $"{name}: its contractor bank account (RachunekBankowyKlienta) could not be kept ({ex.Message}); nothing was saved.",
+            };
+        }
+    }
 
     /// <summary>What Nexo's copy would print for the main contractor.</summary>
     private static Rules.Printed PrintedOf(Dokument data) => new(
@@ -937,8 +1051,27 @@ public static class DocumentPartyWriter
         data.PodmiotWybrany?.NIP,
         data.AdresKontrahenta?.LiniaCalosc);
 
+    /// <summary>What Nexo's copy would print for the recipient (<c>OdbiorcaWybrany</c>, <c>AdresOdbiorcy</c>); null when none.</summary>
+    private static Rules.Printed? RecipientPrintedOf(Dokument data) => data.OdbiorcaWybrany == null
+        ? null
+        : new(data.OdbiorcaWybrany.PodmiotDlaKtoregoHistoria?.Id, data.OdbiorcaWybrany.Nazwa, data.OdbiorcaWybrany.NIP,
+            data.AdresOdbiorcy?.LiniaCalosc);
+
+    /// <summary>What Nexo's copy would print for the payer (<c>Platnik</c>, <c>AdresPlatnika</c>); null when none.</summary>
+    private static Rules.Printed? PayerPrintedOf(Dokument data) => data.Platnik == null
+        ? null
+        : new(data.Platnik.PodmiotDlaKtoregoHistoria?.Id, data.Platnik.Nazwa, data.Platnik.NIP, data.AdresPlatnika?.LiniaCalosc);
+
     private static Rules.Printed Printed(PartyRow row) =>
         new(row.MainHistoryContractorId, row.MainHistoryName, row.MainHistoryNip, row.MainAddress);
+
+    private static Rules.Printed? RecipientPrinted(PartyRow row) => row.RecipientHistoryId == null
+        ? null
+        : new(row.RecipientHistoryContractorId, row.RecipientHistoryName, row.RecipientHistoryNip, row.RecipientAddress);
+
+    private static Rules.Printed? PayerPrinted(PartyRow row) => row.PayerHistoryId == null
+        ? null
+        : new(row.Payer, row.PayerHistoryName, row.PayerHistoryNip, row.PayerAddress);
 
     private static DocumentPartyHistoryDto? HistoryOf(Dokument data, Rules.Printed printed) => data.PodmiotWybrany == null
         ? null
@@ -1060,6 +1193,13 @@ public static class DocumentPartyWriter
     private static Outcome NotAccessible(int id) =>
         new() { Status = Status.NotFound, Message = RequestBranch.NotAccessible("documentId", id) };
 
+    private static Outcome NotAsExpected(string name, List<string> conflicts, DocumentPartyDto result)
+    {
+        var outcome = new Outcome { Status = Status.NotAsExpected, Message = $"{name} is not as expected; nothing was changed", Result = result };
+        outcome.Errors.AddRange(conflicts);
+        return outcome;
+    }
+
     private static Outcome Refused(string message, List<string> errors, DocumentPartyDto? result)
     {
         var refused = new Outcome { Status = Status.Refused, Message = message, Result = result };
@@ -1084,7 +1224,18 @@ public static class DocumentPartyWriter
         public static Applied Refusal(Outcome answer) => new(answer, new Dictionary<string, int?>(), null);
     }
 
-    private sealed record FactsRead(Rules.DocumentFacts Facts, DocumentPartyHistoryDto? MainParty, Rules.Printed Printed, decimal Net, decimal Gross);
+    private sealed record FactsRead(
+        Rules.DocumentFacts Facts,
+        DocumentPartyHistoryDto? MainParty,
+        Rules.Printed Printed,
+        Rules.Printed? RecipientPrinted,
+        Rules.Printed? PayerPrinted,
+        decimal Net,
+        decimal Gross)
+    {
+        /// <summary>The contractor bank account's key before the change (<see cref="Rules.Content.CustomerBankAccount"/>).</summary>
+        public string? CustomerBankAccount { get; init; }
+    }
 
     private sealed record Links(List<Rules.LinkedDocument> Documents, int Count);
 
@@ -1107,6 +1258,18 @@ public static class DocumentPartyWriter
         public string? MainHistoryName { get; set; }
         public string? MainHistoryNip { get; set; }
         public string? MainAddress { get; set; }
+        public int? RecipientHistoryId { get; set; }
+        public int? RecipientHistoryContractorId { get; set; }
+        public string? RecipientHistoryName { get; set; }
+        public string? RecipientHistoryNip { get; set; }
+        public string? RecipientAddress { get; set; }
+        public int? PayerHistoryId { get; set; }
+        public string? PayerHistoryName { get; set; }
+        public string? PayerHistoryNip { get; set; }
+        public string? PayerAddress { get; set; }
+        public int? CustomerAccountId { get; set; }
+        public string? CustomerAccountCompact { get; set; }
+        public string? CustomerAccountNumber { get; set; }
         public string? KsefNumber { get; set; }
         public int ElectronicDocuments { get; set; }
         public int DeletedElectronicDocuments { get; set; }
@@ -1152,6 +1315,11 @@ public static class DocumentPartyWriter
         public int Entries { get; set; }
         public int? ContractorId { get; set; }
         public int? RepaymentAccount { get; set; }
+        public int? RepaymentAccountOwner { get; set; }
+        public string? RepaymentAccountCompact { get; set; }
+        public string? RepaymentAccountNumber { get; set; }
+        public byte RepaymentMethod { get; set; }
+        public byte? Kind { get; set; }
         public bool BankOrder { get; set; }
         public bool CollectionDocument { get; set; }
         public bool Assignment { get; set; }

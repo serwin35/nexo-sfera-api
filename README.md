@@ -879,7 +879,8 @@ curl -X PUT http://localhost:5000/api/documents/113535/dates \
 
 `PUT /api/documents/{id}/party` przenosi jedną rolę kontrahenta zapisanego dokumentu na inną kartotekę **tego samego
 podatnika**, np. FS wystawioną na zdublowaną kartotekę → na kartotekę, która zostaje. Obie kartoteki muszą mieć ten sam
-NIP (porównanie bez separatorów i prefiksu PL); inny NIP albo brak NIP → `400`. Inny nabywca na FS to korekta (KFS), inny
+NIP (porównanie bez separatorów i prefiksu PL), i musi to być prawdziwy identyfikator: NIP z poprawną cyfrą kontrolną
+albo numer VAT UE z prefiksem kraju. Inny NIP, brak NIP albo zaślepka typu „BRAK” → `400`. Inny nabywca na FS to korekta (KFS), inny
 sprzedawca na FZ to faktura innego dostawcy — tego endpoint nie robi. Most używa usługi nexo `PodmiotyDokumentu`
 (`SprobujUstawic…WedlugId`), więc nexo sam przepisuje dane kontrahenta na dokumencie (`PodmiotWybrany`), adres i
 pozostałe pola zależne od kartoteki.
@@ -902,7 +903,8 @@ curl -X PUT http://localhost:5000/api/documents/120001/party \
 ```
 
 - `expectedContractorId` (kartoteka, którą rola wskazuje teraz) i `expectedNumber` są wymagane do zapisu. Inna kartoteka
-  albo inny numer → `409`. Nieznane pola → `400`.
+  albo inny numer → `409`; numer jest sprawdzany najpierw, więc zapytanie z cudzym id nigdy nie dostaje `200`. Nieznane
+  pola → `400`.
 - Odmowa `400`, nic nie jest zapisane. Wszystkie powody są podane naraz:
   - inny symbol albo rola, dokument anulowany;
   - numer KSeF; status KSeF inny niż `DoWyslaniaNieWygenerowano`, `NieDotyczy`, `NiePodlegaWysylce` albo nieczytelny;
@@ -921,11 +923,15 @@ curl -X PUT http://localhost:5000/api/documents/120001/party \
   - zmieniłby wartości, walutę, kursy, sposób liczenia, transakcję, poziom cen, flagi VAT, wyliczanie VAT, przyczynę
     zwolnienia, procedury i typ dokumentu JPK_V7, rodzaj identyfikatora podatkowego, Intrastat, rachunek bankowy
     kontrahenta, formę faktury, pozycje albo płatności (także formę płatności);
-  - zmieniłby drukowany NIP (`PodmiotWybrany`);
+  - zmieniłby drukowany NIP kontrahenta, odbiorcy albo płatnika (`PodmiotWybrany`, `OdbiorcaWybrany`, `Platnik`);
+  - rozrachunek zobowiązania spłacany przelewem straciłby rachunek spłaty należący do starej kartoteki (nexo go czyści
+    przy zmianie kontrahenta rozrachunku); komunikat mówi, co zmienić w Subiekcie;
   - przestawiłby inną rolę na trzecią kartotekę.
 
   Rola, która przechodzi ze starej kartoteki na nową razem z żądaną, jest dozwolona i podana w `followedRoles` i
-  `warnings`; tak jest np. z płatnikiem FS przy zmianie nabywcy. Zmiana sposobu dostawy, drukowanej nazwy albo adresu
+  `warnings`; tak jest np. z płatnikiem FS przy zmianie nabywcy. Nexo usuwa z FS i FZ rachunek bankowy kontrahenta
+  razem ze starą kartoteką; most wstawia wtedy aktywny rachunek nowej kartoteki o tym samym numerze (ostrzeżenie), a gdy
+  go nie ma, odmawia z prośbą o dodanie rachunku do kartoteki (Subiekt albo `PUT /api/customers/{id}` z `bankAccount`). Zmiana sposobu dostawy, drukowanej nazwy albo adresu
   daje tylko ostrzeżenie (z wartościami przed i po), tak samo wyeksportowany lub wysłany JPK_V7 obejmujący daty FS/FZ.
 - `validateOnly: true` → `200`: zmiana w pamięci nexo i walidacja nexo, nic nie jest zapisane.
 - Odpowiedź:
@@ -934,7 +940,8 @@ curl -X PUT http://localhost:5000/api/documents/120001/party \
     `validateOnly` `mainPartyAfter` pokazuje, co wydrukowałby nexo;
   - `followedRoles`, `settlements` (kontrahent i rachunek spłaty rozrachunku przed i po), `nexoMessages`, `warnings`;
   - `remainingReferences`: pola dokumentu, które nadal wskazują starą kartotekę. Przenieś je, zanim usuniesz duplikat.
-- Po zapisie role, dane kontrahenta, sumy, kontrahent i rachunek spłaty rozrachunku są odczytane z bazy. Coś niezgodne
+- Po zapisie role, dane kontrahenta, sumy, numer rachunku bankowego kontrahenta, kontrahent i rachunek spłaty
+  rozrachunku są odczytane z bazy. Coś niezgodne
   z planem → `500` z `notKept`. Rola, która już wskazuje kartotekę → `200` z `changed: false` (bezpieczne ponowienie);
   gdy jednak dokument jest niespójny (dane drukowane innej kartoteki, rozrachunek na innym kontrahencie) → `500`
   z `notKept`.

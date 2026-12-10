@@ -105,6 +105,18 @@ public static class DocumentPartyRules
 
         /// <summary><c>Rozrachunek.RachunekBankowySplaty</c>: the bank account the settlement is repaid to.</summary>
         public int? RepaymentAccount { get; init; }
+
+        /// <summary><c>RachunekBankowySplaty.Wlasciciel</c>: the card that owns the repayment account.</summary>
+        public int? RepaymentAccountOwner { get; init; }
+
+        /// <summary>The repayment account's number (<c>NumerBezSeparatorow</c>, else <c>Numer</c>), for messages.</summary>
+        public string? RepaymentAccountNumber { get; init; }
+
+        /// <summary><c>Rozrachunek.DomyslnySposobRozliczania</c> (<c>SposobRozliczaniaRozrachunku</c>).</summary>
+        public byte RepaymentMethod { get; init; }
+
+        /// <summary><c>Rozrachunek.Podtyp.Typ</c> (<c>TypRozrachunku</c>: 1 receivable, 2 liability); null without a subtype.</summary>
+        public byte? Kind { get; init; }
     }
 
     /// <summary>A payment of the document (<c>PlatnoscDokumentu</c>).</summary>
@@ -229,8 +241,11 @@ public static class DocumentPartyRules
         /// <summary><c>PodlegaDeklaracjiIntrastat</c>.</summary>
         public bool Intrastat { get; init; }
 
-        /// <summary><c>RachunekBankowyKlienta</c>, by id: the contractor's bank account on the document.</summary>
-        public int? CustomerBankAccount { get; init; }
+        /// <summary>
+        /// <c>RachunekBankowyKlienta</c>, by its number (<see cref="AccountKey"/>): the contractor's bank account on the
+        /// document. Compared by number, because the account the new card holds is another record with the same number.
+        /// </summary>
+        public string? CustomerBankAccount { get; init; }
     }
 
     /// <summary>The change as Nexo made it in memory: refusals, roles that followed, warnings.</summary>
@@ -242,7 +257,11 @@ public static class DocumentPartyRules
         int? MainHistoryContractorId,
         decimal Net,
         decimal Gross,
-        IReadOnlyList<Settlement> Settlements);
+        IReadOnlyList<Settlement> Settlements)
+    {
+        /// <summary>The contractor bank account's key (<see cref="Content.CustomerBankAccount"/>), read back in SQL.</summary>
+        public string? CustomerBankAccount { get; init; }
+    }
 
     /// <summary>The role name in lower case, or null when it is not one of <see cref="AllRoles"/>.</summary>
     public static string? NormalizeRole(string? role)
@@ -569,22 +588,97 @@ public static class DocumentPartyRules
             errors.Add($"contractorId: {Label(target)} has NIP {target.Nip}, {Label(previous)} (the {role} now) has NIP " +
                        $"{previous.Nip}; this endpoint moves a role only between cards with the same NIP. {OutOfScope(symbol, role)}");
         }
+        else if (!IsPlausibleTaxId(now))
+        {
+            errors.Add($"contractorId: {Label(previous)} and {Label(target)} both have NIP \"{target.Nip}\", which is neither a " +
+                       "Polish NIP with a valid check digit nor an EU VAT number with its country prefix, so it does not show " +
+                       "that both cards are one taxpayer. Correct the NIP on the cards first; nothing was changed.");
+        }
 
         return errors;
     }
 
     /// <summary>
-    /// What Nexo would print after the change (Nexo's copy) against what the document prints now (SQL). Another NIP
-    /// refuses; another name or address is a warning that lists them.
+    /// EU VAT number prefixes (VIES) other than Poland's: a Polish number must be a NIP with a valid check digit. Greece is
+    /// EL, Northern Ireland XI.
     /// </summary>
-    public static Checked CheckPrinted(string name, Printed? before, Printed? after)
+    public static readonly IReadOnlySet<string> EuVatPrefixes = new HashSet<string>(StringComparer.Ordinal)
     {
+        "AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE", "EL", "ES", "FI", "FR", "HR", "HU", "IE", "IT", "LT", "LU", "LV",
+        "MT", "NL", "PT", "RO", "SE", "SI", "SK", "XI",
+    };
+
+    /// <summary>
+    /// True when a normalized tax id (<see cref="CustomerNipRules.Normalize"/>) can name a taxpayer: ten digits with a
+    /// valid NIP check digit (<see cref="CustomerCreator.IsValidPolishNip"/>) and not one digit repeated, or an EU prefix
+    /// (<see cref="EuVatPrefixes"/>) followed by 2–13 letters and digits, at least two of them digits. A placeholder such as
+    /// "BRAK" is not.
+    /// </summary>
+    public static bool IsPlausibleTaxId(string? normalized)
+    {
+        if (string.IsNullOrEmpty(normalized))
+        {
+            return false;
+        }
+
+        if (normalized.Length == 10 && normalized.All(char.IsAsciiDigit))
+        {
+            // One digit ten times (0000000000, 1111111111) passes the check digit, but is a placeholder.
+            return normalized.Distinct().Count() > 1 && CustomerCreator.IsValidPolishNip(normalized);
+        }
+
+        var rest = normalized.Length > 2 ? normalized[2..] : string.Empty;
+        return EuVatPrefixes.Contains(normalized[..Math.Min(2, normalized.Length)])
+               && rest.Length is >= 2 and <= 13
+               && rest.All(char.IsAsciiLetterOrDigit)
+               && rest.Count(char.IsAsciiDigit) >= 2;
+    }
+
+    /// <summary>The printed records a party change is checked on: the field, what it prints for, and whether it may be absent before.</summary>
+    public sealed record PrintedField(string Field, string What, bool MayAppear);
+
+    /// <summary>The main contractor: <c>PodmiotWybrany</c> with <c>AdresKontrahenta</c>; always printed.</summary>
+    public static readonly PrintedField MainPrinted = new("PodmiotWybrany", "contractor", false);
+
+    /// <summary>The recipient: <c>OdbiorcaWybrany</c> with <c>AdresOdbiorcy</c>; may appear when a recipient follows from empty.</summary>
+    public static readonly PrintedField RecipientPrinted = new("OdbiorcaWybrany", "recipient", true);
+
+    /// <summary>The payer: <c>Platnik</c> (its own history record) with <c>AdresPlatnika</c>; may appear like the recipient.</summary>
+    public static readonly PrintedField PayerPrinted = new("Platnik", "payer", true);
+
+    /// <summary>
+    /// What Nexo would print after the change (Nexo's copy) against what the document prints now (SQL), for one printed
+    /// record (<paramref name="field"/>; the main contractor by default). Another NIP refuses, and so does a record that
+    /// disappears; another name or address is a warning that lists them, and so is a recipient or payer record that
+    /// appears where there was none (a role that followed from empty).
+    /// </summary>
+    public static Checked CheckPrinted(string name, Printed? before, Printed? after, PrintedField? field = null)
+    {
+        field ??= MainPrinted;
         var errors = new List<string>();
         var warnings = new List<string>();
+        if (field.MayAppear && before == null)
+        {
+            if (after != null)
+            {
+                warnings.Add($"{name}: it would print a {field.What} it did not print before ({field.Field}): \"{Text(after.Name)}\", " +
+                             $"NIP {Text(after.Nip)}, address \"{Text(after.Address)}\". Check the printout.");
+            }
+
+            return new Checked(errors, warnings);
+        }
+
+        if (field.MayAppear && after == null)
+        {
+            errors.Add($"{name}: Nexo would no longer print its {field.What} \"{Text(before!.Name)}\" ({field.Field}). Nothing was saved.");
+            return new Checked(errors, warnings);
+        }
+
         if (CustomerNipRules.Normalize(before?.Nip) != CustomerNipRules.Normalize(after?.Nip))
         {
-            errors.Add($"{name}: Nexo would print NIP {Text(after?.Nip)} instead of {Text(before?.Nip)} (PodmiotWybrany); a party " +
-                       "change keeps the taxpayer. Nothing was saved.");
+            var whose = ReferenceEquals(field, MainPrinted) ? string.Empty : $"the {field.What}'s ";
+            errors.Add($"{name}: Nexo would print {whose}NIP {Text(after?.Nip)} instead of {Text(before?.Nip)} ({field.Field}); " +
+                       "a party change keeps the taxpayer. Nothing was saved.");
         }
 
         var differences = new List<string>();
@@ -600,11 +694,109 @@ public static class DocumentPartyRules
 
         if (differences.Count > 0)
         {
-            warnings.Add($"{name}: the printed contractor data changes: {string.Join("; ", differences)}. Check the printout.");
+            var what = ReferenceEquals(field, MainPrinted) ? "contractor" : $"{field.What} ({field.Field})";
+            warnings.Add($"{name}: the printed {what} data changes: {string.Join("; ", differences)}. Check the printout.");
         }
 
         return new Checked(errors, warnings);
     }
+
+    /// <summary>The Nexo values that make a liability lose its repayment account when it moves (see <see cref="CheckRepaymentAccounts"/>).</summary>
+    public const byte LiabilityKind = 2;
+
+    /// <summary><c>SposobRozliczaniaRozrachunku.OperacjaBankowa</c> (2) and <c>DyspozycjaBankowa</c> (3).</summary>
+    public static readonly IReadOnlyList<byte> BankRepaymentMethods = new byte[] { 2, 3 };
+
+    /// <summary>
+    /// Refusals of settlements that would lose their repayment account when they move to <paramref name="financialParty"/>.
+    /// Nexo's <c>RozrachunekBO.AktualizujRachunekBankowySplaty</c> [IL], run when a settlement's <c>Podmiot</c> changes,
+    /// clears <c>RachunekBankowySplaty</c> of a liability (<c>Podtyp.Typ</c> 2) repaid by bank (<c>DomyslnySposobRozliczania</c>
+    /// 2 or 3) when the account's owner (<c>Wlasciciel</c>) is not the settlement's new contractor. The read-back would
+    /// then find the account gone after a real save, so this refuses before it.
+    /// </summary>
+    public static List<string> CheckRepaymentAccounts(string name, IReadOnlyList<Settlement> settlements, int financialParty)
+    {
+        var errors = new List<string>();
+        foreach (var s in settlements)
+        {
+            var moves = s.ContractorId != financialParty;
+            if (!moves || s.RepaymentAccount == null || s.Kind != LiabilityKind || !BankRepaymentMethods.Contains(s.RepaymentMethod)
+                || s.RepaymentAccountOwner == financialParty)
+            {
+                continue;
+            }
+
+            var owner = s.RepaymentAccountOwner is int ownerId ? $"of contractor {ownerId}" : "without an owner (Wlasciciel)";
+            errors.Add($"{name}: settlement {s.Id} is a liability repaid by bank to account {MaskAccount(AccountKey(s.RepaymentAccountNumber))} " +
+                       $"{owner} (RachunekBankowySplaty); Nexo clears that account when the settlement moves to " +
+                       $"contractor {financialParty}. In Subiekt, clear the settlement's repayment account or set an account of " +
+                       $"contractor {financialParty}, then retry; nothing was saved.");
+        }
+
+        return errors;
+    }
+
+    /// <summary>A bank account of a card: id, <c>Aktywny</c>, and its number's key (<see cref="AccountKey"/>).</summary>
+    public sealed record BankAccount(int Id, bool Active, string? Key);
+
+    /// <summary>The account to put on the document (null: none to put) with a warning that says so, or the refusal.</summary>
+    public sealed record AccountChoice(int? AccountId, string? Error, string? Warning = null);
+
+    /// <summary>
+    /// What to do with the document's contractor bank account after the setter. Nexo clears <c>RachunekBankowyKlienta</c>
+    /// when the main card leaves an FS or FZ [IL]. <paramref name="before"/> is the account's key before the change,
+    /// <paramref name="stillSet"/> whether the copy still has one. When it was cleared, the new main card's active account
+    /// with the same number is chosen (the lowest id); without one, the refusal says which account to add.
+    /// </summary>
+    public static AccountChoice KeepCustomerAccount(string name, string? before, bool stillSet, int? card, IEnumerable<BankAccount> cardAccounts)
+    {
+        if (before == null || stillSet)
+        {
+            return new AccountChoice(null, null);
+        }
+
+        if (before.StartsWith('('))
+        {
+            return new AccountChoice(null,
+                $"{name}: Nexo removes its contractor bank account {before} (RachunekBankowyKlienta) with the old contractor; " +
+                "an account without a number cannot be found on the new card. Nothing was saved.");
+        }
+
+        var match = card == null
+            ? null
+            : cardAccounts.Where(a => a.Active && a.Key == before).OrderBy(a => a.Id).FirstOrDefault();
+        return match == null
+            ? new AccountChoice(null, CustomerAccountMissing(name, before, card))
+            : new AccountChoice(match.Id, null,
+                $"{name}: Nexo removes its contractor bank account {MaskAccount(before)} (RachunekBankowyKlienta) with the old " +
+                $"contractor; the bridge puts back the same number from contractor {card} (account {match.Id}).");
+    }
+
+    /// <summary>
+    /// The refusal when Nexo cleared the document's contractor bank account (<c>RachunekBankowyKlienta</c>) with the old
+    /// main card and the new card <paramref name="card"/> holds no active account with the same number.
+    /// </summary>
+    public static string CustomerAccountMissing(string name, string? account, int? card) =>
+        card is int id
+            ? $"{name}: Nexo removes its contractor bank account {MaskAccount(account)} (RachunekBankowyKlienta) with the old " +
+              $"contractor, and contractor {id} has no active account with that number. Add account {MaskAccount(account)} to " +
+              $"card {id} first (Subiekt or PUT /api/customers/{id} bankAccount), then retry; nothing was saved."
+            : $"{name}: Nexo removes its contractor bank account {MaskAccount(account)} (RachunekBankowyKlienta) and the " +
+              "document names no main contractor to take it from; nothing was saved.";
+
+    /// <summary>
+    /// The comparison key of a bank account number (<see cref="BankAccountNumberRules.Key"/>: letters and digits, upper
+    /// case, an NRB without "PL"); null when there is none.
+    /// </summary>
+    public static string? AccountKey(string? number) => BankAccountNumberRules.Key(number);
+
+    /// <summary>An account number for a message: the first two and the last four characters, the rest masked.</summary>
+    public static string MaskAccount(string? key) => key switch
+    {
+        null or "" => "(none)",
+        { Length: <= 6 } => new string('*', key.Length),
+        _ => key[..2] + new string('*', key.Length - 6) + key[^4..],
+    };
 
     /// <summary>
     /// The card a settlement of the document must name, as Nexo's <c>DokumentPodmiotExtensions.PodmiotFinansowy</c> reads
@@ -672,19 +864,30 @@ public static class DocumentPartyRules
     }
 
     /// <summary>
-    /// Conflicts with what the client expects (409): the number, and the card the role names now. Checked after
-    /// <see cref="IsAlreadyApplied"/>, so a retry after a save answers 200 with <c>changed: false</c>.
+    /// The number conflict (409), checked before <see cref="IsAlreadyApplied"/>: a request sent to the wrong document id
+    /// must not answer 200 because that document happens to name the card already.
     /// </summary>
-    public static List<string> CheckExpected(DocumentFacts document, DocumentPartyRequest request, string role, int? current)
+    public static List<string> CheckExpectedNumber(DocumentFacts document, DocumentPartyRequest request)
     {
         var conflicts = new List<string>();
-        var name = Name(document);
         if (request.ExpectedNumber != null && !DocumentDatesRules.SameNumber(request.ExpectedNumber, document.Number))
         {
-            conflicts.Add($"expectedNumber: {name} has number {document.Number ?? "(none)"}, not {request.ExpectedNumber}; " +
+            conflicts.Add($"expectedNumber: {Name(document)} has number {document.Number ?? "(none)"}, not {request.ExpectedNumber}; " +
                           "nothing was changed.");
         }
 
+        return conflicts;
+    }
+
+    /// <summary>
+    /// Conflicts with what the client expects (409): the number (<see cref="CheckExpectedNumber"/>, also checked before
+    /// the replay), and the card the role names now. The card is checked after <see cref="IsAlreadyApplied"/>, so a retry
+    /// after a save answers 200 with <c>changed: false</c>.
+    /// </summary>
+    public static List<string> CheckExpected(DocumentFacts document, DocumentPartyRequest request, string role, int? current)
+    {
+        var conflicts = CheckExpectedNumber(document, request);
+        var name = Name(document);
         if (request.ExpectedContractorId is int expected && expected != current)
         {
             conflicts.Add($"expectedContractorId: the {role} of {name} is {Card(current)}, not contractor {expected}; nothing was changed.");
@@ -821,7 +1024,7 @@ public static class DocumentPartyRules
         Compare("VAT exchange rate (KursWalutyVat)", before.VatExchangeRate, after.VatExchangeRate, Rate);
         Compare("VAT calculation (WyliczenieVAT)", before.VatCalculation, after.VatCalculation, i => i.ToString(CultureInfo.InvariantCulture));
         Compare("Intrastat flag (PodlegaDeklaracjiIntrastat)", before.Intrastat, after.Intrastat, b => Bool(b));
-        Compare("contractor bank account (RachunekBankowyKlienta)", before.CustomerBankAccount, after.CustomerBankAccount, Id);
+        Compare("contractor bank account (RachunekBankowyKlienta)", before.CustomerBankAccount, after.CustomerBankAccount, MaskAccount);
 
         var lines = after.Lines.ToDictionary(l => l.Id);
         foreach (var line in before.Lines)
@@ -891,10 +1094,17 @@ public static class DocumentPartyRules
         int? financialParty,
         decimal netBefore,
         decimal grossBefore,
-        IReadOnlyList<Settlement> settlementsBefore)
+        IReadOnlyList<Settlement> settlementsBefore,
+        string? customerBankAccountBefore)
     {
         var errors = new List<string>();
         var effective = Effective(symbol, saved.Parties);
+        if (saved.CustomerBankAccount != customerBankAccountBefore)
+        {
+            errors.Add($"the contractor bank account (RachunekBankowyKlienta) is {MaskAccount(saved.CustomerBankAccount)}, it was " +
+                       $"{MaskAccount(customerBankAccountBefore)}.");
+        }
+
         if (Value(effective, role) != target)
         {
             errors.Add($"{role}: saved as {Card(Value(effective, role))}, not contractor {target}.");

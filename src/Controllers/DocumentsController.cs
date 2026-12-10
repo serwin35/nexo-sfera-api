@@ -7544,10 +7544,12 @@ public class DocumentsController : ControllerBase
     /// deleted or linked), an offline invoice form, settled (fully or in part) or a settlement tied to anything else, a
     /// payment that is not deferred or has a finance document, booked or being booked, a date in Nexo's locked period,
     /// corrections, linked to any document either way or links that cannot be read (listed in <c>linkedDocuments</c>), a
-    /// target card that is missing, inactive, undefined or one-time, another NIP or none on either card, another role
-    /// Nexo would move anywhere but from the previous card to the new one, a printed NIP, amounts, VAT, JPK, exchange
-    /// rates, transaction, bank account, invoice form, lines or payments Nexo would change with the contractor, and
-    /// whatever Nexo refuses. 409: <c>expectedNumber</c> or <c>expectedContractorId</c> does not match. 200 with
+    /// target card that is missing, inactive, undefined or one-time, another NIP, none or an implausible one on either card,
+    /// another role Nexo would move anywhere but from the previous card to the new one, a printed NIP (contractor,
+    /// recipient, payer), amounts, VAT, JPK, exchange rates, transaction, bank account (by number; a cleared one is put
+    /// back from the new card when it holds the same number), invoice form, lines or payments Nexo would change with the
+    /// contractor, a liability whose repayment account Nexo would clear, and whatever Nexo refuses. 409:
+    /// <c>expectedNumber</c> (checked first, also on a replay) or <c>expectedContractorId</c> does not match. 200 with
     /// <c>changed: false</c>: the role already names the card and the document is consistent. 404, one message for both:
     /// no such document, or one in a branch the API key was not granted. 500: <c>Zapisz()</c> threw (read the document
     /// before retrying), or the document was saved (or, on a replay, already names the card) but a role, the printed

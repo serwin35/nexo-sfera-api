@@ -30,6 +30,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An unreadable `MoznaZapisac` refuses. Discarding Nexo's copy and the read-back after a successful `Zapisz()` can no
   longer turn a saved document into an unexplained error: both answer "saved" with the document id.
 - An exported or sent JPK_V7M/V7K covering a date of an FS or FZ is a warning.
+- Second review: Nexo clears `RachunekBankowyKlienta` when the main card leaves an FS or FZ; the bridge puts back the new
+  card's active account with the same number (a warning), compares the account by number and reads it back, and refuses
+  with "add account … to card …" when the new card has none. A liability repaid by bank whose repayment account belongs
+  to another card than the new financial party refuses before the save (Nexo would clear it). `expectedNumber` is
+  checked before the replay, so a wrong id answers 409. The printed NIP of the recipient (`OdbiorcaWybrany`) and the
+  payer (`Platnik`) is guarded like the main contractor's. The shared NIP must be a Polish NIP with a valid check digit
+  or an EU VAT number with its prefix. `BankAccountNumberRules.cs` is a byte-identical copy of the file #115 adds.
 
 ### Added (2026-12-10) - `PUT /api/documents/{id}/party`: move a party role to another contractor card
 - New endpoint. It moves one role of a saved document to another card:

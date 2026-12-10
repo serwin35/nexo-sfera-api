@@ -235,8 +235,10 @@ data przyjęcia towaru na magazyn".
 **Implemented**: `PUT /api/documents/{id}/party` (`DocumentPartyRules`, `DocumentPartyWriter`), one role per request,
 typed, all or nothing, `validateOnly`, read back in SQL. **This version moves a role only between two cards of one
 taxpayer** (duplicate cards): the card the role names now and the target must carry the same NIP (normalized as in
-`CustomerNipRules.Normalize`), and neither may be empty. A different buyer on an FS needs a correction invoice; a
-different seller on an FZ is another supplier's invoice. Both are out of scope and refused with 400. Body: `{role, contractorId, expectedContractorId,
+`CustomerNipRules.Normalize`), neither may be empty, and it must be a plausible tax id: a Polish NIP with a valid check
+digit (weights 6,5,7,2,3,4,5,6,7, not one digit repeated) or an EU VAT number with its country prefix. A placeholder such
+as "BRAK" refuses. A different buyer on an FS needs a correction invoice; a different seller on an FZ is another
+supplier's invoice. Both are out of scope and refused with 400. Body: `{role, contractorId, expectedContractorId,
 expectedNumber, validateOnly}`; `expectedContractorId` and `expectedNumber` are required to save, any other field is
 refused (400). Capabilities: `documentPartyRoles` (symbol → roles, the first is the main contractor) and
 `documentPartyFields`.
@@ -292,19 +294,31 @@ So the bridge checks Nexo's copy before `Zapisz()`, and refuses with 400 when:
 - the requested role does not end on the card (e.g. Nexo chose the head office);
 - another role moves anywhere other than from the previous card (or from empty) to the new one. A move from the previous
   card to the new one is allowed and reported in `followedRoles` and `warnings`; the payer following the buyer is one;
-- the printed NIP (`PodmiotWybrany.NIP`) on Nexo's copy differs from the one the document prints now;
+- a printed NIP on Nexo's copy differs from the one the document prints now: the main contractor (`PodmiotWybrany`), the
+  recipient (`OdbiorcaWybrany`) and the payer (`Platnik`, its own history record). A recipient or payer record that
+  disappears also refuses; one that appears (a role that followed from empty) is a warning;
 - any of these would change:
   - net, gross or the amount to pay;
   - currency, both exchange rates (`KursWalutyDokumentu`, `KursWalutyVat`), calculation method, transaction or price level;
   - `VatPodlegaOdliczeniu`, split payment, invoice form, `WyliczenieVAT`, `PrzyczynaZwolnieniaVAT`;
   - the tax id kind (`IdentyfikatorPodatkowyKlienta`), `ProceduryJpkVat`, `TypDokumentuJpkVat`, `PodlegaDeklaracjiIntrastat`;
-  - the contractor bank account on the document (`RachunekBankowyKlienta`);
+  - the contractor bank account on the document (`RachunekBankowyKlienta`), compared by number
+    (`BankAccountNumberRules.Key`). Nexo clears it when the main card leaves an FS or FZ
+    (`DokumentPart.PodmiotOfDokumentUnset`, `DokumentObslugujeRachunekBankowy`: DS, DZ, KDS, KDZ [IL]). The bridge then
+    puts back the new card's active account with the same number (from `Podmiot.Rachunki` on the copy, a warning says
+    which). When the new card has none, it refuses: "add account <masked number> to card <id> first (Subiekt or
+    `PUT /api/customers/{id}` `bankAccount`), then retry";
   - any line: quantity, prices, values or VAT rate;
   - any payment: kind, amount, due date or payment form (`FormaPlatnosci`);
 - the links counted on the opened copy (`DokumentPowiazany`, `DokumentyPowiazane`, realization, associations) are not
   zero, or cannot be read;
 - Nexo's financial party (`PodmiotFinansowy`) differs from the bridge's table (payer of an FS, seller of an FZ or PZ),
   when the document has a settlement;
+- a settlement that moves would lose its repayment account: a liability (`Podtyp.Typ` 2, `TypRozrachunku.Zobowiazanie`)
+  repaid by bank (`DomyslnySposobRozliczania` 2 `OperacjaBankowa` or 3 `DyspozycjaBankowa`) whose
+  `RachunekBankowySplaty.Wlasciciel` is not the new financial party. Nexo clears that account when the settlement's
+  `Podmiot` changes (`RozrachunekBO.AktualizujRachunekBankowySplaty` [IL]). The message says to clear the repayment
+  account in Subiekt or set one of the new card, then retry;
 - `MoznaZapisac` is false or cannot be read.
 
 A new delivery method is only a warning. So is a change of the printed name or address (`PodmiotWybrany.Nazwa`,
@@ -323,13 +337,14 @@ Locks. Each one refuses with 400 before the document is opened, and all of them 
 | Linked documents | Fails closed, read in SQL: `DokumentPowiazany` (a WZ points to its FS, a PZ to its FZ), documents whose `DokumentPowiazany` is this one, `DokumentyPowiazane`, `DokumentyRealizowane`, `DokumentyRealizujace`, `SkojarzeniaWKtorychGlowny`, `SkojarzeniaWKtorychSkojarzony`. Counted and listed (`linkedDocuments`, relations `linked-to`, `linked-from`, `related`, `realizes`, `realized-by`, `associates`, `associated-by`); any refuses, and links that cannot be read refuse. Checked again on the opened copy. (`DocumentLinks.Read` is not used here: it ignores `DokumentPowiazany` and turns a collection that fails into an empty one.) |
 | Cancelled | `StatusDokumentu.Uniewazniony`. |
 | Target card | Missing, inactive, `Nieokreslony` or `Jednorazowy`. |
-| Another taxpayer | The card the role names now and the target have different NIPs, or either has none, or the role is empty. |
+| Another taxpayer | The card the role names now and the target have different NIPs, or either has none, or the NIP is not a plausible tax id (see above), or the role is empty. |
 | Branch | A document outside the key's branches answers 404, like a missing one. |
 
 A JPK_V7M/V7K file that was exported or sent (`JednolitePlikiKontrolne`: `StatusEksportu` `Wyeksportowany` or
 `StatusWysylki` set) and whose period covers a date of an FS or FZ is a warning for the accountant.
 
-409 is returned when `expectedNumber` or `expectedContractorId` does not match. 200 with `changed: false` is returned
+409 is returned when `expectedNumber` or `expectedContractorId` does not match. The number is checked first, so a request
+sent to the wrong id answers 409 even when that document already names the card. 200 with `changed: false` is returned
 when the role already names the card; this makes a retry after a save safe. That answer still checks the document as
 after a save (`PodmiotWybrany` belongs to `Podmiot`, each settlement names the financial party) and answers 500 with
 `notKept` when it does not hold.
@@ -340,7 +355,8 @@ Read-back after the save, in SQL:
   `Platnik.PodmiotDlaKtoregoHistoria`, compared with Nexo's plan;
 - `PodmiotWybrany` (the printed data: id, name, NIP) must belong to `Podmiot`;
 - the totals must be unchanged;
-- each settlement's `Podmiot` must be the financial party, and its `RachunekBankowySplaty` must be the one it had.
+- each settlement's `Podmiot` must be the financial party, and its `RachunekBankowySplaty` must be the one it had;
+- the contractor bank account (`RachunekBankowyKlienta`) must have the number it had.
 
 Any difference returns 500 with `notKept`. A failure while discarding Nexo's copy or reading back after a successful
 `Zapisz()` is logged and still answers that the document was saved (500, `notKept`, with its id). `remainingReferences` lists the document's fields and settlements that still
@@ -371,6 +387,14 @@ Not in this version:
 - That a WZ is a sales document for `PodmiotFinansowy` (payer). It only matters for a WZ with a settlement, which the
   bridge checks against Nexo's own reading before saving.
 - What `JednolityPlikKontrolny.StatusWysylki` values mean; any value counts as sent, for a warning only.
+- That EF6 translates the projections added in the second review: `RachunekBankowySplaty.Wlasciciel.Id`, `Podtyp.Typ`,
+  `DomyslnySposobRozliczania`, `OdbiorcaWybrany`, `AdresOdbiorcy`, `AdresPlatnika`, `RachunekBankowyKlienta.Numer`.
+- That `AdresOdbiorcy` and `AdresPlatnika` are the printed addresses of the recipient and the payer (warnings only).
+- That Nexo accepts `RachunekBankowyKlienta` set on the copy to the new card's account (an entity of the copy's context,
+  from `Podmiot.Rachunki`). Its white-list check (`RachunekBankowySpozaBialejListy…`) shows in `nexoMessages` or refuses
+  through `MoznaZapisac`. The number is read back after the save.
+- That `Podmiot.Rachunki` holds the card's own accounts, as `CustomerReader` assumes.
+- `src/Helpers/BankAccountNumberRules.cs` is a byte-identical copy of the file #115 adds, checked with `cmp`.
 - That `Rozrachunek.Podmiot` follows on save. It is read back; a miss gives 500 `notKept` naming the settlement.
 - That `SprobujUstawic…` reports an edit lock (`ObsluzBlokadyEdycji`) as `Wynik: false` rather than throwing. Both are
   handled as a 400.
