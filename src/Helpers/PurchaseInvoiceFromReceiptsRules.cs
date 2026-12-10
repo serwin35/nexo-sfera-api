@@ -79,12 +79,34 @@ public static class PurchaseInvoiceFromReceiptsRules
     /// <summary>
     /// One realization record of an invoice line (<c>PozycjaDokumentu.PozycjeRealizowane</c> holds
     /// <c>RealizacjaPozycji</c> records, not lines): the realized line by its navigation, else by its key, and the quantity
-    /// it realizes (<c>RealizacjaPozycji.Ilosc</c>).
+    /// the record holds (<c>RealizacjaPozycji.Ilosc</c>, base unit).
     /// </summary>
+    /// <remarks>
+    /// SDK 62.0.0.9537: on a PZ→FZ realization the record's quantity is 0 before <c>Zapisz()</c>. The fill creates the
+    /// record through <c>KreatorRealizacji.Utworz</c>, which hands the quantity to the strategy;
+    /// <c>StrategiaRealizacjiPrzyjeciaDoDZ.ObsluzDodawanieOverride</c> only adds the document links and never calls the
+    /// base override that sets <c>Ilosc</c>. The quantity is therefore never evidence of coverage before the save.
+    /// </remarks>
     public sealed record RealizationRef(int? RealizedLineId, int RealizedLineKey, decimal Quantity = 0m);
 
-    /// <summary>A receipt line an invoice line realizes, with the quantity its records realize together.</summary>
+    /// <summary>
+    /// A receipt line an invoice line realizes, with the quantity its records hold together (0 before the save on a PZ→FZ
+    /// realization, see <see cref="RealizationRef"/>).
+    /// </summary>
     public sealed record RealizedLine(int LineId, decimal Quantity);
+
+    /// <summary>
+    /// After the save, one requested PZ line as Nexo stored its realization by the new invoice: the line's quantity in the
+    /// base unit, the invoice lines realizing it, the base-unit quantity of the invoice line when that line realizes only
+    /// it, and what its realization records hold (<c>RealizacjaPozycji.Ilosc</c> added up).
+    /// </summary>
+    public sealed record SavedRealizationRow(
+        int ReceiptId,
+        int ReceiptLineId,
+        decimal? BaseQuantity,
+        IReadOnlyList<int> InvoiceLines,
+        decimal? InvoicedBaseQuantity,
+        decimal RecordQuantity);
 
     /// <summary>An FZ issued on the invoice's date, for the same-supplier, same-day, same-gross warning.</summary>
     public sealed record InvoiceOnDate(int Id, string? Number, string? SupplierNip, decimal Gross);
@@ -95,8 +117,20 @@ public static class PurchaseInvoiceFromReceiptsRules
     /// <summary>A product named in <c>additionalItems</c>; <see cref="KeepsStock"/> is <c>RodzajAsortymentu.StanyMagazynowe</c>.</summary>
     public sealed record ProductFacts(int Id, string? Symbol, string? Name, bool? KeepsStock);
 
-    /// <summary>One line of the filled invoice: what it realizes (<c>PozycjeRealizowane</c>) and whether it was added.</summary>
-    public sealed record LineFacts(int LineNumber, int? ProductId, string? ProductSymbol, decimal Quantity, IReadOnlyList<RealizedLine> Realized, bool Additional);
+    /// <summary>
+    /// One line of the invoice: what it realizes (<c>PozycjeRealizowane</c>), whether it was added, and its quantity in the
+    /// product's base unit (<c>PozycjaDokumentu.IloscWJednostceBazowej</c>; null: unknown). Nexo sets the base-unit
+    /// quantity as soon as the line's quantity or unit is set (<c>PozycjaDokumentuPart.PrzeliczIloscNaJednostkeBazowa</c>),
+    /// so it is right before the save.
+    /// </summary>
+    public sealed record LineFacts(
+        int LineNumber,
+        int? ProductId,
+        string? ProductSymbol,
+        decimal Quantity,
+        IReadOnlyList<RealizedLine> Realized,
+        bool Additional,
+        decimal? BaseQuantity = null);
 
     /// <summary>The filled invoice's header before the save.</summary>
     public sealed record HeaderFacts(
@@ -558,10 +592,15 @@ public static class PurchaseInvoiceFromReceiptsRules
 
     /// <summary>
     /// Whether the filled lines realize exactly the requested PZ: every PZ line by one invoice line and for its whole
-    /// quantity (in the line's unit or the base unit), nothing else, and the additional lines nothing. A line from the
-    /// receipts without a realization record is an anomaly and refuses: an FZ saved without the links would not be seen by
-    /// the realized-PZ guard, and a retry would invoice the PZ again. A partial realization refuses too.
+    /// quantity, nothing else, and the additional lines nothing. A line from the receipts without a realization record is
+    /// an anomaly and refuses: an FZ saved without the links would not be seen by the realized-PZ guard, and a retry would
+    /// invoice the PZ again. A partial realization refuses too: the invoice always covers its PZ in full.
     /// </summary>
+    /// <remarks>
+    /// The quantity covered is the invoice line's quantity in the base unit (<see cref="LineFacts.BaseQuantity"/>) against
+    /// the PZ lines it realizes, never the realization records' quantity, which Nexo leaves at 0 before the save (see
+    /// <see cref="RealizationRef"/>).
+    /// </remarks>
     public static List<string> CheckRealization(
         IReadOnlyCollection<ReceiptFacts> receipts,
         IReadOnlyList<LineFacts> lines,
@@ -569,7 +608,6 @@ public static class PurchaseInvoiceFromReceiptsRules
     {
         var errors = new List<string>();
         var additional = lines.Where(l => l.Additional).ToList();
-        var fromReceipts = lines.Where(l => !l.Additional).ToList();
         if (additional.Count != additionalRequested)
         {
             errors.Add($"lines: {additional.Count} additional line(s) on the invoice, {additionalRequested} requested.");
@@ -580,29 +618,82 @@ public static class PurchaseInvoiceFromReceiptsRules
             errors.Add($"lines: additional line {line.LineNumber} ({line.ProductSymbol}) realizes a receipt line.");
         }
 
-        var positions = receipts.SelectMany(r => r.Positions.Select(p => (Receipt: r, Position: p))).ToList();
-        var byPosition = positions.ToDictionary(p => p.Position.Id, p => p);
+        errors.AddRange(Coverage(receipts, lines.Where(l => !l.Additional).ToList(), beforeSave: true).Select(fact => $"lines: {fact}."));
+        return errors;
+    }
+
+    /// <summary>
+    /// After the save: the requested PZ against the saved invoice's lines and realization records, read back in SQL. Each
+    /// statement means the saved invoice does not realize its PZ in full (<c>notKept</c>, 500): a PZ line it does not
+    /// realize, one it realizes twice or for less or more than the line in the base unit, or records holding a quantity
+    /// other than the line's. Records holding no quantity (0) are what Nexo keeps on a PZ→FZ realization (see
+    /// <see cref="RealizationRef"/>) and pass. Lines without records are taken as the additional lines.
+    /// <paramref name="saved"/>: "Saved FZ 2023/01/2 (id 123)".
+    /// </summary>
+    public static List<string> NotKeptRealization(string saved, IReadOnlyCollection<ReceiptFacts> receipts, IReadOnlyList<LineFacts> savedLines)
+    {
+        var linked = savedLines.Where(l => l.Realized.Count > 0).ToList();
+        var facts = Coverage(receipts, linked, beforeSave: false);
+        foreach (var (receipt, position) in receipts.SelectMany(r => r.Positions.Select(p => (r, p))).OrderBy(p => p.p.Id))
+        {
+            var held = linked.SelectMany(l => l.Realized.Where(r => r.LineId == position.Id)).Sum(r => r.Quantity);
+            if (held != 0m && !SameQuantity(held, position.BaseQuantity) && !SameQuantity(held, position.Quantity))
+            {
+                facts.Add($"the realization records of line {position.Id} of {Name(receipt)} hold {Quantity(held)} of " +
+                          $"{Quantity(position.BaseQuantity ?? position.Quantity)} (RealizacjaPozycji.Ilosc)");
+            }
+        }
+
+        return facts.Select(fact => $"{saved}, but {fact}.").ToList();
+    }
+
+    /// <summary>The <c>notKept</c> statement when the realization cannot be read back after the save.</summary>
+    public static string RealizationReadBackFailed(string saved, int documentId) =>
+        $"{saved}, but reading back how it realizes the receipts failed (see the bridge log); check GET /api/documents/{documentId} " +
+        "(relatedDocuments) and the PZ in Subiekt before going on.";
+
+    /// <summary>
+    /// After the save: each requested PZ line, in the order of the request, with how the saved invoice realizes it (see
+    /// <see cref="SavedRealizationRow"/>).
+    /// </summary>
+    public static List<SavedRealizationRow> SavedRealization(IReadOnlyList<ReceiptFacts> receipts, IReadOnlyList<LineFacts> savedLines) =>
+        receipts.SelectMany(receipt => receipt.Positions.OrderBy(p => p.Id).Select(position =>
+            {
+                var on = savedLines.Where(l => l.Realized.Any(r => r.LineId == position.Id)).ToList();
+                var invoiced = on.Count == 1 && on[0].Realized.Count == 1 ? on[0].BaseQuantity : null;
+                var held = on.SelectMany(l => l.Realized.Where(r => r.LineId == position.Id)).Sum(r => r.Quantity);
+                return new SavedRealizationRow(receipt.Id, position.Id, position.BaseQuantity, on.Select(l => l.LineNumber).ToList(), invoiced, held);
+            }))
+            .ToList();
+
+    /// <summary>
+    /// How the invoice lines taken from the receipts cover the requested PZ lines, as statements (empty: exactly). Each such
+    /// line realizes requested PZ lines only, each PZ line is on exactly one invoice line, and the invoice line's quantity in
+    /// the base unit equals the base-unit quantities of the PZ lines it realizes added up (one PZ line per invoice line
+    /// without consolidation). A quantity that cannot be read refuses: coverage that cannot be shown is not assumed.
+    /// </summary>
+    private static List<string> Coverage(IReadOnlyCollection<ReceiptFacts> receipts, IReadOnlyList<LineFacts> fromReceipts, bool beforeSave)
+    {
+        var facts = new List<string>();
+        var byPosition = receipts.SelectMany(r => r.Positions.Select(p => (Receipt: r, Position: p))).ToDictionary(p => p.Position.Id, p => p);
         var realizedBy = new Dictionary<int, List<int>>();
-        var realizedQuantity = new Dictionary<int, decimal>();
         foreach (var line in fromReceipts)
         {
             if (line.Realized.Count == 0)
             {
-                errors.Add($"lines: line {line.LineNumber} ({line.ProductSymbol}) realizes no receipt line.");
+                facts.Add($"line {line.LineNumber} ({line.ProductSymbol}) realizes no receipt line");
             }
 
             foreach (var realized in line.Realized)
             {
-                var positionId = realized.LineId;
-                if (!byPosition.ContainsKey(positionId))
+                if (!byPosition.ContainsKey(realized.LineId))
                 {
-                    errors.Add($"lines: line {line.LineNumber} ({line.ProductSymbol}) realizes line {positionId} of a document that was not requested.");
+                    facts.Add($"line {line.LineNumber} ({line.ProductSymbol}) realizes line {realized.LineId} of a document that was not requested");
                     continue;
                 }
 
-                if (!realizedBy.TryGetValue(positionId, out var list)) realizedBy[positionId] = list = new List<int>();
+                if (!realizedBy.TryGetValue(realized.LineId, out var list)) realizedBy[realized.LineId] = list = new List<int>();
                 list.Add(line.LineNumber);
-                realizedQuantity[positionId] = realizedQuantity.GetValueOrDefault(positionId) + realized.Quantity;
             }
         }
 
@@ -610,21 +701,51 @@ public static class PurchaseInvoiceFromReceiptsRules
         {
             if (!realizedBy.TryGetValue(positionId, out var list))
             {
-                errors.Add($"lines: line {positionId} of {Name(entry.Receipt)} is not on the invoice.");
+                facts.Add($"line {positionId} of {Name(entry.Receipt)} is not on the invoice");
             }
             else if (list.Count > 1)
             {
-                errors.Add($"lines: line {positionId} of {Name(entry.Receipt)} is on invoice lines {string.Join(", ", list)}.");
-            }
-            else if (realizedQuantity[positionId] != entry.Position.Quantity && realizedQuantity[positionId] != entry.Position.BaseQuantity)
-            {
-                errors.Add($"lines: line {positionId} of {Name(entry.Receipt)} is realized for {Quantity(realizedQuantity[positionId])} of " +
-                           $"{Quantity(entry.Position.Quantity)}; a partial realization is refused.");
+                facts.Add($"line {positionId} of {Name(entry.Receipt)} is on invoice lines {string.Join(", ", list)}");
             }
         }
 
-        return errors;
+        // The quantity of an invoice line against the PZ lines only it realizes; lines already refused above are not weighed.
+        foreach (var line in fromReceipts)
+        {
+            var ids = line.Realized.Select(r => r.LineId).Distinct().OrderBy(id => id).ToList();
+            if (ids.Count == 0 || ids.Any(id => !byPosition.ContainsKey(id) || realizedBy[id].Count > 1))
+            {
+                continue;
+            }
+
+            var covered = ids.Select(id => byPosition[id]).ToList();
+            var what = covered.Count == 1
+                ? $"line {ids[0]} of {Name(covered[0].Receipt)}"
+                : $"lines {string.Join(", ", ids)} of {string.Join(", ", covered.Select(c => c.Receipt).Distinct().Select(Name))}";
+            var received = covered.All(c => c.Position.BaseQuantity.HasValue) ? covered.Sum(c => c.Position.BaseQuantity!.Value) : (decimal?)null;
+            if (line.BaseQuantity is not decimal invoiced || received is not decimal expected)
+            {
+                facts.Add($"{what}: the base-unit quantity of {(received == null ? "the receipt line" : $"invoice line {line.LineNumber} ({line.ProductSymbol})")} " +
+                          "is unknown, so its full realization cannot be shown");
+            }
+            else if (!SameQuantity(invoiced, expected))
+            {
+                var how = $"{what} {(covered.Count == 1 ? "is" : "are")} invoiced for {Quantity(invoiced)} of {Quantity(expected)} in the base unit " +
+                          $"(invoice line {line.LineNumber})";
+                facts.Add(invoiced < expected
+                    ? $"{how}{(beforeSave ? "; a partial realization is refused" : ": a partial realization")}"
+                    : $"{how}{(beforeSave ? "; an invoice for more than the PZ is refused" : ": more than the PZ")}");
+            }
+        }
+
+        return facts;
     }
+
+    /// <summary>
+    /// Two quantities are the same within the 6 decimal places Nexo stores (<c>Ilosc</c>, <c>IloscWJednostceBazowej</c>:
+    /// decimal, scale 6); a base-unit quantity computed in memory may carry more.
+    /// </summary>
+    private static bool SameQuantity(decimal a, decimal? b) => b is decimal other && Math.Abs(a - other) < 0.000001m;
 
     /// <summary>
     /// The header of the filled invoice against the request and the PZ: their branch, supplier, warehouse and currency,

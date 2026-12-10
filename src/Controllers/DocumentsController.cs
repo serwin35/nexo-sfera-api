@@ -3271,7 +3271,9 @@ public class DocumentsController : ControllerBase
     /// runs before <c>Zapisz()</c>: 400 with nothing saved, 404 for a PZ that is missing or outside the API key's branches.
     /// With <c>validateOnly</c> the filled invoice (lines, totals, payment, the number Nexo predicts for it now) comes back
     /// with 200 and nothing is saved or reserved; a save returns 201 with the invoice as <c>GET /api/documents/{id}</c> shows
-    /// it, and a read-back that fails after the save becomes a warning, never an error without the id.
+    /// it. After the save the realization is read back in SQL (<c>savedRealization</c>): a requested PZ line the saved
+    /// invoice does not realize in full, or a realization that cannot be read back, is 500 with <c>notKept</c> and the
+    /// saved invoice's id (check it in Subiekt before going on); other read-backs that fail become warnings.
     /// </para>
     /// </remarks>
     [HttpPost("purchase-invoice/from-receipts")]
@@ -3279,6 +3281,7 @@ public class DocumentsController : ControllerBase
     [ProducesResponseType(typeof(ApiResponse<PurchaseInvoiceFromReceiptsDto>), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ApiResponse<PurchaseInvoiceFromReceiptsDto>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<PurchaseInvoiceFromReceiptsDto>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseInvoiceFromReceiptsDto>), StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<ApiResponse<PurchaseInvoiceFromReceiptsDto>>> CreatePurchaseInvoiceFromReceipts(
         [FromBody] PurchaseInvoiceFromReceiptsRequest request)
     {
@@ -3321,7 +3324,8 @@ public class DocumentsController : ControllerBase
                 : "Creating the purchase invoice failed; read the receipts (GET /api/documents/{id}, relatedDocuments) before trying again"));
         }
 
-        if (outcome.Status == PurchaseInvoiceFromReceipts.Status.Ok && outcome.Result is { Saved: true, DocumentId: int savedId })
+        if ((outcome.Status is PurchaseInvoiceFromReceipts.Status.Ok or PurchaseInvoiceFromReceipts.Status.NotKept)
+            && outcome.Result is { Saved: true, DocumentId: int savedId })
         {
             try
             {
@@ -3364,7 +3368,7 @@ public class DocumentsController : ControllerBase
                 CreatedAtAction(nameof(GetDocument), new { id }, response),
             PurchaseInvoiceFromReceipts.Status.Ok => Ok(response),
             PurchaseInvoiceFromReceipts.Status.NotFound => NotFound(response),
-            PurchaseInvoiceFromReceipts.Status.SaveFailed => StatusCode(500, response),
+            PurchaseInvoiceFromReceipts.Status.SaveFailed or PurchaseInvoiceFromReceipts.Status.NotKept => StatusCode(500, response),
             _ => BadRequest(response),
         };
     }
