@@ -572,6 +572,12 @@ public class DocumentCapabilitiesDto
     public IReadOnlyList<string> CustomerUpdateFields { get; set; } = Array.Empty<string>();
 
     /// <summary>
+    /// True: <c>PUT /api/customers/{id}</c> honours <c>validateOnly</c> (checks everything, asks Nexo, saves nothing) and
+    /// refuses JSON properties it does not have. A bridge without it drops both and saves.
+    /// </summary>
+    public bool CustomerUpdateValidateOnly { get; set; }
+
+    /// <summary>
     /// Operations that compare NIPs normalised (letters and digits only, case and "PL" before ten digits ignored) and never
     /// take one of several cards silently: <c>by-nip</c>, <c>create</c>, <c>update</c>, <c>customer-order</c>,
     /// <c>bank-payment</c>.

@@ -392,7 +392,10 @@ curl -X POST http://localhost:5000/api/customers \
 - `201`: utworzona kartoteka.
 - `400`: błędne pola albo odmowa zapisu w nexo, po jednym komunikacie na problem; nic nie jest zapisywane.
 - `409`: symbol lub NIP ma już inny kontrahent; nic nie jest zapisywane, a `data` to ten kontrahent.
-- Pola, których endpoint nie zapisuje (rachunek bankowy, terminy płatności, limit kredytu, SUN, …), dają `400`, gdy są ustawione.
+- `bankAccount`, `paymentTermSales`, `paymentTermPurchase`, `tradeCreditLimit`, `maxCreditPaymentTerm`, `messageText`,
+  `alwaysUseEuVat: true`, `vatDeductible: false`, `agriculturalProducer: true`, `displayMessage: true` i
+  `loyaltyProgramParticipant: true` zapisuje tak samo jak `PUT` (niżej) i odczytuje z bazy po zapisie (`500`, gdy nexo
+  czegoś nie zachował). `sun`, `contractorType` inny niż `0` i `bankName` dają `400` z powodem.
 
 **Kredyt kupiecki (`allowTradeCredit`)** — `POST /api/customers` i `PUT /api/customers/{id}`
 (`GET /api/documents/capabilities` → `customerTradeCredit`: `create`, `update`). Ustawia w kartotece „Zezwalaj na kredyt
@@ -412,7 +415,7 @@ curl -X PUT http://localhost:5000/api/customers/77 \
   zapisaną wartość w `allowTradeCredit`. Gdy nexo jej nie zachowa, odpowiedź to `500` z kartoteką w `data`.
 - Nexo odmawia `false`, gdy kontrahent ma domyślną formę płatności odroczonej (`400` z komunikatem nexo). Zmiana wymaga
   w nexo uprawnienia „Przyznawanie limitu kredytowego” dla operatora mostu.
-- Limit kredytu (`tradeCreditLimit`) nadal nie jest obsługiwany (`400`).
+- Limit kredytu to osobne pole `tradeCreditLimit` (niżej, „Rachunek, terminy, limit, VAT”).
 
 ### Kontrahent po NIP i duplikaty kartotek
 
@@ -433,7 +436,10 @@ porównują `GET /api/customers/by-nip/{nip}`, kontrola duplikatu w `POST` i `PU
   KSeF). Przed dezaktywacją sprawdź, czy to ten sam nabywca.
 
 **Edycja kartoteki (`PUT /api/customers/{id}`)** — zapisuje tylko wysłane pola (`customerUpdateFields`): `shortName`,
-`fullName`, `nip`, `regon`, `allowTradeCredit`, `email`, `phone`, `website`, `address`, `isActive`.
+`fullName`, `nip`, `regon`, `allowTradeCredit`, `email`, `phone`, `website`, `address`, `isActive`, `bankAccount`,
+`paymentTermSales`, `paymentTermPurchase`, `tradeCreditLimit`, `maxCreditPaymentTerm`, `euTaxId`, `isEuTaxpayer`,
+`alwaysUseEuVat`, `vatDeductible`, `agriculturalProducer`, `displayMessage`, `messageText`, `notes`, `isOneTime`,
+`loyaltyProgramParticipant`. `sun`, `contractorType`, `bankName` i `documentBlock` dają `400` z powodem.
 
 ```bash
 curl -X PUT http://localhost:5000/api/customers/102480 \
@@ -461,6 +467,54 @@ curl -X PUT http://localhost:5000/api/customers/102480 \
 - `nip`: zapisywany po normalizacji i tylko wtedy, gdy się zmienia; NIP innej kartoteki daje `409` z listą w `data`.
 - Każde zapisane pole most sprawdza na kartotece tuż przed `Zapisz()` (`400`, nic nie zapisane) i odczytuje z bazy po
   zapisie: gdy nexo go nie zachowa, odpowiedź to `500` z kartoteką w `data` i polem w `errors`.
+- `saved` w odpowiedzi `PUT` i `POST`: `false` — nic nie zostało zapisane (każde `400`, `404`, `409` i `validateOnly`);
+  `true` — zapisane (`200`/`201`, albo `500` „zapisane, ale nie tak, jak w żądaniu”: popraw kartotekę w Subiekcie);
+  brak pola przy nieoczekiwanym `500` — nie wiadomo, sprawdź kartotekę `GET`-em.
+- Pole, którego model `PUT` nie zna (np. literówka `validate_only`, także w `address`), daje `400` z jego nazwą, zamiast
+  zostać pominięte przy zapisie reszty.
+- `validateOnly: true`: most ustawia i sprawdza wszystko jak przy zapisie, pyta nexo, czy zapisałby kartotekę
+  (`MoznaZapisac`; „nie” → `400` z komunikatami nexo, brak odpowiedzi nexo → `500`), i niczego nie zapisuje: `200` z
+  kartoteką taką, jaka byłaby po zapisie. Starszy most to pole pomija i zapisuje, więc najpierw sprawdź, czy
+  `GET /api/documents/capabilities` ma `customerUpdateValidateOnly: true`.
+
+**Rachunek, terminy, limit, VAT** (`PUT /api/customers/{id}`; w `POST` te same pola, które różnią się od domyślnych):
+
+```bash
+curl -X PUT http://localhost:5000/api/customers/102480 \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer your-api-key" \
+  -d '{ "bankAccount": "PL61 1090 1014 0000 0712 1981 2874", "paymentTermSales": 14, "validateOnly": true }'
+```
+
+- `bankAccount`: NRB (26 cyfr, z `PL` albo bez) albo IBAN; spacje i `-` dozwolone, cyfry kontrolne sprawdzane przed nexo.
+  Konto staje się podstawowym (`RachunekPodstawowy`): istniejące konto kartoteki z tym numerem (nieaktywne zostaje
+  aktywowane) albo nowe, dodane metodą nexo `DodajRachunekBankowy` (aktywne, w walucie systemowej, z nazwą oddziału
+  banku z katalogu banków, tak jak w Subiekcie). Poprzednie podstawowe zostaje na kartotece; nic nie jest kasowane ani
+  dezaktywowane. Gdy kartoteka dochodzi do dwóch kont, nexo sam aktywuje nieaktywne konto podstawowe. Kartoteka z
+  jednym kontem, które nie jest podstawowe, dostaje `400`: najpierw wyślij numer tego konta (zostanie podstawowym) albo
+  ustaw podstawowe w Subiekcie. Nexo sprawdza, czy ten numer ma aktywne konto innego kontrahenta
+  (`IstniejeRachunekOTymSamymNumerzeBlad`, z nazwą i NIP-em tamtych kartotek); czy to blokuje zapis, nie jest jeszcze
+  sprawdzone na bazie: `validateOnly` pokaże komunikat nexo. `bankName` daje `400`, bo bank to w nexo osobna
+  kartoteka (`PodmiotBankowy`).
+- `paymentTermSales` / `paymentTermPurchase`: domyślny termin płatności dokumentów sprzedaży / zakupu w dniach (0–999).
+- `tradeCreditLimit`: limit kredytu kupieckiego (≥ 0, dwa miejsca po przecinku) w **walucie limitów kartoteki**
+  (`WalutaLimitow`), która może być inna niż PLN, np. EUR: most jej nie zmienia, więc sprawdź ją `GET`-em przed
+  wysłaniem kwoty. Tylko kartoteka bez waluty limitów dostaje przy limicie > 0 walutę systemową. Wymaga w nexo
+  uprawnienia do limitów kredytowych. `maxCreditPaymentTerm`: najdłuższy termin płatności w kredycie kupieckim (dni,
+  0–999).
+- `euTaxId`: NIP UE, zapisywany jako litery i cyfry wielkimi literami (także w `POST`); ustawia też „Podatnik UE”. `isEuTaxpayer: true`
+  wymaga NIP UE (wysłanego albo na kartotece), `false` przy NIP UE na kartotece: `400` (most go nie kasuje).
+  `alwaysUseEuVat: true` wymaga NIP UE.
+- `vatDeductible`, `agriculturalProducer` (nexo odmawia w wersji bez tej funkcji), `isOneTime`,
+  `loyaltyProgramParticipant` (`true` dopisuje domyślny program lojalnościowy), `notes` (256 znaków), `messageText`
+  (2000 znaków) i `displayMessage` (`true` wymaga tekstu). Pusty tekst: `400` (most nie czyści pól).
+
+Pierwsze użycie na produkcji: sprawdź `customerUpdateValidateOnly: true` w capabilities; jedna kartoteka, najpierw
+`GET /api/customers/{id}` (także waluta limitów, gdy wysyłasz `tradeCreditLimit`), potem `PUT` z `validateOnly: true`,
+potem ten sam `PUT` bez niego z jednym polem naraz, po każdym `GET` i porównanie. Przy pierwszej odpowiedzi innej niż
+`200` zatrzymaj się i patrz na `saved`: `false` — nic się nie zmieniło, popraw żądanie; `true` — zapisane, ale nie tak,
+jak chciałeś: popraw kartotekę w Subiekcie; brak — sprawdź kartotekę `GET`-em. Szczegóły:
+`docs/BRIDGE-EDIT-CAPABILITIES.md` §3.3.
 
 Scalanie duplikatu z dokumentami: skopiuj brakujące dane na kartotekę, którą zostawiasz (`PUT`), a duplikat
 dezaktywuj (`PUT` z `isActive: false`); `by-nip` zwraca wtedy aktywną kartotekę. SDK 62 ma „Połącz klientów”

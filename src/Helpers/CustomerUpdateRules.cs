@@ -10,7 +10,9 @@ namespace NexoSferaApi.Helpers;
 /// Partial update: a field that is not sent is not touched. <c>shortName</c>, <c>fullName</c>, <c>nip</c> and
 /// <c>regon</c> keep their old handling of an empty string (not touched). The e-mail, phone and website become the
 /// card's primary contact of their kind; a different previous primary contact stays on the card as a secondary one, so
-/// copying contacts from a duplicate card never deletes anything. The main address changes only in the fields sent.
+/// copying contacts from a duplicate card never deletes anything. The main address changes only in the fields sent. The
+/// bank account, terms, credit limit, VAT settings, message, notes and flags are <see cref="CustomerCardFieldRules"/>,
+/// shared with <c>POST</c>.
 /// </remarks>
 public static class CustomerUpdateRules
 {
@@ -32,7 +34,52 @@ public static class CustomerUpdateRules
     public static readonly IReadOnlyList<string> WritableFields = new[]
     {
         "shortName", "fullName", "nip", "regon", "allowTradeCredit", "email", "phone", "website", "address", "isActive",
+        "bankAccount", "paymentTermSales", "paymentTermPurchase", "tradeCreditLimit", "maxCreditPaymentTerm", "euTaxId",
+        "isEuTaxpayer", "alwaysUseEuVat", "vatDeductible", "agriculturalProducer", "displayMessage", "messageText", "notes",
+        "isOneTime", "loyaltyProgramParticipant",
     };
+
+    /// <summary>
+    /// Why <c>PUT</c> (and <c>POST</c>) refuse the fields of the request model they do not write, by JSON name. SDK
+    /// 62.0.0.9537: <c>Podmiot.SUN</c>'s setter throws "Pole jest tylko do odczytu" unless InsERT's own synchronisation
+    /// sets it (<c>PodmiotPart.SUNOfPodmiotChanging</c>, <c>IPodmiot.SynchronizujSUN</c>); <c>RodzajKontrahenta</c> and
+    /// <c>BlokadaWystawianiaDokumentow</c> are documented as unused; the bank of an account is another card
+    /// (<c>RachunekBankowy.PodmiotBankowy</c>), and choosing it by name is not verified.
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, string> RefusedFieldReasons = new Dictionary<string, string>
+    {
+        ["sun"] = "Nexo keeps Podmiot.SUN read-only; only InsERT's own nexo-to-nexo synchronisation sets it",
+        ["contractorType"] = "Podmiot.RodzajKontrahenta is unused in Nexo (\"pole nieużywane\")",
+        ["bankName"] = "the bank of an account is a bank's own card in Nexo (RachunekBankowy.PodmiotBankowy), not a name; " +
+                       "send bankAccount alone",
+        ["documentBlock"] = "Podmiot.BlokadaWystawianiaDokumentow is unused in Nexo (\"nie jest używane\")",
+    };
+
+    /// <summary>The fields of the main address (<see cref="UpdateAddressRequest"/>), JSON names.</summary>
+    public static readonly IReadOnlyList<string> AddressFields = new[]
+    {
+        "street", "buildingNumber", "apartmentNumber", "city", "postalCode", "postOffice", "country",
+    };
+
+    /// <summary>
+    /// The JSON properties of the body that <see cref="UpdateCustomerRequest"/> does not have, as sent; those inside
+    /// <c>address</c> as <c>address.name</c>. Model binding would drop them while the rest is saved: a misspelt
+    /// <c>validateOnly</c> would save. <c>GET /api/documents/capabilities</c> → <c>customerUpdateValidateOnly</c> announces
+    /// this check together with <c>validateOnly</c>.
+    /// </summary>
+    public static List<string> UnknownFields(UpdateCustomerRequest r)
+    {
+        var fields = (r.UnknownFields?.Keys ?? Enumerable.Empty<string>()).ToList();
+        if (r.Address?.UnknownFields is { } addressFields) fields.AddRange(addressFields.Keys.Select(name => $"address.{name}"));
+        return fields;
+    }
+
+    /// <summary>The refusal of a property <see cref="UpdateCustomerRequest"/> does not have.</summary>
+    public static string UnknownField(string field) =>
+        field.StartsWith("address.", StringComparison.Ordinal)
+            ? $"{field}: unknown field; the address takes {string.Join(", ", AddressFields)}."
+            : $"{field}: unknown field; PUT /api/customers/{{id}} takes {string.Join(", ", WritableFields)}, validateOnly " +
+              "(and refuses sun, contractorType, bankName, documentBlock).";
 
     /// <summary>JSON names of the <see cref="UpdateCustomerRequest"/> fields <c>PUT</c> does not write and that were sent.</summary>
     public static List<string> UnsupportedFields(UpdateCustomerRequest r)
@@ -40,39 +87,31 @@ public static class CustomerUpdateRules
         var fields = new List<string>();
         void Check(bool present, string name) { if (present) fields.Add(name); }
 
-        Check(r.EuTaxId != null, "euTaxId");
         Check(r.SUN != null, "sun");
         Check(r.ContractorType.HasValue, "contractorType");
-        Check(r.IsOneTime.HasValue, "isOneTime");
-        Check(r.BankAccount != null, "bankAccount");
         Check(r.BankName != null, "bankName");
-        Check(r.PaymentTermSales.HasValue, "paymentTermSales");
-        Check(r.PaymentTermPurchase.HasValue, "paymentTermPurchase");
-        Check(r.TradeCreditLimit.HasValue, "tradeCreditLimit");
-        Check(r.IsEuTaxpayer.HasValue, "isEuTaxpayer");
-        Check(r.AlwaysUseEuVat.HasValue, "alwaysUseEuVat");
-        Check(r.VatDeductible.HasValue, "vatDeductible");
-        Check(r.AgriculturalProducer.HasValue, "agriculturalProducer");
         Check(r.DocumentBlock.HasValue, "documentBlock");
-        Check(r.DisplayMessage.HasValue, "displayMessage");
-        Check(r.MessageText != null, "messageText");
-        Check(r.Notes != null, "notes");
-        Check(r.LoyaltyProgramParticipant.HasValue, "loyaltyProgramParticipant");
 
         return fields;
     }
 
-    /// <summary>The refusal of one field <c>PUT</c> does not write.</summary>
+    /// <summary>The refusal of one field <c>PUT</c> does not write, with the reason.</summary>
     public static string UnsupportedField(string field) =>
-        $"{field}: not supported by PUT /api/customers/{{id}} (writable: {string.Join(", ", WritableFields)})";
+        $"{field}: not supported by PUT /api/customers/{{id}}" +
+        (RefusedFieldReasons.TryGetValue(field, out var reason) ? $": {reason}" : string.Empty) +
+        $" (writable: {string.Join(", ", WritableFields)})";
 
     /// <summary>
-    /// Every refusal that needs no SDK access, one message per problem: unsupported fields, blank or too long contacts,
-    /// an empty or blank address, a NIP with nothing left after normalising. Empty when the request may go to Nexo.
+    /// Every refusal that needs no SDK access, one message per problem: unknown and unsupported fields, blank or too long contacts,
+    /// an empty or blank address, a NIP with nothing left after normalising, and the checks of
+    /// <see cref="CustomerCardFieldRules.FromUpdate"/> (bank account number, days, credit limit, VATIN, text). Empty when
+    /// the request may go to Nexo.
     /// </summary>
     public static List<string> Validate(UpdateCustomerRequest r)
     {
-        var errors = UnsupportedFields(r).Select(UnsupportedField).ToList();
+        var errors = UnknownFields(r).Select(UnknownField).ToList();
+        errors.AddRange(UnsupportedFields(r).Select(UnsupportedField));
+        CustomerCardFieldRules.FromUpdate(r, errors);
 
         if (!string.IsNullOrEmpty(r.NIP) && CustomerNipRules.Normalize(r.NIP) == null)
         {
