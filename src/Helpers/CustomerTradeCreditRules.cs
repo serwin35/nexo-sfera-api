@@ -15,7 +15,7 @@ namespace NexoSferaApi.Helpers;
 /// (<c>DomyslnaFormaPlatnosciOdroczonaBezZgodyNaKredytKupieckiBlad</c>); adding such a form sets it to true
 /// (<c>DomyslneFormyPlatnosciOfPodmiotAddedTo</c>). Editing it is one of the credit fields the right
 /// <c>KlienciCheckPoints.PrzyznawanieLimituKredytowego</c> unlocks (<c>BlokujEdycjeLimituKredytowego</c>). The credit
-/// limit (<c>tradeCreditLimit</c>) stays unsupported.
+/// limit (<c>tradeCreditLimit</c>) is a separate field, <see cref="CustomerCardFieldRules"/>.
 /// </remarks>
 public static class CustomerTradeCreditRules
 {

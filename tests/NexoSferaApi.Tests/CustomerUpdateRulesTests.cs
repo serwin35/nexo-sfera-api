@@ -26,17 +26,79 @@ public class CustomerUpdateRulesTests
         Assert.Empty(CustomerUpdateRules.UnsupportedFields(request));
         Assert.Empty(CustomerUpdateRules.Validate(request));
         Assert.Equal(
-            new[] { "shortName", "fullName", "nip", "regon", "allowTradeCredit", "email", "phone", "website", "address", "isActive" },
+            new[]
+            {
+                "shortName", "fullName", "nip", "regon", "allowTradeCredit", "email", "phone", "website", "address", "isActive",
+                "bankAccount", "paymentTermSales", "paymentTermPurchase", "tradeCreditLimit", "maxCreditPaymentTerm", "euTaxId",
+                "isEuTaxpayer", "alwaysUseEuVat", "vatDeductible", "agriculturalProducer", "displayMessage", "messageText",
+                "notes", "isOneTime", "loyaltyProgramParticipant",
+            },
             CustomerUpdateRules.WritableFields);
+    }
+
+    [Fact]
+    public void TheCardFieldsAreWritable()
+    {
+        var request = Parse("""
+            {"bankAccount":"61 1090 1014 0000 0712 1981 2874","paymentTermSales":14,"paymentTermPurchase":30,
+             "tradeCreditLimit":5000.50,"maxCreditPaymentTerm":60,"euTaxId":"DE 123456789","isEuTaxpayer":true,
+             "alwaysUseEuVat":true,"vatDeductible":false,"agriculturalProducer":false,"displayMessage":true,
+             "messageText":"Płatność tylko przelewem","notes":"Z ILUO","isOneTime":false,"loyaltyProgramParticipant":false}
+            """);
+
+        Assert.Empty(CustomerUpdateRules.UnsupportedFields(request));
+        Assert.Empty(CustomerUpdateRules.Validate(request));
     }
 
     [Fact]
     public void FieldsNotWrittenAreStillRefused()
     {
-        var request = Parse("""{"euTaxId":"DE1","isOneTime":true,"bankAccount":"PL1","documentBlock":true}""");
+        var request = Parse("""{"sun":"X","contractorType":1,"bankName":"mBank","documentBlock":true}""");
 
-        Assert.Equal(new[] { "euTaxId", "isOneTime", "bankAccount", "documentBlock" }, CustomerUpdateRules.UnsupportedFields(request));
+        Assert.Equal(new[] { "sun", "contractorType", "bankName", "documentBlock" }, CustomerUpdateRules.UnsupportedFields(request));
         Assert.Equal(4, CustomerUpdateRules.Validate(request).Count(e => e.Contains("not supported by PUT")));
+    }
+
+    [Fact]
+    public void ValidateChecksTheCardFields()
+    {
+        var errors = CustomerUpdateRules.Validate(Parse("""{"bankAccount":"61 1090 1014 0000 0712 1981 2875","paymentTermSales":-1}"""));
+
+        Assert.Equal(new[]
+        {
+            "bankAccount: 61109010140000071219812875 is not a valid Polish account number (NRB check digits).",
+            "paymentTermSales: from 0 to 999 days.",
+        }, errors);
+    }
+
+    [Fact]
+    public void UnknownFieldsAreRefusedNotDropped()
+    {
+        var request = Parse("""{"shortName":"ABC","validate_only":true,"bankName2":"x","address":{"city":"Łódź","zip":"90-001"}}""");
+
+        Assert.Equal(new[] { "validate_only", "bankName2", "address.zip" }, CustomerUpdateRules.UnknownFields(request));
+        var errors = CustomerUpdateRules.Validate(request);
+        Assert.Equal(3, errors.Count);
+        Assert.StartsWith("validate_only: unknown field; PUT /api/customers/{id} takes shortName, ", errors[0]);
+        Assert.Contains("loyaltyProgramParticipant, validateOnly (and refuses sun, contractorType, bankName, documentBlock).", errors[0]);
+        Assert.Equal("address.zip: unknown field; the address takes street, buildingNumber, apartmentNumber, city, postalCode, " +
+                     "postOffice, country.", errors[2]);
+    }
+
+    [Fact]
+    public void KnownFieldsBindInAnyLetterCase()
+    {
+        var request = Parse("""{"ValidateOnly":true,"NIP":"1234567890","Address":{"City":"Łódź"}}""");
+
+        Assert.True(request.ValidateOnly);
+        Assert.Empty(CustomerUpdateRules.UnknownFields(request));
+    }
+
+    [Fact]
+    public void ValidateOnlyDefaultsToFalse()
+    {
+        Assert.False(Parse("""{"shortName":"ABC"}""").ValidateOnly);
+        Assert.True(Parse("""{"shortName":"ABC","validateOnly":true}""").ValidateOnly);
     }
 
     [Fact]

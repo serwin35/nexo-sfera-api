@@ -27,13 +27,21 @@ public class CustomerTradeCreditRulesTests
     }
 
     [Fact]
-    public void CreateStillRefusesTheCreditLimit()
+    public void CreateAcceptsACreditLimitNextToMerchantCredit()
     {
         var request = Company(allowTradeCredit: true);
         request.TradeCreditLimit = 5000m;
 
-        Assert.Equal(
-            "tradeCreditLimit: not supported by POST /api/customers; set it in Subiekt after creating the contractor.",
+        Assert.Empty(CustomerCreator.Validate(request));
+    }
+
+    [Fact]
+    public void CreateStillRefusesTheBankName()
+    {
+        var request = Company(allowTradeCredit: true);
+        request.BankName = "mBank";
+
+        Assert.StartsWith("bankName: not supported by POST /api/customers (the bank of an account is a bank's own card",
             Assert.Single(CustomerCreator.Validate(request)));
     }
 
@@ -70,17 +78,19 @@ public class CustomerTradeCreditRulesTests
     [Fact]
     public void UpdateStillRefusesEveryOtherUnwrittenField()
     {
-        var request = new UpdateCustomerRequest { AllowTradeCredit = true, TradeCreditLimit = 5000m, PaymentTermSales = 14, Notes = "x" };
+        var request = new UpdateCustomerRequest { AllowTradeCredit = true, TradeCreditLimit = 5000m, SUN = "x", DocumentBlock = true };
 
-        Assert.Equal(new[] { "paymentTermSales", "tradeCreditLimit", "notes" }, CustomerUpdateRules.UnsupportedFields(request));
+        Assert.Equal(new[] { "sun", "documentBlock" }, CustomerUpdateRules.UnsupportedFields(request));
     }
 
     [Fact]
-    public void TheUpdateRefusalListsTheWritableFields()
+    public void TheUpdateRefusalGivesTheReasonAndListsTheWritableFields()
     {
-        Assert.Equal(
-            "tradeCreditLimit: not supported by PUT /api/customers/{id} (writable: shortName, fullName, nip, regon, allowTradeCredit, email, phone, website, address, isActive)",
-            CustomerUpdateRules.UnsupportedField("tradeCreditLimit"));
+        var refusal = CustomerUpdateRules.UnsupportedField("sun");
+
+        Assert.StartsWith("sun: not supported by PUT /api/customers/{id}: Nexo keeps Podmiot.SUN read-only", refusal);
+        Assert.EndsWith($"(writable: {string.Join(", ", CustomerUpdateRules.WritableFields)})", refusal);
+        Assert.Contains("tradeCreditLimit", CustomerUpdateRules.WritableFields);
     }
 
     [Fact]

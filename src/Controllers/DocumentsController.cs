@@ -842,6 +842,7 @@ public class DocumentsController : ControllerBase
             RequestedPayment = RequestedPaymentRules.SupportedEndpoints,
             CustomerTradeCredit = CustomerTradeCreditRules.SupportedOperations,
             CustomerUpdateFields = CustomerUpdateRules.WritableFields,
+            CustomerUpdateValidateOnly = true,
             CustomerNipNormalized = CustomerNipRules.NormalizedOperations,
             PurchaseInvoiceFromReceipts = PurchaseInvoiceFromReceiptsRules.SupportedEndpoints,
             PurchaseInvoiceFromReceiptsOptions = PurchaseInvoiceFromReceiptsRules.SupportedOptions,
