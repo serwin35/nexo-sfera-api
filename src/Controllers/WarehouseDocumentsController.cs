@@ -284,6 +284,27 @@ public class WarehouseDocumentsController : ControllerBase
     }
 
     /// <summary>
+    /// Corrects a saved external receipt that no purchase invoice realizes (KPZ of a PZ): quantities and net prices of
+    /// named positions, and a product swap. Same contract as <c>POST /api/documents/purchase-invoice-correction</c>, typed,
+    /// all or nothing, read back before and after the save; <c>validateOnly</c> saves nothing.
+    /// </summary>
+    /// <remarks>
+    /// An invoiced PZ is corrected through its invoice: Nexo locks editing a KPZ linked with a purchase invoice or its
+    /// correction (<c>KorektaPrzyjeciaZewnetrznegoBO.ZablokujJesliJestHandlowy</c>). The bridge refuses a KPZ of any PZ
+    /// linked with an FZ or KFZ, stricter than that lock, and points to the KFZ. A KPZ states <c>issueDate</c> and, to save, <c>expectedNumber</c> and <c>expectedNetChange</c>; the KFZ fields
+    /// (<c>externalNumber</c>, <c>receiptDate</c>, <c>warehouseDate</c>, <c>expectedGrossChange</c>) are refused.
+    /// </remarks>
+    [HttpPost("pz-correction")]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseCorrectionDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseCorrectionDto>), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseCorrectionDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseCorrectionDto>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseCorrectionDto>), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseCorrectionDto>), StatusCodes.Status500InternalServerError)]
+    public async Task<ActionResult<ApiResponse<PurchaseCorrectionDto>>> CreateReceiptCorrection([FromBody] PurchaseCorrectionRequest request) =>
+        await DocumentsController.CreatePurchaseCorrection(PurchaseCorrectionRules.Kind.ReceiptCorrection, request, _sferaService, _logger, this);
+
+    /// <summary>
     /// Moves one line of a saved PZ to another product card with the same quantity and net price (a receipt booked on
     /// the wrong card).
     /// </summary>

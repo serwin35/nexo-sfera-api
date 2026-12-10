@@ -1214,7 +1214,8 @@ public static class DocumentDatesRules
 
     private static bool SameDay(DateTime? left, DateTime? right) => left?.Date == right?.Date;
 
-    private static string BookingStatusName(byte status) => status switch
+    /// <summary>The name Nexo shows for <c>DokumentDoKsiegowania.StatusKsiegowy</c>.</summary>
+    public static string BookingStatusName(byte status) => status switch
     {
         0 => "Brak",
         1 => "Nieopisany",

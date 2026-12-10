@@ -603,6 +603,15 @@ public class DocumentCapabilitiesDto
     public IReadOnlyList<string> DocumentDatesFields { get; set; } = Array.Empty<string>();
 
     /// <summary>
+    /// Typed purchase correction endpoints (line plan, read-back, <c>validateOnly</c>), as paths:
+    /// <c>/api/documents/purchase-invoice-correction</c> (KFZ) and <c>/api/warehouse-documents/pz-correction</c> (KPZ).
+    /// </summary>
+    public IReadOnlyList<string> PurchaseCorrection { get; set; } = Array.Empty<string>();
+
+    /// <summary>The body fields the purchase correction endpoints apply.</summary>
+    public IReadOnlyList<string> PurchaseCorrectionFields { get; set; } = Array.Empty<string>();
+
+    /// <summary>
     /// The body fields <c>PATCH /api/documents/{id}</c> writes, all or nothing; any other field is refused (400). A bridge
     /// without the entry logs a field it cannot write and saves the rest ("with some warnings").
     /// </summary>
