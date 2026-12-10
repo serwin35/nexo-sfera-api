@@ -7,6 +7,76 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (2026-12-10) - `PUT /api/documents/{id}/party` after review
+- Same taxpayer only: the card the role names now and the target must carry the same NIP (`CustomerNipRules.Normalize`),
+  neither empty, and the role must not be empty; otherwise 400 saying that a different buyer needs a correction (FS) or is
+  another supplier's invoice (FZ), out of scope. A printed NIP (`PodmiotWybrany`) that differs on Nexo's copy refuses; a
+  changed printed name or address (`AdresKontrahenta`) is a warning with both values. `mainPartyAfter` (now with
+  `address`) is filled from Nexo's copy with `validateOnly`.
+- Links fail closed and include `DokumentPowiazany` both ways (a WZ points to its FS, a PZ to its FZ): counted and listed
+  in SQL, refused when any or when unreadable, and counted again on the opened copy. `DocumentLinks.Read` is no longer
+  used here.
+- KSeF fails closed: only `DoWyslaniaNieWygenerowano`, `NieDotyczy` and `NiePodlegaWysylce` pass, an unreadable status
+  refuses; deleted e-invoices, `PowiazanieZDokumentemElektronicznym`, `ReczniePowiazanyDokumentElektroniczny` and offline or
+  emergency invoice forms (`FormaFakturyNienatychmiastowa`) refuse.
+- The content guard also compares the tax id kind, `ProceduryJpkVat`, `TypDokumentuJpkVat`, `PrzyczynaZwolnieniaVAT`,
+  both exchange rates, `WyliczenieVAT`, `PodlegaDeklaracjiIntrastat`, `RachunekBankowyKlienta` and each payment's form.
+- A settlement tied to a bank order, a collection document, an assignment, an accounting note, a compensation proposal,
+  a VAT/KPiR/EP/ZPiK/OSS entry or accounting document lines refuses. Its `RachunekBankowySplaty` is read before and after
+  (`settlements[].repaymentAccountIdBefore/After`); a moved one is `notKept`.
+- `changed: false` still checks the saved state (`PodmiotWybrany` of `Podmiot`, settlements on the financial party) and
+  answers 500 with `notKept` when it does not hold. Nexo's `PodmiotFinansowy` must match the bridge's table before a
+  save with a settlement.
+- An unreadable `MoznaZapisac` refuses. Discarding Nexo's copy and the read-back after a successful `Zapisz()` can no
+  longer turn a saved document into an unexplained error: both answer "saved" with the document id.
+- An exported or sent JPK_V7M/V7K covering a date of an FS or FZ is a warning.
+- Second review: Nexo clears `RachunekBankowyKlienta` when the main card leaves an FS or FZ; the bridge puts back the new
+  card's active account with the same number (a warning), compares the account by number and reads it back, and refuses
+  with "add account … to card …" when the new card has none. A liability repaid by bank whose repayment account belongs
+  to another card than the new financial party refuses before the save (Nexo would clear it). `expectedNumber` is
+  checked before the replay, so a wrong id answers 409. The printed NIP of the recipient (`OdbiorcaWybrany`) and the
+  payer (`Platnik`) is guarded like the main contractor's. The shared NIP must be a Polish NIP with a valid check digit
+  or an EU VAT number with its prefix. `BankAccountNumberRules.cs` is a byte-identical copy of the file #115 adds.
+
+### Added (2026-12-10) - `PUT /api/documents/{id}/party`: move a party role to another contractor card
+- New endpoint. It moves one role of a saved document to another card:
+  - FS: `buyer`, `recipient`, `payer`;
+  - WZ: `recipient`, `buyer`, `payer`;
+  - FZ: `seller`;
+  - PZ: `supplier`.
+
+  Body: `{role, contractorId, expectedContractorId, expectedNumber, validateOnly}`. Typed through Nexo's party service
+  (`PodmiotyDokumentu.SprobujUstawic…WedlugId`), all or nothing, one `Zapisz()`. Meant for moving documents off a
+  duplicate card before it is deleted, and for wrong-customer documents from the ILUO migration.
+- On an FZ the invoice's contractor is the **seller** (`UstawSprzedawceWedlugId`). `UstawDostawceWedlugId` sets a
+  separate "other supplier" and leaves `Podmiot` unchanged [IL]. `docs/BRIDGE-EDIT-CAPABILITIES.md` 3.2 said otherwise
+  and is corrected. `supplier` on an FZ is refused with a pointer to `seller`.
+- Refused with 400 before the document is opened:
+  - cancelled;
+  - KSeF number, sent KSeF status, or an e-invoice;
+  - settled or partly settled, a payment that is not deferred, or a finance document;
+  - `StatusKsiegowy` 3–5;
+  - any document date in Nexo's locked period, or a lock that cannot be read;
+  - corrections;
+  - any linked document (listed);
+  - a target card that is missing, inactive, undefined or one-time.
+
+  409 when `expectedNumber` or `expectedContractorId` does not match. A document outside the key's branches answers 404.
+- Nexo's reading of every role (`DokumentPodmiotExtensions`) must match the SQL facts. After the change, refused with 400
+  when:
+  - the requested role does not end on the card;
+  - another role moves anywhere other than from the previous card to the new one (the payer following the buyer is
+    allowed and reported in `followedRoles`);
+  - amounts, currency, calculation method, transaction, price level, VAT flags, invoice form, lines or payments would
+    change.
+- Read back in SQL after the save: every role, `PodmiotWybrany`, the totals, and each settlement's `Podmiot` against the
+  document's financial party. Any difference is 500 with `notKept`. `remainingReferences` lists fields still naming the
+  previous card.
+- Capabilities: `documentPartyRoles`, `documentPartyFields`.
+- `src/Helpers/PeriodLock.cs` is a byte-identical copy of the helper PR #117 extracts; whichever merges second keeps one.
+- Not run against a Nexo database. The [unverified] list and the first-use protocol are in
+  `docs/BRIDGE-EDIT-CAPABILITIES.md` 3.2.
+
 ### Changed (2026-12-09) - Typed purchase corrections: KFZ rewritten, KPZ added
 - `POST /api/documents/purchase-invoice-correction` (KFZ) is typed (`PurchaseCorrectionWriter`), all or nothing, with a
   line plan, a read-back before and after the save and `validateOnly`. The old dynamic path bound members that do not

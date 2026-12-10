@@ -805,6 +805,9 @@ public class DocumentsController : ControllerBase
     /// (<c>receivables</c>, <c>payables</c>: one compensation of several documents; a bridge without them takes one pair
     /// only and refuses the request without <c>documentId</c>). <c>documentPaymentTerms</c> lists the document symbols
     /// <c>PUT {id}/payment-terms</c> changes to a deferred payment; a bridge without the entry has no such endpoint.
+    /// <c>documentPartyRoles</c> maps each document symbol to the party roles <c>PUT {id}/party</c> moves to another
+    /// contractor card (the first is the document's main contractor), and <c>documentPartyFields</c> lists its body fields;
+    /// a bridge without them has no such endpoint (404).
     /// <c>requestedPayment</c> lists the endpoints that add the payment the request asks for (<c>paymentMethodId</c>/
     /// <c>paymentMethod</c>, <c>isDeferredPayment</c>, <c>dueDate</c>/<c>dueDays</c>) instead of Nexo's default; a bridge
     /// without the entry gives every document Nexo's default payment.
@@ -834,6 +837,8 @@ public class DocumentsController : ControllerBase
         return Ok(ApiResponse<DocumentCapabilitiesDto>.Ok(new DocumentCapabilitiesDto
         {
             ExplicitDocumentNumber = ExplicitDocumentNumber.SupportedEndpoints,
+            DocumentPartyRoles = DocumentPartyRules.SupportedRoles,
+            DocumentPartyFields = DocumentPartyRules.SupportedFields,
             InvoiceForm = InvoiceForm.SupportedEndpoints,
             GrossCalculation = SalesCalculation.SupportedEndpoints,
             StockIssue = InvoiceStockIssue.SupportedEndpoints,
@@ -7272,6 +7277,82 @@ public class DocumentsController : ControllerBase
             DocumentDatesWriter.Status.NotFound => NotFound(response),
             DocumentDatesWriter.Status.NotAsExpected or DocumentDatesWriter.Status.Duplicate => Conflict(response),
             DocumentDatesWriter.Status.SaveFailed or DocumentDatesWriter.Status.NotKept => StatusCode(500, response),
+            _ => BadRequest(response),
+        };
+    }
+
+    /// <summary>
+    /// Moves one party role of a saved document to another card of the same taxpayer (same NIP): the buyer, recipient or
+    /// payer of an FS, the recipient, buyer or payer of a WZ, the seller of an FZ, the supplier of a PZ (e.g. off a duplicate
+    /// card before it is deleted).
+    /// </summary>
+    /// <remarks>
+    /// Typed (<see cref="DocumentPartyWriter"/>), in one <c>ExecuteWithLockAsync</c>: SQL facts, checks, Nexo's own party
+    /// service (<c>PodmiotyDokumentu.SprobujUstawic…WedlugId</c>) on the business object, Nexo's own validation
+    /// (<c>MoznaZapisac</c>) and one <c>Zapisz()</c>, then the read-back in SQL. <c>expectedNumber</c> and
+    /// <c>expectedContractorId</c> are required to save. Refused (400, nothing saved): another symbol or role, cancelled,
+    /// a KSeF number, a KSeF status other than not generated, paper or not sent, an unreadable one, an e-invoice (also
+    /// deleted or linked), an offline invoice form, settled (fully or in part) or a settlement tied to anything else, a
+    /// payment that is not deferred or has a finance document, booked or being booked, a date in Nexo's locked period,
+    /// corrections, linked to any document either way or links that cannot be read (listed in <c>linkedDocuments</c>), a
+    /// target card that is missing, inactive, undefined or one-time, another NIP, none or an implausible one on either card,
+    /// another role Nexo would move anywhere but from the previous card to the new one, a printed NIP (contractor,
+    /// recipient, payer), amounts, VAT, JPK, exchange rates, transaction, bank account (by number; a cleared one is put
+    /// back from the new card when it holds the same number), invoice form, lines or payments Nexo would change with the
+    /// contractor, a liability whose repayment account Nexo would clear, and whatever Nexo refuses. 409:
+    /// <c>expectedNumber</c> (checked first, also on a replay) or <c>expectedContractorId</c> does not match. 200 with
+    /// <c>changed: false</c>: the role already names the card and the document is consistent. 404, one message for both:
+    /// no such document, or one in a branch the API key was not granted. 500: <c>Zapisz()</c> threw (read the document
+    /// before retrying), or the document was saved (or, on a replay, already names the card) but a role, the printed
+    /// contractor data, the totals or a settlement's contractor or repayment account is not as planned (<c>notKept</c>).
+    /// </remarks>
+    [HttpPut("{id}/party")]
+    [ProducesResponseType(typeof(ApiResponse<DocumentPartyDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<DocumentPartyDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<DocumentPartyDto>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<DocumentPartyDto>), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ApiResponse<DocumentPartyDto>), StatusCodes.Status500InternalServerError)]
+    public async Task<ActionResult<ApiResponse<DocumentPartyDto>>> ChangeDocumentParty(int id, [FromBody] DocumentPartyRequest request)
+    {
+        var invalid = DocumentPartyRules.CheckRequest(request);
+        if (invalid.Count > 0)
+        {
+            return BadRequest(ApiResponse<DocumentPartyDto>.Error("Invalid party change; nothing was saved", invalid));
+        }
+
+        var grantedBranches = RequestBranch.Granted(User);
+        DocumentPartyWriter.Outcome outcome;
+        try
+        {
+            outcome = await _sferaService.ExecuteWithLockAsync(() =>
+                DocumentPartyWriter.Change(_sferaService.GetSfera(), id, request, grantedBranches, _logger));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[DocumentParty] {Id}: failed", id);
+            return StatusCode(500, ApiResponse<DocumentPartyDto>.Error(request.ValidateOnly
+                ? "Checking the party change failed; nothing was saved"
+                : $"Changing the party failed; read GET /api/documents/{id} before trying again"));
+        }
+
+        if (outcome is null)
+        {
+            return StatusCode(500, ApiResponse<DocumentPartyDto>.Error("Error changing the party"));
+        }
+
+        var response = new ApiResponse<DocumentPartyDto>
+        {
+            Success = outcome.Status == DocumentPartyWriter.Status.Ok,
+            Data = outcome.Result,
+            Message = outcome.Message,
+            Errors = outcome.Errors,
+        };
+        return outcome.Status switch
+        {
+            DocumentPartyWriter.Status.Ok => Ok(response),
+            DocumentPartyWriter.Status.NotFound => NotFound(response),
+            DocumentPartyWriter.Status.NotAsExpected => Conflict(response),
+            DocumentPartyWriter.Status.SaveFailed or DocumentPartyWriter.Status.NotKept => StatusCode(500, response),
             _ => BadRequest(response),
         };
     }
