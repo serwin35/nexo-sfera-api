@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Text.Json;
+using InsERT.Moria.ModelDanych;
 using InsERT.Mox.ObiektyBiznesowe;
 using ModelContextProtocol.Server;
 using NexoSferaApi.Helpers;
@@ -222,6 +223,9 @@ public class DocumentTools(ISferaService sferaService, ILogger<DocumentTools> lo
         {
             return await sferaService.ExecuteWithLockAsync(() =>
             {
+                var customer = ResolveCustomer(customerId, customerNip, out var customerError);
+                if (customer == null) return McpToolHelper.Error("Sales invoice not created; nothing was saved", customerError);
+
                 var dokumentySprzedazy = sferaService.GetManager("DokumentySprzedazy");
                 if (dokumentySprzedazy == null)
                     return McpToolHelper.Error("DokumentySprzedazy manager unavailable");
@@ -229,8 +233,9 @@ public class DocumentTools(ISferaService sferaService, ILogger<DocumentTools> lo
                 using var faktura = dokumentySprzedazy.UtworzFaktureSprzedazy();
                 dynamic dane = faktura.Dane;
 
-                // Set customer
-                SetCustomer(faktura, customerId, customerNip);
+                // The buyer as the REST FS sets it (PodmiotyDokumentu.UstawNabywceWedlugId); refused: nothing is saved.
+                var buyerRefused = AssignCustomer(customerId, customer, () => faktura.PodmiotyDokumentu.UstawNabywceWedlugId(customer.Id));
+                if (buyerRefused != null) return McpToolHelper.Error("Sales invoice not created", buyerRefused);
 
                 // Set notes
                 if (!string.IsNullOrEmpty(notes))
@@ -383,6 +388,9 @@ public class DocumentTools(ISferaService sferaService, ILogger<DocumentTools> lo
         {
             return await sferaService.ExecuteWithLockAsync(() =>
             {
+                var customer = ResolveCustomer(customerId, customerNip, out var customerError);
+                if (customer == null) return McpToolHelper.Error("Customer order not created; nothing was saved", customerError);
+
                 var zamowieniaManager = sferaService.GetManager("ZamowieniaOdKlientow");
                 if (zamowieniaManager == null)
                     return McpToolHelper.Error("ZamowieniaOdKlientow manager unavailable");
@@ -390,8 +398,9 @@ public class DocumentTools(ISferaService sferaService, ILogger<DocumentTools> lo
                 using var zamowienie = zamowieniaManager.Utworz();
                 dynamic dane = zamowienie.Dane;
 
-                // Set customer
-                SetCustomer(zamowienie, customerId, customerNip);
+                // The customer as POST /api/orders sets it (Dokument.Podmiot); refused: nothing is saved.
+                var customerRefused = AssignCustomer(customerId, customer, () => dane.Podmiot = customer);
+                if (customerRefused != null) return McpToolHelper.Error("Customer order not created", customerRefused);
 
                 if (!string.IsNullOrEmpty(notes))
                 {
@@ -462,51 +471,43 @@ public class DocumentTools(ISferaService sferaService, ILogger<DocumentTools> lo
         };
     }
 
-    private void SetCustomer(dynamic document, int? customerId, string? customerNip)
+    /// <summary>
+    /// The customer of an MCP document, resolved before the document is created, as the REST endpoints resolve it
+    /// (<see cref="CustomerReader.ContractorByIdOrNip"/>): by id, else by NIP normalised on both sides; several cards with
+    /// the NIP give the active one, else a refusal naming them. With both, the id's card must hold that NIP. Null with
+    /// <paramref name="error"/> when there is none.
+    /// </summary>
+    private Podmiot? ResolveCustomer(int? customerId, string? customerNip, out string error)
+    {
+        var errors = new List<string>();
+        var customer = CustomerReader.ContractorByIdOrNip(sferaService.GetSfera(), customerId, customerNip, "customerId", "customerNip", errors);
+        if (customer != null && customerId.HasValue
+            && CustomerNipRules.IdNipMismatchMessage("customerNip", customer.Id, customer.NIP, customerNip) is { } mismatch)
+        {
+            errors.Add(mismatch);
+            customer = null;
+        }
+
+        error = errors.Count > 0 ? string.Join("; ", errors) : "Provide either customerId or customerNip";
+        return customer;
+    }
+
+    /// <summary>
+    /// Puts the resolved customer on the document; Nexo's refusal (an inactive card, a card blocked for documents) is
+    /// returned instead of saving the document without its customer.
+    /// </summary>
+    private string? AssignCustomer(int? customerId, Podmiot customer, Action assign)
     {
         try
         {
-            if (!string.IsNullOrEmpty(customerNip))
-            {
-                try
-                {
-                    document.PodmiotyDokumentu.UstawNabywceWedlugNIP(customerNip);
-                    return;
-                }
-                catch { }
-            }
-
-            if (customerId.HasValue)
-            {
-                var podmiotyManager = sferaService.GetManager("Podmioty");
-                if (podmiotyManager != null)
-                {
-                    foreach (var p in DynamicPropertyHelper.SafeGetAll((object)podmiotyManager))
-                    {
-                        if (DynamicPropertyHelper.GetId(p) == customerId.Value)
-                        {
-                            var symbol = DynamicPropertyHelper.GetString(p, "Sygnatura")
-                                ?? DynamicPropertyHelper.GetString(DynamicPropertyHelper.GetProperty(p, "Sygnatura"), "PelnaSygnatura")
-                                ?? DynamicPropertyHelper.GetString(p, "Symbol");
-
-                            if (!string.IsNullOrEmpty(symbol))
-                            {
-                                try
-                                {
-                                    document.PodmiotyDokumentu.UstawNabywceWedlugSymbolu(symbol);
-                                    return;
-                                }
-                                catch { }
-                            }
-                            break;
-                        }
-                    }
-                }
-            }
+            assign();
+            return null;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            logger.LogWarning(ex, "MCP SetCustomer failed");
+            var refused = CustomerNipRules.RefusedOnDocumentMessage(customerId.HasValue ? "customerId" : "customerNip", customer.Id, ex.Message);
+            logger.LogWarning(ex, "MCP {Refusal}", refused);
+            return refused;
         }
     }
 

@@ -122,7 +122,8 @@ Adding a line in a chosen unit: `IPozycjeDokumentu.Dodaj(Asortyment, decimal ilo
 changing later: `ZmienJednostkePozycji(PozycjaDokumentu, JednostkaMiaryAsortymentu, bool zaokraglijIlosc, OperacjaPrzeliczeniaCenyPoZmianieJednostki?)`.
 
 ## Podmiot (contractor)
-Read in `Helpers/CustomerReader.cs`.
+Read in `Helpers/CustomerReader.cs`; the card fields of `PUT`/`POST /api/customers` are written in
+`Helpers/CustomerCardFieldWriter.cs` (members and Nexo's rules: `docs/BRIDGE-EDIT-CAPABILITIES.md` §3.3).
 - Identity: `Id`, `Sygnatura.PelnaSygnatura` (the symbol), `NazwaSkrocona`, `NIP`, `NIPSformatowany`, `NIPUE`, `SUN`,
   `Typ` (`TypObiektu`: **Firma = 2, Osoba = 1**), `Podtyp`, `Kontrahent`, `RodzajKontrahenta`, `Aktywny`, `Jednorazowy`,
   `StatusKlienta`, `Naglowek`.
@@ -137,7 +138,12 @@ Read in `Helpers/CustomerReader.cs`.
   `LimitPonizejWartosci`, `LimitPowyzejWartosci`) + `...Aktywny`, `WalutaLimitow`, `ZezwalajNaKredytKupiecki`,
   `MaksymalnyTerminPlatnosciKredytu`, `MaksymalnaLiczbaNiesplaconychDok`, `MaksymalnyLiczbaDniSpoznien`,
   `TerminPlatnosciSprzedaz/Zakup`, `DzienTerminuPlatnosciSprzedaz/Zakup`, `RachunekPodstawowy`/`Rachunki[]`
-  (`RachunekBankowy`: `Numer`, `PodmiotBankowy` = the bank, `Aktywny`).
+  (`RachunekBankowy`: `Numer`, `NumerBezSeparatorow` (Nexo derives it from `Numer`; setting it throws), `PodmiotBankowy`
+  = the bank, `Aktywny`, `Waluta`, `Nazwa`, `WlascicielPodstawowego` = the inverse of `RachunekPodstawowy`). Adding one:
+  `PodmiotBO.DodajRachunekBankowy(numer, nazwa)` is public on the implementation only, not on `IPodmiot`.
+- VAT and other flags: `PodatnikUE`, `ZawszeStosujNIPUE`, `VatPodlegaOdliczeniu`, `ProducentRolny`,
+  `UczestnikProgramuLojalnosciowego`, `Uwagi` (256), `BlokadaObslugiKlienta` (byte?, the sales block after the credit
+  limit). `SUN` is read-only outside `IPodmiot.SynchronizujSUN`.
 - Consents and blocks: `PrzetwarzanieDanychOsobowych`, `PrzetwarzanieWCelachMarketingowych`,
   `PrzetwarzanieDrogaElektroniczna`, `Zgody[]`, `BlokadaWystawianiaDokumentow`, `WyswietlajKomunikat`, `TekstKomunikatu`.
 
