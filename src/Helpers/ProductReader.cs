@@ -50,6 +50,7 @@ public static class ProductReader
         public string? GroupName { get; set; }
         public int? KindId { get; set; }
         public int? ModelId { get; set; }
+        public string? ModelSignature { get; set; }
         public DateTimeOffset? CreatedAt { get; set; }
         public DateTimeOffset? ModifiedAt { get; set; }
     }
@@ -96,17 +97,7 @@ public static class ProductReader
             dto.VatRateSalesId = SdkMember.Read<Guid?>(() => salesVat.Id, null)?.ToString();
         }
 
-        var rodzaj = SdkMember.Read(() => asortyment.Rodzaj, null);
-        if (rodzaj != null)
-        {
-            var kind = KindOf(rodzaj);
-            dto.Type = kind.Type;
-            dto.KindName = kind.Name;
-        }
-
-        var model = SdkMember.Read(() => asortyment.Model, null);
-        dto.ModelId = model == null ? null : SdkMember.Read<int?>(() => model.Id, null);
-        dto.IsVariant = model != null;
+        EnrichNavigations(dto, asortyment);
         dto.VariantProperties = VariantProperties(asortyment);
         dto.Suppliers = Suppliers(asortyment);
 
@@ -118,6 +109,42 @@ public static class ProductReader
         }
 
         EnrichUnits(dto.Units, asortyment);
+    }
+
+    /// <summary>
+    /// Model, group, kind and linked cards through the typed navigations of <c>Asortyment</c>. The dynamic mapper read them
+    /// under database column names (<c>Model_Id</c>, <c>Grupa_Id</c>, <c>Rodzaj_Id</c>, <c>FlagaWlasna_Id</c>,
+    /// <c>AsortymentPowiazany_Id</c>, <c>UslugaRec_Id</c>, <c>Fundusz_Id</c>), which are not members of <c>Asortyment</c>.
+    /// </summary>
+    private static void EnrichNavigations(ProductDto dto, Asortyment asortyment)
+    {
+        var model = SdkMember.Read(() => asortyment.Model, null);
+        dto.ModelId = model == null ? null : SdkMember.Read<int?>(() => model.Id, null);
+        dto.ModelSignature = model == null ? null : SdkMember.Text(() => model.Sygnatura == null ? null : model.Sygnatura.PelnaSygnatura);
+        dto.IsVariant = model != null;
+
+        var group = SdkMember.Read(() => asortyment.Grupa, null);
+        dto.GroupId = group == null ? null : SdkMember.Read<int?>(() => group.Id, null);
+        dto.GroupName = group == null ? null : SdkMember.Read<string?>(() => group.Nazwa, null);
+
+        var rodzaj = SdkMember.Read(() => asortyment.Rodzaj, null);
+        var kind = rodzaj == null ? null : KindOf(rodzaj);
+        dto.Type = kind?.Type ?? ProductType.Goods;
+        dto.KindName = kind?.Name;
+
+        dto.AdditionalFeeProductId = SdkMember.Read(() => asortyment.AsortymentId, null);
+        dto.CustomFlagId = SdkMember.Read(() => asortyment.FlagaWlasna == null ? (int?)null : asortyment.FlagaWlasna.Id, null);
+        dto.RelatedProductId = SdkMember.Read(() => asortyment.AsortymentPowiazany == null ? (int?)null : asortyment.AsortymentPowiazany.Id, null);
+        dto.RecServiceId = SdkMember.Read(() => asortyment.UslugaRec == null ? (int?)null : asortyment.UslugaRec.Id, null);
+        dto.FundId = SdkMember.Read(() => asortyment.Fundusz == null ? (int?)null : asortyment.Fundusz.Id, null);
+    }
+
+    /// <summary>True when the product kind (<c>Asortyment.Rodzaj</c>) is a kit (<c>CzyKomplet</c>).</summary>
+    public static bool IsKit(object entity)
+    {
+        if (entity is not Asortyment asortyment) return false;
+        var rodzaj = SdkMember.Read(() => asortyment.Rodzaj, null);
+        return rodzaj != null && KindOf(rodzaj).Type == ProductType.Set;
     }
 
     /// <summary>Value of each property of a variant (<c>Asortyment.WlasciwosciAsortymentu</c>), in model order.</summary>
@@ -162,9 +189,10 @@ public static class ProductReader
             .ToDictionary(r => r.Id, KindOf);
 
     /// <summary>
-    /// The API type of a Nexo kind through the SDK kind checks (<c>CzyKomplet</c>, <c>CzyUsluga</c>, <c>CzyTowar</c>).
-    /// Kinds that are none of them (returnable packaging, additional fees) are reported as Goods, as before; the Nexo name
-    /// tells them apart.
+    /// The API type of a Nexo kind through the SDK kind checks: <c>CzyKomplet</c> (<c>Podrodzaj</c> 2) is a set,
+    /// <c>CzyUsluga</c> (no stock, not an additional fee) a service. Everything else is reported as Goods: goods
+    /// (<c>CzyTowar</c>, <c>Podrodzaj</c> 0) and, as before, returnable packaging and additional fees; the Nexo name tells
+    /// them apart.
     /// </summary>
     public static Kind KindOf(RodzajAsortymentu rodzaj)
     {
@@ -236,6 +264,7 @@ public static class ProductReader
                 GroupName = a.Grupa == null ? null : a.Grupa.Nazwa,
                 KindId = a.Rodzaj == null ? (int?)null : a.Rodzaj.Id,
                 ModelId = a.Model == null ? (int?)null : a.Model.Id,
+                ModelSignature = a.Model == null ? null : a.Model.Sygnatura.PelnaSygnatura,
                 CreatedAt = a.Naglowek == null ? (DateTimeOffset?)null : a.Naglowek.Utworzono,
                 ModifiedAt = a.Naglowek == null ? (DateTimeOffset?)null : a.Naglowek.Zmieniono,
             })
@@ -257,6 +286,7 @@ public static class ProductReader
             Type = kind?.Type ?? ProductType.Goods,
             KindName = kind?.Name,
             ModelId = row.ModelId,
+            ModelSignature = SdkMember.Text(() => row.ModelSignature),
             IsVariant = row.ModelId.HasValue,
             CreatedAt = row.CreatedAt,
             ModifiedAt = row.ModifiedAt,

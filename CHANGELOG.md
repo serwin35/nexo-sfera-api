@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-10) - product model, group, kind and linked cards through typed members (COD-1261)
+- `GET /api/products/{id}`, `/by-symbol`, `/by-ean`, `POST /api/products` and `PUT /api/products/{id}` read the model,
+  group, kind, custom flag, fund and linked cards only through the typed navigations (`Asortyment.Model`, `Grupa`,
+  `Rodzaj`, `FlagaWlasna`, `Fundusz`, `AsortymentPowiazany`, `UslugaRec`). The dynamic mapper still read them as database
+  columns (`Model_Id`, `Grupa_Id`, `Rodzaj_Id`, `FlagaWlasna_Id`, `Fundusz_Id`, `AsortymentPowiazany_Id`, `UslugaRec_Id`),
+  which are not members of `Asortyment`: `customFlagId`, `relatedProductId`, `recServiceId` and `fundId` were always
+  `null`.
+- The kit check (`ProductReader.IsKit`: detail `isKit`/`components`, `POST /api/products/{id}/components`) uses the typed
+  `CzyKomplet()`, without reflection and without the `Rodzaj_Id == 2` fallback.
+
+### Changed (2026-12-10) - product detail (COD-1261)
+- Breaking: `parentProductId` is renamed `additionalFeeProductId`. It always held `Asortyment.AsortymentId`, the linked
+  additional fee card, never a parent; a variant points at its model through `modelId`.
+
+### Added (2026-12-10) - product list and detail (COD-1261)
+- `modelSignature` (`Model.Sygnatura.PelnaSygnatura`).
+
 ### Added (2026-12-10) - line-level links and deliveries of a document (`GET /api/documents/{id}/line-links`)
 - Read only. Per line of a saved document: the lines of other documents it realizes (`realizes`,
   `PozycjaDokumentu.PozycjeRealizowane`) and that realize it (`realizedBy`, `PozycjeRealizujace`), each

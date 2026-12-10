@@ -712,7 +712,12 @@ curl -X POST http://localhost:5000/api/assembly/from-order-line -H "Content-Type
 - `GET /api/products?modifiedSince=2026-10-22T00:00:00%2B02:00&sortBy=modified_asc`: tylko towary ze zmienioną kartoteką
   (`Naglowek.Zmieniono`) od podanego czasu. Ceny w cennikach, stany i przeniesienie do kosza nie zmieniają kartoteki, więc
   okresowy pełny przelot listy zostaje. Lista i szczegóły mają `type` (z rodzaju nexo; filtr `type` działa), `kindName`,
-  `isVariant`, `modelId` (id karty modelu `Asortyment.Model`), `createdAt`, `modifiedAt`.
+  `isVariant`, `modelId` (id karty modelu `Asortyment.Model`), `modelSignature` (`Model.Sygnatura.PelnaSygnatura`),
+  `groupId`, `createdAt`, `modifiedAt`.
+- Szczegóły towaru: `additionalFeeProductId` to karta powiązanej opłaty dodatkowej (`Asortyment.AsortymentId`). Wcześniej
+  to samo pole nazywało się `parentProductId`, choć nie jest rodzicem; wariant wskazuje model przez `modelId`.
+  `customFlagId`, `relatedProductId`, `recServiceId`, `fundId` czytają nawigacje `FlagaWlasna`, `AsortymentPowiazany`,
+  `UslugaRec`, `Fundusz` (wcześniej zawsze `null`).
 - `POST /api/payments/*` z niepustym `documentIdsToSettle` → `400`. BP/BW rozliczają dokumenty przez `settlements`
   (niżej), KP/KW nie rozliczają.
 - Cache danych SDK między żądaniami tylko przez `ISferaService.GetTenantState` (per baza + operator + magazyn + oddział).

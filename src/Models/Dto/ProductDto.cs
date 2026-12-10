@@ -19,7 +19,10 @@ public class ProductListItemDto
     public string? KindName { get; set; }
     /// <summary>True for a variant of a product model (<c>Asortyment.Model</c> is set).</summary>
     public bool IsVariant { get; set; }
+    /// <summary>Id of the product model (<c>Asortyment.Model.Id</c>); null for a card outside a model.</summary>
     public int? ModelId { get; set; }
+    /// <summary>Signature of the product model (<c>Model.Sygnatura.PelnaSygnatura</c>), e.g. DMSUDKP03820.</summary>
+    public string? ModelSignature { get; set; }
     /// <summary>Card creation time (<c>Asortyment.Naglowek.Utworzono</c>).</summary>
     public DateTimeOffset? CreatedAt { get; set; }
     /// <summary>
@@ -57,8 +60,11 @@ public class ProductDto
     public string? VariantOriginalName { get; set; }
     public string? VariantOriginalDescription { get; set; }
     public int? VariantNumber { get; set; }
-    public int? ParentProductId { get; set; }
+    /// <summary>Id of the product model (<c>Asortyment.Model.Id</c>); null for a card outside a model.</summary>
     public int? ModelId { get; set; }
+    /// <summary>Signature of the product model (<c>Model.Sygnatura.PelnaSygnatura</c>), e.g. DMSUDKP03820.</summary>
+    public string? ModelSignature { get; set; }
+    /// <summary>True for a variant of a product model (<c>Asortyment.Model</c> is set).</summary>
     public bool IsVariant { get; set; }
     /// <summary>Value of each model property on a variant, in model order (e.g. Kolor: Czarny, Rozmiar: S). Empty otherwise.</summary>
     public List<ProductVariantPropertyDto> VariantProperties { get; set; } = new();
@@ -68,7 +74,9 @@ public class ProductDto
     public List<ProductSupplierDto> Suppliers { get; set; } = new();
 
     // Type and classification
+    /// <summary>Product kind (<c>Asortyment.Rodzaj</c>); kinds other than goods, service and set are reported as Goods.</summary>
     public ProductType Type { get; set; }
+    /// <summary>Product group (<c>Asortyment.Grupa.Id</c>).</summary>
     public int? GroupId { get; set; }
     public string? GroupName { get; set; }
 
@@ -126,6 +134,7 @@ public class ProductDto
     public bool IsOpenPrice { get; set; }
     public bool RequiresWeighing { get; set; }
     public int? Markers { get; set; }
+    /// <summary>Custom flag of the card (<c>Asortyment.FlagaWlasna.Id</c>).</summary>
     public int? CustomFlagId { get; set; }
 
     // Sales channels
@@ -150,6 +159,11 @@ public class ProductDto
 
     // Additional fees and taxes
     public int? AdditionalFeeType { get; set; }
+    /// <summary>
+    /// Card of the additional fee linked to this product (<c>Asortyment.AsortymentId</c>, navigation <c>PowiazanaOplata</c>).
+    /// Not a parent product: variants point at their model through <see cref="ModelId"/>.
+    /// </summary>
+    public int? AdditionalFeeProductId { get; set; }
     public int? SplitPayment { get; set; }
     public int? JpkVatGroup { get; set; }
     public bool SugarTax { get; set; }
@@ -181,8 +195,11 @@ public class ProductDto
     public string? Notes { get; set; }
 
     // Related entities
+    /// <summary>Card added together with this one (<c>Asortyment.AsortymentPowiazany.Id</c>).</summary>
     public int? RelatedProductId { get; set; }
+    /// <summary>Recycling service card (<c>Asortyment.UslugaRec.Id</c>).</summary>
     public int? RecServiceId { get; set; }
+    /// <summary>Promotion fund (<c>Asortyment.Fundusz.Id</c>).</summary>
     public int? FundId { get; set; }
     public int? IntegrationAccountId { get; set; }
     public string? SubstitutesGroup { get; set; }

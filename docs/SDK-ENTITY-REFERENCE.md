@@ -86,11 +86,18 @@ Other verified members: `Symbol`, `Nazwa`, `Opis`, `PKWiU`, `KodCN`, `CenaEwiden
 (`StawkaVat`: `Id` Guid, `Symbol`, `Stawka` 0-1), `PoziomCen`, `Grupa`, `IsInRecycleBin`, `Naglowek`, `StanyMagazynowe[]`
 (`StanMagazynowy`: `Magazyn_Id`, `IloscDostepna`, `IloscZarezerwowanaIlosciowo`, `IloscZarezerwowanaDostawowo`,
 `IloscZadysponowana`), `RezerwacjeIlosciowe[]`, `IlosciDoRealizacji[]`, `OkresObowiazywania` ("for future use").
+Links (COD-1261): `Model` (`Model`: `Id`, `Nazwa`, `Sygnatura.PelnaSygnatura`), `Grupa` (`GrupaAsortymentu`), `Rodzaj`
+(`RodzajAsortymentu`: `StanyMagazynowe`, `DodatkowaOplata`, `Podrodzaj` int?; `CzyKomplet()` = `Podrodzaj` 2,
+`CzyTowar()` = 0, `CzyUsluga()` = no stock and not an additional fee), `FlagaWlasna`, `Fundusz` (`FunduszPromocji`),
+`AsortymentPowiazany` and `UslugaRec` (both `Asortyment`), `AsortymentId` (int?, non-public setter: the linked additional
+fee, navigation `PowiazanaOplata`; not a parent).
 
 **Do not exist on Asortyment:** `EAN`, `KodEan`, `Aktywny`, `CzyZablokowany`, `CenaNetto`, `CenaBrutto`, `Masa`, `Waga`,
 `Objetosc` (both on the unit), `PKWIU` (it is `PKWiU`), `StawkaVatSprzedazy` (it is `StawkaVatSprzedaz`), `NazwaPelna`,
 `JestHandlowy`, `JestMagazynowy`, `StanMinimalny`/`StanMaksymalny` (business object methods
-`IAsortyment.StanMinimalny(Magazyn)` / `StanOptymalny(Magazyn)`). Read in `Helpers/ProductReader.cs`.
+`IAsortyment.StanMinimalny(Magazyn)` / `StanOptymalny(Magazyn)`), and the column names `Model_Id`, `Grupa_Id`,
+`Rodzaj_Id`, `FlagaWlasna_Id`, `Fundusz_Id`, `AsortymentPowiazany_Id`, `UslugaRec_Id` (use the navigations above).
+Read in `Helpers/ProductReader.cs`.
 
 **Activity:** there is no active flag. `IDane.Nieaktywne()` returns recycled ("skasowane") objects, `Wszystkie()` never
 does; a product is inactive only when `IsInRecycleBin`. Sales prices are not on the product: see price lists below.
