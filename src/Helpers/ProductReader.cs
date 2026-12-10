@@ -50,6 +50,7 @@ public static class ProductReader
         public string? GroupName { get; set; }
         public int? KindId { get; set; }
         public int? ModelId { get; set; }
+        public string? ModelSignature { get; set; }
         public DateTimeOffset? CreatedAt { get; set; }
         public DateTimeOffset? ModifiedAt { get; set; }
     }
@@ -57,7 +58,11 @@ public static class ProductReader
     /// <summary>Overwrites the fields of a <see cref="ProductDto"/> built by the dynamic mapper with the real SDK members.</summary>
     public static void Enrich(ProductDto dto, object entity)
     {
-        if (entity is not Asortyment asortyment) return;
+        if (entity is not Asortyment asortyment)
+        {
+            // The mapper no longer reads model, group and kind itself; a card it cannot type would come back without them.
+            throw new ArgumentException($"A product card must be an Asortyment, got {entity?.GetType().Name ?? "null"}.", nameof(entity));
+        }
 
         var baseUnit = SdkMember.Read(() => asortyment.PodstawowaJednostkaMiaryAsortymentu, null);
         var units = ProductUnits(asortyment);
@@ -96,17 +101,7 @@ public static class ProductReader
             dto.VatRateSalesId = SdkMember.Read<Guid?>(() => salesVat.Id, null)?.ToString();
         }
 
-        var rodzaj = SdkMember.Read(() => asortyment.Rodzaj, null);
-        if (rodzaj != null)
-        {
-            var kind = KindOf(rodzaj);
-            dto.Type = kind.Type;
-            dto.KindName = kind.Name;
-        }
-
-        var model = SdkMember.Read(() => asortyment.Model, null);
-        dto.ModelId = model == null ? null : SdkMember.Read<int?>(() => model.Id, null);
-        dto.IsVariant = model != null;
+        EnrichLinks(dto, asortyment);
         dto.VariantProperties = VariantProperties(asortyment);
         dto.Suppliers = Suppliers(asortyment);
 
@@ -119,6 +114,40 @@ public static class ProductReader
 
         EnrichUnits(dto.Units, asortyment);
     }
+
+    /// <summary>
+    /// Model, group, kind and linked cards of a product through the typed navigation properties. The dynamic mapper read
+    /// them under database column names (<c>Model_Id</c>, <c>Grupa_Id</c>, <c>Rodzaj_Id</c>, <c>FlagaWlasna_Id</c>,
+    /// <c>AsortymentPowiazany_Id</c>, <c>UslugaRec_Id</c>, <c>Fundusz_Id</c>) that are not members of <c>Asortyment</c>, so
+    /// they always came back empty. Clients overwrite their copy of the model, the variant flag and the group with these
+    /// fields, so a failed read fails the request instead of reporting a card without a model or group.
+    /// </summary>
+    public static void EnrichLinks(ProductDto dto, Asortyment asortyment)
+    {
+        var model = asortyment.Model;
+        dto.ModelId = model?.Id;
+        dto.ModelSignature = model == null ? null : Trimmed(model.Sygnatura?.PelnaSygnatura);
+        dto.IsVariant = model != null;
+
+        var group = asortyment.Grupa;
+        dto.GroupId = group?.Id;
+        dto.GroupName = group?.Nazwa;
+
+        var rodzaj = asortyment.Rodzaj;
+        var kind = rodzaj == null ? null : KindOf(rodzaj);
+        dto.Type = kind?.Type ?? ProductType.Goods;
+        dto.KindName = kind?.Name;
+
+        dto.AdditionalFeeProductId = asortyment.AsortymentId;
+        dto.CustomFlagId = asortyment.FlagaWlasna?.Id;
+        dto.RelatedProductId = asortyment.AsortymentPowiazany?.Id;
+        dto.RecServiceId = asortyment.UslugaRec?.Id;
+        dto.FundId = asortyment.Fundusz?.Id;
+    }
+
+    /// <summary>True when the product kind (<c>Asortyment.Rodzaj</c>) is a kit (<c>CzyKomplet</c>).</summary>
+    public static bool IsKit(object entity) =>
+        entity is Asortyment asortyment && asortyment.Rodzaj != null && KindOf(asortyment.Rodzaj).Type == ProductType.Set;
 
     /// <summary>Value of each property of a variant (<c>Asortyment.WlasciwosciAsortymentu</c>), in model order.</summary>
     public static List<ProductVariantPropertyDto> VariantProperties(Asortyment asortyment) =>
@@ -236,6 +265,7 @@ public static class ProductReader
                 GroupName = a.Grupa == null ? null : a.Grupa.Nazwa,
                 KindId = a.Rodzaj == null ? (int?)null : a.Rodzaj.Id,
                 ModelId = a.Model == null ? (int?)null : a.Model.Id,
+                ModelSignature = a.Model == null ? null : a.Model.Sygnatura.PelnaSygnatura,
                 CreatedAt = a.Naglowek == null ? (DateTimeOffset?)null : a.Naglowek.Utworzono,
                 ModifiedAt = a.Naglowek == null ? (DateTimeOffset?)null : a.Naglowek.Zmieniono,
             })
@@ -257,6 +287,7 @@ public static class ProductReader
             Type = kind?.Type ?? ProductType.Goods,
             KindName = kind?.Name,
             ModelId = row.ModelId,
+            ModelSignature = Trimmed(row.ModelSignature),
             IsVariant = row.ModelId.HasValue,
             CreatedAt = row.CreatedAt,
             ModifiedAt = row.ModifiedAt,
@@ -406,6 +437,8 @@ public static class ProductReader
         var factor = KilogramsPer(massUnitSymbol);
         return factor == null ? null : mass.Value * factor.Value;
     }
+
+    private static string? Trimmed(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     private static List<JednostkaMiaryAsortymentu> ProductUnits(Asortyment asortyment) =>
         SdkMember.Read(() => asortyment.JednostkiMiar?.Where(u => u != null).ToList(), null) ?? new List<JednostkaMiaryAsortymentu>();

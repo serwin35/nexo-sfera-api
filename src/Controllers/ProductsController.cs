@@ -1096,7 +1096,7 @@ public class ProductsController : ControllerBase
                     return (statusCode: 404, data: (List<ProductComponentDto>?)null, error: (string?)$"Product with ID {id} not found", errors: (List<string>?)null);
                 }
 
-                if (!IsKitProduct(asortyment))
+                if (!ProductReader.IsKit((object)asortyment))
                 {
                     return (statusCode: 400, data: (List<ProductComponentDto>?)null, error: (string?)$"Product {id} is not a kit (komplet); components can only be added to kits", errors: (List<string>?)null);
                 }
@@ -1383,35 +1383,6 @@ public class ProductsController : ControllerBase
         return null;
     }
 
-    /// <summary>
-    /// Determines whether the product kind (Asortyment.Rodzaj — a RodzajAsortymentu dictionary entity, not an enum)
-    /// is a kit. Uses the SDK extension RodzajeAsortymentowExtensions.CzyKomplet via reflection (extension methods
-    /// cannot be dispatched dynamically) and falls back to Rodzaj_Id == 2 (komplet, see ProductType.Set).
-    /// </summary>
-    private static bool IsKitProduct(dynamic asortyment)
-    {
-        var rodzaj = DynamicPropertyHelper.GetProperty(asortyment, "Rodzaj");
-        if (rodzaj != null)
-        {
-            try
-            {
-                var extensions = Type.GetType("InsERT.Moria.ModelDanych.RodzajeAsortymentowExtensions, InsERT.Moria.API");
-                var czyKomplet = extensions?.GetMethod("CzyKomplet");
-                if (czyKomplet != null)
-                {
-                    object? kitFlag = czyKomplet.Invoke(null, new object[] { rodzaj });
-                    if (kitFlag is bool isKit) return isKit;
-                }
-            }
-            catch
-            {
-                // Fall back to the numeric kind below.
-            }
-        }
-
-        return DynamicPropertyHelper.GetNullableInt(asortyment, "Rodzaj_Id") == (int)ProductType.Set;
-    }
-
     private static ProductDto MapToDto(dynamic asortyment) => MapToDtoAs<ProductDto>((object)asortyment);
 
     private static T MapToDtoAs<T>(object entity) where T : ProductDto, new()
@@ -1434,11 +1405,6 @@ public class ProductsController : ControllerBase
             VariantOriginalName = DynamicPropertyHelper.GetString(asortyment, "OryginalnaNazwaWariantu"),
             VariantOriginalDescription = DynamicPropertyHelper.GetString(asortyment, "OryginalnyOpisWariantu"),
             VariantNumber = DynamicPropertyHelper.GetNullableInt(asortyment, "LpWariantu"),
-            ParentProductId = DynamicPropertyHelper.GetNullableInt(asortyment, "AsortymentId"),
-            ModelId = DynamicPropertyHelper.GetNullableInt(asortyment, "Model_Id"),
-
-            // Type and classification
-            Type = (ProductType)(DynamicPropertyHelper.GetNullableInt(asortyment, "Rodzaj_Id") ?? 0),
 
             // Units
             SaleUnit = DynamicPropertyHelper.GetString(asortyment, "JednostkaSprzedazy", "Symbol"),
@@ -1471,7 +1437,6 @@ public class ProductsController : ControllerBase
             IsOpenPrice = DynamicPropertyHelper.GetBool(asortyment, "OtwartaCena"),
             RequiresWeighing = DynamicPropertyHelper.GetBool(asortyment, "PrzeznaczonyDoWazenia"),
             Markers = DynamicPropertyHelper.GetNullableInt(asortyment, "Znaczniki"),
-            CustomFlagId = DynamicPropertyHelper.GetNullableInt(asortyment, "FlagaWlasna_Id"),
 
             // Sales channels
             EcommerceEnabled = DynamicPropertyHelper.GetBool(asortyment, "SklepInternetowy"),
@@ -1525,21 +1490,15 @@ public class ProductsController : ControllerBase
             WebsiteUrl = DynamicPropertyHelper.GetString(asortyment, "StronaWWW"),
             Notes = DynamicPropertyHelper.GetString(asortyment, "Uwagi"),
 
-            // Related entities
-            RelatedProductId = DynamicPropertyHelper.GetNullableInt(asortyment, "AsortymentPowiazany_Id"),
-            RecServiceId = DynamicPropertyHelper.GetNullableInt(asortyment, "UslugaRec_Id"),
-            FundId = DynamicPropertyHelper.GetNullableInt(asortyment, "Fundusz_Id"),
+            // Related entities (linked cards, custom flag and fund: ProductReader.EnrichLinks below)
             IntegrationAccountId = DynamicPropertyHelper.GetNullableInt(asortyment, "KontoIntegracjiId")
         };
-
-        // Determine if this is a variant
-        dto.IsVariant = dto.ModelId != null;
 
         // Units of measure with conversions to the base unit (e.g. thread spool "szt" = 5000 "m").
         dto.Units = MapUnits(asortyment);
 
         // Kit (komplet) composition — components are only meaningful for kits.
-        bool isKit = IsKitProduct(asortyment);
+        bool isKit = ProductReader.IsKit(entity);
         dto.IsKit = isKit;
         if (isKit)
         {
@@ -1565,15 +1524,6 @@ public class ProductsController : ControllerBase
         if (waluta != null)
         {
             dto.CurrencyId = DynamicPropertyHelper.GetProperty(waluta, "Id")?.ToString();
-        }
-
-        // Try to get group name from Grupa navigation property
-        // Asortyment has no Grupa_Id member; the id comes from the Grupa navigation.
-        var grupa = DynamicPropertyHelper.GetProperty(asortyment, "Grupa");
-        if (grupa != null)
-        {
-            dto.GroupId = DynamicPropertyHelper.GetId(grupa);
-            dto.GroupName = DynamicPropertyHelper.GetString(grupa, "Nazwa");
         }
 
         // Try to get substitutes group GUID
@@ -1603,8 +1553,8 @@ public class ProductsController : ControllerBase
             });
         }
 
-        // EAN/barcodes, active flag, PKWiU, base unit weight/volume, unit symbols and sales VAT from the real SDK members
-        // (the dynamic names above for these fields do not exist on Asortyment).
+        // EAN/barcodes, active flag, PKWiU, base unit weight/volume, unit symbols, sales VAT, model, group, kind and linked
+        // cards from the real SDK members (the dynamic names above for these fields do not exist on Asortyment).
         ProductReader.Enrich(dto, (object)asortyment);
 
         return dto;

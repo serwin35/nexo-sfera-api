@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-10) - product model, group, kind and linked cards through typed members (COD-1261)
+- `GET /api/products/{id}`, `/by-symbol`, `/by-ean`, `POST /api/products` and `PUT /api/products/{id}` read the model,
+  group, kind, custom flag, fund and linked cards only through the typed navigations (`Asortyment.Model`, `Grupa`,
+  `Rodzaj`, `FlagaWlasna`, `Fundusz`, `AsortymentPowiazany`, `UslugaRec`). The dynamic mapper still read them as database
+  columns (`Model_Id`, `Grupa_Id`, `Rodzaj_Id`, `FlagaWlasna_Id`, `Fundusz_Id`, `AsortymentPowiazany_Id`, `UslugaRec_Id`),
+  which are not members of `Asortyment`: `customFlagId`, `relatedProductId`, `recServiceId` and `fundId` were always
+  `null`. A failed read of model, group or kind fails the request instead of answering "no model" or "goods".
+- Breaking: `parentProductId` is renamed `additionalFeeProductId`. It always held `Asortyment.AsortymentId`, the linked
+  additional fee card, never a parent; a variant points at its model through `modelId`.
+- New `modelSignature` (`Model.Sygnatura.PelnaSygnatura`) on the product list and detail.
+- The kit check (`ProductReader.IsKit`, used by `POST /api/products/{id}/components`) calls `CzyKomplet()` directly,
+  without reflection and without the `Rodzaj_Id == 2` fallback.
+
 ### Changed (2026-12-09) - `PUT /api/documents/{id}/dates`, third review
 - Settlement: with `dueDate`, a saved settlement due date (`Rozrachunek.TerminPlatnosci`) that differs from the saved
   payment's goes into `notKept` (500). Before the save, `after.settlementDueDate` keeps the old value with
