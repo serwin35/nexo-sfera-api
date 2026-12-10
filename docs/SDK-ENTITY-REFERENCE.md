@@ -72,6 +72,7 @@ fields through a typed helper (`Helpers/*Reader.cs`): a wrong member name is the
 | Warehouse | `Magazyn`, `MagazynId` |
 | Order state | `StanRealizacjiZamowienia` (ZK lines): `ZrealizowanaIlosc` (**base unit**; SDK sample: open = `IloscWJednostceBazowej - ZrealizowanaIlosc`), `ZrealizowanaIloscZeSkutkiem`, `ProcentowyStanRealizacji` (**fraction**, samples test `< 1m`), `DataOstatniejRealizacji`, `NumeryDokumentowRealizujacych` (text), `SkompletowanaIlosc`, `StanGotowosci`; `IloscDoRealizacji` (entity): `PozostalaIlosc` (left to realize), `BlokujRealizacje`, `TypDokumentuRealizowanego`; `PozycjeRealizowane`, `PozycjeRealizujace` |
 | Reservation | `Rezerwacja` (entity): `Ilosc` and `IloscZrealizowana` (both in the **stock unit**; open = difference), `Ilosciowa` (true = stock, false = deliveries), `Termin` (expiry), `Asortyment`; `RezerwacjaIlosciowa` (bool), `RezerwacjaDopelniajaca` |
+| Line links (SDK 62, EF association names from the IL) | `PozycjeRealizowane` = `RealizacjaPozycji` records in which **this line realizes** another (`RealizacjePozycjiRealizujacej`, other line `PozycjaRealizowana`); `PozycjeRealizujace` = records in which **this line is realized** (`RealizacjePozycjiRealizowanej`, other line `PozycjaRealizujaca`). `RealizacjaPozycji.Ilosc` is in the **base unit** and **may be 0**: on PZ→FZ nothing in the SDK sets it, at the save either (`StrategiaRealizacjiPrzyjeciaDoDZ`, #118), so coverage = the other line's `IloscWJednostceBazowej` and "realized" = `Istnieje` and type 0; `Istnieje` false = not counted; `TypRealizacjiPozycji` is a byte of enum `TypRealizacjiPozycji` (0 Realizacja, 1 LuznePowiazanie, ...). `PozycjaZrodlowa` ↔ `PozycjaAutomatyczna` (automatic WZ/PZ line ↔ its FS/FZ line). `WszystkiePozycjeKorekt` ↔ `PozycjaKorekty.PozycjaOryginalna`; `PozycjaKorekty` (derives from `PozycjaDokumentu`) also has `PozycjaKorygowana` (previous form), `IloscOryginalnaWJednostceBazowej`, `IloscRoznicaWJednostceBazowej` (`Ilosc` of a correction line is after the correction). One-reference ends without a documented unique key: `PozycjaAutomatyczna` (`PozycjaZrodlowa_Id`), `PozycjaKorygowana` (`PozycjaKorygujaca_Id`), `Przyjecie.PozycjaDokumentu` (`Przyjecie_Id`). Read by `GET /api/documents/{id}/line-links` |
 | Misc | `LP`, `Opis`, `Termin`, `Przyjecie`, `Wydanie`, `CenaRecznieEdytowana`, `RabatRecznieEdytowany`, `Dokument` (owner) |
 
 **Do not exist:** `Jednostka`, `JednostkaMiary`, `Asortyment`, `RabatProcent`, `RabatKwota`, `CenaNetto`, `CenaJednostkowa`, `Marza`,
@@ -129,7 +130,8 @@ Adding a line in a chosen unit: `IPozycjeDokumentu.Dodaj(Asortyment, decimal ilo
 changing later: `ZmienJednostkePozycji(PozycjaDokumentu, JednostkaMiaryAsortymentu, bool zaokraglijIlosc, OperacjaPrzeliczeniaCenyPoZmianieJednostki?)`.
 
 ## Podmiot (contractor)
-Read in `Helpers/CustomerReader.cs`.
+Read in `Helpers/CustomerReader.cs`; the card fields of `PUT`/`POST /api/customers` are written in
+`Helpers/CustomerCardFieldWriter.cs` (members and Nexo's rules: `docs/BRIDGE-EDIT-CAPABILITIES.md` §3.3).
 - Identity: `Id`, `Sygnatura.PelnaSygnatura` (the symbol), `NazwaSkrocona`, `NIP`, `NIPSformatowany`, `NIPUE`, `SUN`,
   `Typ` (`TypObiektu`: **Firma = 2, Osoba = 1**), `Podtyp`, `Kontrahent`, `RodzajKontrahenta`, `Aktywny`, `Jednorazowy`,
   `StatusKlienta`, `Naglowek`.
@@ -144,7 +146,12 @@ Read in `Helpers/CustomerReader.cs`.
   `LimitPonizejWartosci`, `LimitPowyzejWartosci`) + `...Aktywny`, `WalutaLimitow`, `ZezwalajNaKredytKupiecki`,
   `MaksymalnyTerminPlatnosciKredytu`, `MaksymalnaLiczbaNiesplaconychDok`, `MaksymalnyLiczbaDniSpoznien`,
   `TerminPlatnosciSprzedaz/Zakup`, `DzienTerminuPlatnosciSprzedaz/Zakup`, `RachunekPodstawowy`/`Rachunki[]`
-  (`RachunekBankowy`: `Numer`, `PodmiotBankowy` = the bank, `Aktywny`).
+  (`RachunekBankowy`: `Numer`, `NumerBezSeparatorow` (Nexo derives it from `Numer`; setting it throws), `PodmiotBankowy`
+  = the bank, `Aktywny`, `Waluta`, `Nazwa`, `WlascicielPodstawowego` = the inverse of `RachunekPodstawowy`). Adding one:
+  `PodmiotBO.DodajRachunekBankowy(numer, nazwa)` is public on the implementation only, not on `IPodmiot`.
+- VAT and other flags: `PodatnikUE`, `ZawszeStosujNIPUE`, `VatPodlegaOdliczeniu`, `ProducentRolny`,
+  `UczestnikProgramuLojalnosciowego`, `Uwagi` (256), `BlokadaObslugiKlienta` (byte?, the sales block after the credit
+  limit). `SUN` is read-only outside `IPodmiot.SynchronizujSUN`.
 - Consents and blocks: `PrzetwarzanieDanychOsobowych`, `PrzetwarzanieWCelachMarketingowych`,
   `PrzetwarzanieDrogaElektroniczna`, `Zgody[]`, `BlokadaWystawianiaDokumentow`, `WyswietlajKomunikat`, `TekstKomunikatu`.
 

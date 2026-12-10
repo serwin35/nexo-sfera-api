@@ -1169,9 +1169,12 @@ public class CustomersController : ControllerBase
     /// 400: invalid fields or a refused save, with one message per problem; nothing is saved. 409: the symbol or NIP
     /// already belongs to a contractor (NIPs compared by <see cref="CustomerNipRules.Normalize"/>, active cards or not; the
     /// card gets the normalised NIP); nothing is saved, <c>data</c> is that contractor (of several: the only active one,
-    /// else the lowest id) and <c>errors</c> names every card with the NIP. Fields this endpoint does not
-    /// write (bank account, payment terms, the credit limit, SUN, ...) are refused with 400 when set. 500 with
-    /// <c>data</c>: the card was saved but Nexo did not keep <c>allowTradeCredit</c>.
+    /// else the lowest id) and <c>errors</c> names every card with the NIP. bankAccount, paymentTermSales,
+    /// paymentTermPurchase, tradeCreditLimit, maxCreditPaymentTerm, alwaysUseEuVat (true), vatDeductible (false),
+    /// agriculturalProducer, displayMessage, messageText and loyaltyProgramParticipant (true) are written as by
+    /// <c>PUT</c> (<see cref="CustomerCardFieldWriter"/>) and read back; sun, contractorType other than Customer and bankName
+    /// are refused with 400. 500 with <c>data</c>: the card was saved but Nexo did not keep <c>allowTradeCredit</c> or one
+    /// of those fields.
     /// </para>
     /// </remarks>
     [HttpPost]
@@ -1183,7 +1186,7 @@ public class CustomersController : ControllerBase
         var validationErrors = CustomerCreator.Validate(request);
         if (validationErrors.Count > 0)
         {
-            return BadRequest(ApiResponse<CustomerDto>.Error("Invalid customer; nothing was saved", validationErrors));
+            return BadRequest(WithSaved(ApiResponse<CustomerDto>.Error("Invalid customer; nothing was saved", validationErrors), false));
         }
 
         try
@@ -1212,35 +1215,56 @@ public class CustomersController : ControllerBase
                 }
 
                 // Merchant credit as saved, read in SQL: the response says what Nexo keeps, not what was sent.
-                string? creditNotKept = null;
+                var notKept = new List<string>();
                 if (outcome.CustomerId is { } savedId && CustomerTradeCreditRules.ValueToCreate(request) is { } requestedCredit)
                 {
                     try
                     {
                         var saved = CustomerCreator.SavedTradeCredit(sfera, savedId);
-                        creditNotKept = CustomerTradeCreditRules.NotKeptAfterSave(savedId, requestedCredit, saved);
+                        if (CustomerTradeCreditRules.NotKeptAfterSave(savedId, requestedCredit, saved) is { } creditNotKept)
+                        {
+                            notKept.Add(creditNotKept);
+                        }
+
                         if (dto != null && saved.HasValue) dto.AllowTradeCredit = saved.Value;
                     }
                     catch (Exception readEx) when (readEx is not OutOfMemoryException)
                     {
                         _logger.LogWarning(readEx, "Customer {Id}: reading ZezwalajNaKredytKupiecki back failed", savedId);
-                        creditNotKept = CustomerTradeCreditRules.ReadBackFailed(savedId, readEx.Message);
+                        notKept.Add(CustomerTradeCreditRules.ReadBackFailed(savedId, readEx.Message));
                     }
                 }
 
-                return (outcome, dto, creditNotKept);
+                // Bank account, terms, credit limit, VAT settings, message and flags as saved, read in SQL.
+                if (outcome.CustomerId is { } createdId && outcome.CardFields.Writes)
+                {
+                    try
+                    {
+                        var saved = CustomerCardFieldWriter.Saved(sfera, createdId);
+                        notKept.AddRange(CustomerCardFieldRules.Mismatches(outcome.CardFields, saved)
+                            .Select(mismatch => CustomerUpdateRules.NotKeptAfterSave(createdId, mismatch)));
+                    }
+                    catch (Exception readEx) when (readEx is not OutOfMemoryException)
+                    {
+                        _logger.LogWarning(readEx, "Customer {Id}: reading the card fields back failed", createdId);
+                        notKept.Add(CustomerUpdateRules.ReadBackFailed(createdId, readEx.Message));
+                    }
+                }
+
+                return (outcome, dto, notKept);
             });
 
-            var (created, card, creditNotKept) = result;
-            if (created.CustomerId.HasValue && creditNotKept != null)
+            var (created, card, problems) = result;
+            if (created.CustomerId.HasValue && problems.Count > 0)
             {
-                _logger.LogWarning("Created customer {Id}, but {Problem}", created.CustomerId, creditNotKept);
+                _logger.LogWarning("Created customer {Id}, but {Problems}", created.CustomerId, string.Join(" | ", problems));
                 return StatusCode(500, new ApiResponse<CustomerDto>
                 {
                     Success = false,
                     Data = card,
                     Message = "Customer saved, but not as requested",
-                    Errors = new List<string> { creditNotKept },
+                    Errors = problems,
+                    Saved = true,
                 });
             }
 
@@ -1248,7 +1272,7 @@ public class CustomersController : ControllerBase
             {
                 _logger.LogInformation("Created customer {Id} ({Symbol})", created.CustomerId, card?.Symbol);
                 return CreatedAtAction(nameof(GetCustomer), new { id = created.CustomerId.Value },
-                    ApiResponse<CustomerDto>.Ok(card!, "Customer created successfully"));
+                    WithSaved(ApiResponse<CustomerDto>.Ok(card!, "Customer created successfully"), true));
             }
 
             if (created.ExistingCustomerId.HasValue)
@@ -1259,15 +1283,19 @@ public class CustomersController : ControllerBase
                     Data = card,
                     Message = "Customer already exists; nothing was saved",
                     Errors = created.Errors,
+                    Saved = false,
                 });
             }
 
-            return BadRequest(ApiResponse<CustomerDto>.Error("Failed to create customer; nothing was saved", created.Errors));
+            return BadRequest(WithSaved(ApiResponse<CustomerDto>.Error("Failed to create customer; nothing was saved", created.Errors), false));
         }
         catch (Exception ex)
         {
+            // Unexpected: whether the card was saved is not known here, so "saved" stays absent.
             _logger.LogError(ex, "Error creating customer");
-            return StatusCode(500, ApiResponse<CustomerDto>.Error("Error creating customer", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<CustomerDto>.Error(
+                "Error creating customer; whether it was saved is unknown: look it up (by-nip or search) before sending it again",
+                new List<string> { ex.Message }));
         }
     }
 
@@ -1281,8 +1309,22 @@ public class CustomersController : ControllerBase
     /// email, phone, website (the card's primary contact of the kind; a different previous primary contact stays as a
     /// secondary one; a phone held only in <c>Podmiot.Telefon</c> is kept as a secondary contact), address (the main
     /// address, only the fields sent; a card without one gets a new main address and then needs city and postalCode; an
-    /// address held as lines is replaced only whole) and isActive (<c>Podmiot.Aktywny</c>). Every other field is rejected
-    /// with 400 and nothing is saved.
+    /// address held as lines is replaced only whole), isActive (<c>Podmiot.Aktywny</c>), and through
+    /// <see cref="CustomerCardFieldWriter"/>: bankAccount (becomes the main account; an existing account with the number or
+    /// a new one; nothing is deleted), paymentTermSales, paymentTermPurchase, tradeCreditLimit, maxCreditPaymentTerm,
+    /// euTaxId, isEuTaxpayer, alwaysUseEuVat, vatDeductible, agriculturalProducer, displayMessage, messageText, notes,
+    /// isOneTime, loyaltyProgramParticipant (<see cref="CustomerCardFieldRules"/>). sun, contractorType, bankName and
+    /// documentBlock are rejected with 400, with the reason, and nothing is saved.
+    /// <para>
+    /// <c>validateOnly: true</c> applies and checks everything as for a save, asks Nexo whether it would save
+    /// (<c>MoznaZapisac</c>; false gives 400 with Nexo's messages, no verdict gives 500) and saves nothing: 200 with the
+    /// card as it would be saved in <c>data</c>. A JSON property the request model does not have is refused with 400, so
+    /// a misspelt <c>validateOnly</c> never saves (capabilities: <c>customerUpdateValidateOnly</c>).
+    /// </para>
+    /// <para>
+    /// <c>saved</c> in the response: false = nothing was saved (every 400, 404, 409, <c>validateOnly</c>); true = saved
+    /// (200, or 500 "saved, but not as requested"); absent after an unexpected 500 = unknown, check with GET.
+    /// </para>
     /// <para>
     /// The NIP is stored normalised (<see cref="CustomerNipRules.Normalize"/>) and written only when it changes; a NIP that
     /// other cards already hold is refused with 409 and <c>data</c> listing them. Every written field is checked on the card
@@ -1301,7 +1343,7 @@ public class CustomersController : ControllerBase
         var invalid = CustomerUpdateRules.Validate(request);
         if (invalid.Count > 0)
         {
-            return BadRequest(ApiResponse<CustomerDto>.Error("Invalid customer update; nothing was saved", invalid));
+            return BadRequest(WithSaved(ApiResponse<CustomerDto>.Error("Invalid customer update; nothing was saved", invalid), false));
         }
 
         try
@@ -1356,6 +1398,22 @@ public class CustomersController : ControllerBase
                     }
                 }
 
+                // Bank account, terms, credit limit, VAT settings, message, notes and flags as saved, read in SQL.
+                if (outcome.CardFields.Writes)
+                {
+                    try
+                    {
+                        var saved = CustomerCardFieldWriter.Saved(sfera, id);
+                        notKept.AddRange(CustomerCardFieldRules.Mismatches(outcome.CardFields, saved)
+                            .Select(mismatch => CustomerUpdateRules.NotKeptAfterSave(id, mismatch)));
+                    }
+                    catch (Exception readEx) when (readEx is not OutOfMemoryException)
+                    {
+                        _logger.LogWarning(readEx, "Customer {Id}: reading the card fields back failed", id);
+                        notKept.Add(CustomerUpdateRules.ReadBackFailed(id, readEx.Message));
+                    }
+                }
+
                 return (Outcome: outcome, NotKept: notKept);
             });
 
@@ -1363,7 +1421,7 @@ public class CustomersController : ControllerBase
             switch (updated.StatusCode)
             {
                 case StatusCodes.Status404NotFound:
-                    return NotFound(ApiResponse<CustomerDto>.Error(updated.Message));
+                    return NotFound(WithSaved(ApiResponse<CustomerDto>.Error(updated.Message), false));
                 case StatusCodes.Status409Conflict:
                     return Conflict(new ApiResponse<List<CustomerNipOwnerDto>>
                     {
@@ -1371,12 +1429,24 @@ public class CustomersController : ControllerBase
                         Data = updated.NipOwners,
                         Message = updated.Message,
                         Errors = updated.Errors,
+                        Saved = false,
                     });
                 case StatusCodes.Status400BadRequest:
-                    return BadRequest(ApiResponse<CustomerDto>.Error(updated.Message, updated.Errors));
+                    return BadRequest(WithSaved(ApiResponse<CustomerDto>.Error(updated.Message, updated.Errors), false));
+                case StatusCodes.Status500InternalServerError:
+                    // validateOnly without Nexo's verdict: nothing was saved, and it is not a yes.
+                    return StatusCode(500, WithSaved(ApiResponse<CustomerDto>.Error(updated.Message, updated.Errors), false));
             }
 
             var card = updated.Card ?? new CustomerDto { Id = id };
+            if (updated.ValidatedOnly)
+            {
+                var message = updated.NexoMessages.Count == 0
+                    ? updated.Message
+                    : $"{updated.Message}. Nexo: {string.Join(" | ", updated.NexoMessages)}";
+                return Ok(WithSaved(ApiResponse<CustomerDto>.Ok(card, message), false));
+            }
+
             if (problems.Count > 0)
             {
                 _logger.LogWarning("Updated customer {Id}, but {Problems}", id, string.Join(" | ", problems));
@@ -1386,16 +1456,27 @@ public class CustomersController : ControllerBase
                     Data = card,
                     Message = "Customer saved, but not as requested",
                     Errors = problems,
+                    Saved = true,
                 });
             }
 
-            return Ok(ApiResponse<CustomerDto>.Ok(card, updated.Message));
+            return Ok(WithSaved(ApiResponse<CustomerDto>.Ok(card, updated.Message), true));
         }
         catch (Exception ex)
         {
+            // Unexpected: whether the card was saved is not known here, so "saved" stays absent.
             _logger.LogError(ex, "Error updating customer {Id}", id);
-            return StatusCode(500, ApiResponse<CustomerDto>.Error("Error updating customer", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<CustomerDto>.Error(
+                $"Error updating customer; whether it was saved is unknown: check with GET /api/customers/{id}",
+                new List<string> { ex.Message }));
         }
+    }
+
+    /// <summary>States in the response whether Nexo saved what the request writes (<see cref="ApiResponse{T}.Saved"/>).</summary>
+    private static ApiResponse<T> WithSaved<T>(ApiResponse<T> response, bool saved)
+    {
+        response.Saved = saved;
+        return response;
     }
 
     /// <summary>

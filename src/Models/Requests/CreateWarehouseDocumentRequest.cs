@@ -1,4 +1,6 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace NexoSferaApi.Models.Requests;
 
@@ -313,7 +315,8 @@ public class CreateCommercialOfferRequest
 }
 
 /// <summary>
-/// Request for updating an existing warehouse document
+/// Body of <c>PATCH /api/warehouse-documents/{id}</c> (WZ, PZ, RW, PW, MMW): the header fields to change. A field that is
+/// not sent is not touched; an empty string clears a text field. All or nothing (<c>Helpers/DocumentHeaderRules</c>).
 /// </summary>
 public class UpdateWarehouseDocumentRequest
 {
@@ -324,7 +327,7 @@ public class UpdateWarehouseDocumentRequest
     public string? Wystawil { get; set; }
 
     /// <summary>
-    /// ID of the employee (Pracownik) who issued the document
+    /// Refused (400): <c>Dokument.WystawilaOsoba</c> is an <c>Osoba</c>, and this id never bound to one.
     /// </summary>
     public int? WystawilaOsobaId { get; set; }
 
@@ -347,15 +350,23 @@ public class UpdateWarehouseDocumentRequest
     public string? ExternalNumber { get; set; }
 
     /// <summary>
-    /// External document date
+    /// Refused (400): SDK 62 has no member for the date of the contractor's document on a warehouse document.
     /// </summary>
     public DateTime? ExternalDocumentDate { get; set; }
 
     /// <summary>
-    /// Description
+    /// Refused (400): a Nexo document has no description (<c>Dokument</c> has no <c>Opis</c>); notes are
+    /// <see cref="Notes"/>.
     /// </summary>
     [MaxLength(500)]
     public string? Description { get; set; }
+
+    /// <summary>Check everything and let Nexo validate the change (<c>MoznaZapisac</c>) without saving.</summary>
+    public bool ValidateOnly { get; set; }
+
+    /// <summary>Fields this endpoint does not know; each one is refused (400), never ignored.</summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? UnknownFields { get; set; }
 }
 
 /// <summary>

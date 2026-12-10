@@ -597,44 +597,9 @@ public static class DocumentDatesWriter
                 .Select(l => new Rules.LinkedDocument(l.Id, l.Symbol, l.Number, l.RelationType ?? DocumentLinks.Related, l.Date))
                 .ToList();
         var ksefStatus = entity == null ? null : SdkMember.Read<string?>(() => KSeFExtensions.StatusKSeF(entity).ToString(), null);
-        // A lock that cannot be read refuses the change (Rules.CheckDocument). Read as a query, so no row means no lock
-        // (Znajdz() may throw when there is none); several rows give the latest dates.
-        DateTime? subiektLock = null;
-        DateTime? accountingLock = null;
-        var lockUnreadable = false;
-        try
-        {
-            var locks = sfera.BlokadyOkresowObrachunkowych().Dane.Wszystkie()
-                .Select(b => new { b.DoSubiekt, b.Do })
-                .ToList();
-            subiektLock = locks.Max(b => b.DoSubiekt);
-            accountingLock = locks.Max(b => b.Do);
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            lockUnreadable = true;
-        }
-
-        // Nexo locks on one configured date per document type: the receipt date or the original's (issue) date.
-        string? lockField = null;
-        var lockSettingUnreadable = false;
-        try
-        {
-            var configuration = entity == null ? null : sfera.Konfiguracje().PobierzParametryKonfiguracji(entity);
-            var kind = configuration == null ? (DataDlaBlokadyOkresu?)null : sfera.ParametryDokumentow().RodzajDatyDlaBlokadyOkresu(configuration);
-            lockField = kind switch
-            {
-                DataDlaBlokadyOkresu.DataOtrzymania => Rules.EntryField,
-                DataDlaBlokadyOkresu.DataOryginalu => Rules.IssueField,
-                _ => null,
-            };
-            lockSettingUnreadable = lockField == null;
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            lockSettingUnreadable = true;
-        }
-
+        // A lock that cannot be read refuses the change (Rules.CheckDocument); PeriodLock.Read reads it as a query and the
+        // date it follows for this document type.
+        var periodLock = PeriodLock.Read(sfera, entity);
 
         var transaction = row.TransactionSymbol == null
             ? null
@@ -646,9 +611,9 @@ public static class DocumentDatesWriter
             string.IsNullOrWhiteSpace(row.KsefNumber) ? null : row.KsefNumber, ksefStatus,
             row.SettlementId, row.SettlementAmount, row.SettlementRemaining, row.SettlementEntries, payments, row.Corrections,
             row.BookingStatus, row.BookingResultType, row.BookingSendStatus, transaction,
-            subiektLock, linked, accountingLock, lockUnreadable, row.SettlementDueDate,
+            periodLock.Subiekt, linked, periodLock.Accounting, periodLock.Unreadable, row.SettlementDueDate,
             string.IsNullOrWhiteSpace(row.ExternalNumber) ? null : row.ExternalNumber.Trim(), row.SupplierId,
-            lockField, lockSettingUnreadable);
+            periodLock.Field, periodLock.SettingUnreadable);
     }
 
     /// <summary>

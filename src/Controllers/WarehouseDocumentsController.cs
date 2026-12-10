@@ -8,6 +8,7 @@ using NexoSferaApi.Models.Requests;
 using NexoSferaApi.Models.Responses;
 using NexoSferaApi.Services;
 using NexoSferaApi.Helpers;
+using Model = InsERT.Moria.ModelDanych;
 
 namespace NexoSferaApi.Controllers;
 
@@ -158,200 +159,80 @@ public class WarehouseDocumentsController : ControllerBase
     }
 
     /// <summary>
-    /// Update an existing warehouse document
+    /// Changes header fields of a saved warehouse document (WZ, PZ, RW, PW, MMW): <c>wystawil</c>, <c>odebral</c>,
+    /// <c>notes</c> (<c>Uwagi</c>) and <c>externalNumber</c> (<c>NumerZewnetrzny</c>).
     /// </summary>
-    /// <param name="id">Document ID</param>
-    /// <param name="request">Fields to update</param>
-    /// <returns>Updated document</returns>
+    /// <remarks>
+    /// Typed (<see cref="DocumentHeaderWriter"/>), all or nothing: the document is opened by the manager of its kind
+    /// (<c>PrzyjeciaZewnetrzne().Znajdz</c> and so on), then Nexo's own validation (<c>MoznaZapisac</c>), one
+    /// <c>Zapisz()</c> and the read-back. A field that is not sent is not touched; an empty string clears a text field.
+    /// <c>validateOnly</c> checks and saves nothing. Before, the endpoint called <c>Edytuj</c>, which the managers do not
+    /// have, so every request was refused. Refused (400, nothing saved): <c>externalDocumentDate</c> (no SDK 62 member),
+    /// <c>description</c> (a Nexo document has none), <c>wystawilaOsobaId</c> (never bound), an unknown field, and whatever
+    /// Nexo refuses. 404, one message for both: no such warehouse document, or one in a branch the API key was not granted.
+    /// 500: <c>Zapisz()</c> threw, or the document was saved without a requested value.
+    /// </remarks>
     [HttpPatch("{id}")]
+    [ProducesResponseType(typeof(ApiResponse<WarehouseDocumentDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<WarehouseDocumentDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<WarehouseDocumentDto>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<WarehouseDocumentDto>), StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<ApiResponse<WarehouseDocumentDto>>> UpdateWarehouseDocument(int id, [FromBody] UpdateWarehouseDocumentRequest request)
     {
+        var invalid = DocumentHeaderRules.CheckRequest(request);
+        if (invalid.Count > 0)
+        {
+            return BadRequest(ApiResponse<WarehouseDocumentDto>.Error("Warehouse document not changed; nothing was saved", invalid));
+        }
+
+        var grantedBranches = RequestBranch.Granted(User);
+        DocumentHeaderWriter.Outcome<WarehouseDocumentDto> outcome;
         try
         {
-            var result = await _sferaService.ExecuteWithLockAsync<(bool Success, WarehouseDocumentDto? Data, string Message, List<string> Errors)>(() =>
-            {
-                // Try to find the document in different managers
-                string[] managerNames = { "WydaniaZewnetrzne", "PrzyjeciaZewnetrzne", "RozchodyWewnetrzne", "PrzychodyWewnetrzne", "PrzesunieciaMiedzymagazynowe" };
-
-                foreach (var managerName in managerNames)
-                {
-                    var manager = _sferaService.GetManager(managerName);
-                    if (manager == null) continue;
-
-                    dynamic? encja = null;
-                    try
-                    {
-                        encja = DynamicPropertyHelper.SafeGetAll((object)manager).FirstOrDefault((Func<dynamic, bool>)(d => (int)d.Id == id));
-                    }
-                    catch
-                    {
-                        continue;
-                    }
-
-                    if (encja == null) continue;
-
-                    // Found the document - open for editing
-                    _logger.LogInformation("Found warehouse document {Id} in {Manager}, opening for edit", (object)id, (object)managerName);
-
-                    dynamic dokument;
-                    try
-                    {
-                        dokument = manager.Edytuj(encja);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogError(ex, "Failed to open warehouse document {Id} for editing", (object)id);
-                        return (false, null, $"Failed to open document for editing: {ex.Message}", new List<string> { ex.Message });
-                    }
-
-                    try
-                    {
-                        // Update fields if provided
-                        if (!string.IsNullOrEmpty(request.Wystawil))
-                        {
-                            dokument.Dane.Wystawil = request.Wystawil;
-                            _logger.LogDebug("Updated Wystawil to: {Wystawil}", (object)request.Wystawil);
-                        }
-
-                        if (request.WystawilaOsobaId.HasValue)
-                        {
-                            var pracownicyManager = _sferaService.GetManager("Pracownicy");
-                            if (pracownicyManager != null)
-                            {
-                                dynamic? pracownik = null;
-                                foreach (dynamic p in DynamicPropertyHelper.SafeGetAll((object)pracownicyManager))
-                                {
-                                    if ((int)p.Id == request.WystawilaOsobaId.Value)
-                                    {
-                                        pracownik = p;
-                                        break;
-                                    }
-                                }
-                                if (pracownik != null)
-                                {
-                                    dokument.Dane.WystawilaOsoba = pracownik;
-                                    _logger.LogDebug("Updated WystawilaOsoba to employee ID: {Id}", (object)request.WystawilaOsobaId.Value);
-                                }
-                                else
-                                {
-                                    _logger.LogWarning("Employee with ID {Id} not found", (object)request.WystawilaOsobaId.Value);
-                                }
-                            }
-                        }
-
-                        if (!string.IsNullOrEmpty(request.Odebral))
-                        {
-                            dokument.Dane.Odebral = request.Odebral;
-                            _logger.LogDebug("Updated Odebral to: {Odebral}", (object)request.Odebral);
-                        }
-
-                        if (!string.IsNullOrEmpty(request.Notes))
-                        {
-                            dokument.Dane.Uwagi = request.Notes;
-                            _logger.LogDebug("Updated Uwagi (Notes)");
-                        }
-
-                        if (!string.IsNullOrEmpty(request.ExternalNumber))
-                        {
-                            dokument.Dane.NumerZewnetrzny = request.ExternalNumber;
-                            _logger.LogDebug("Updated NumerZewnetrzny to: {Number}", (object)request.ExternalNumber);
-                        }
-
-                        if (request.ExternalDocumentDate.HasValue)
-                        {
-                            dokument.Dane.DataDokumentuZewnetrznego = request.ExternalDocumentDate.Value;
-                            _logger.LogDebug("Updated DataDokumentuZewnetrznego to: {Date}", (object)request.ExternalDocumentDate.Value);
-                        }
-
-                        if (!string.IsNullOrEmpty(request.Description))
-                        {
-                            dokument.Dane.Opis = request.Description;
-                            _logger.LogDebug("Updated Opis (Description)");
-                        }
-
-                        // Save changes
-                        bool saved = dokument.Zapisz();
-                        if (!saved)
-                        {
-                            var errors = new List<string>();
-                            try
-                            {
-                                var bledy = dokument.PobierzBledy();
-                                if (bledy != null)
-                                {
-                                    foreach (var b in bledy)
-                                    {
-                                        errors.Add(b?.ToString() ?? "Unknown error");
-                                    }
-                                }
-                            }
-                            catch { }
-                            if (errors.Count == 0) errors.Add("Save failed without specific error message");
-                            _logger.LogWarning("Failed to save warehouse document updates. Errors: {Errors}", string.Join("; ", errors));
-                            return (false, null, "Failed to save document updates", errors);
-                        }
-
-                        _logger.LogInformation("Successfully updated warehouse document {Id}", (object)id);
-
-                        // Map to DTO based on document type
-                        WarehouseDocumentDto dto;
-                        switch (managerName)
-                        {
-                            case "WydaniaZewnetrzne":
-                                dto = MapWZToDto(dokument.Dane);
-                                break;
-                            case "PrzyjeciaZewnetrzne":
-                                dto = MapPZToDto(dokument.Dane);
-                                break;
-                            default:
-                                dto = new WarehouseDocumentDto
-                                {
-                                    Id = (int)dokument.Dane.Id,
-                                    Number = DynamicPropertyHelper.GetString(dokument.Dane, "NumerWewnetrzny") ?? "",
-                                    Type = managerName switch
-                                    {
-                                        "RozchodyWewnetrzne" => WarehouseDocumentType.RW,
-                                        "PrzychodyWewnetrzne" => WarehouseDocumentType.PW,
-                                        "PrzesunieciaMiedzymagazynowe" => WarehouseDocumentType.MM,
-                                        _ => WarehouseDocumentType.WZ
-                                    },
-                                    IssueDate = DynamicPropertyHelper.GetDateTime(dokument.Dane, "DataWystawienia"),
-                                    Notes = DynamicPropertyHelper.GetString(dokument.Dane, "Uwagi")
-                                };
-                                break;
-                        }
-
-                        return (true, dto, "Document updated successfully", new List<string>());
-                    }
-                    finally
-                    {
-                        if (dokument is IDisposable disposable)
-                        {
-                            disposable.Dispose();
-                        }
-                    }
-                }
-
-                return (false, null, $"Warehouse document with ID {id} not found", new List<string>());
-            });
-
-            if (!result.Success)
-            {
-                if (result.Message.Contains("not found"))
-                {
-                    return NotFound(ApiResponse<WarehouseDocumentDto>.Error(result.Message, result.Errors));
-                }
-                return BadRequest(ApiResponse<WarehouseDocumentDto>.Error(result.Message, result.Errors));
-            }
-
-            return Ok(ApiResponse<WarehouseDocumentDto>.Ok(result.Data!, result.Message));
+            outcome = await _sferaService.ExecuteWithLockAsync(() =>
+                DocumentHeaderWriter.UpdateWarehouseDocument(_sferaService.GetSfera(), id, request, grantedBranches,
+                    MapUpdatedHeader, _logger));
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error updating warehouse document {Id}", (object)id);
-            return StatusCode(500, ApiResponse<WarehouseDocumentDto>.Error("Error updating warehouse document", new List<string> { ex.Message }));
+            _logger.LogError(ex, "[DocumentHeader] warehouse {Id}: failed", id);
+            return StatusCode(500, ApiResponse<WarehouseDocumentDto>.Error(request.ValidateOnly
+                ? "Checking the change failed; nothing was saved"
+                : $"Updating the warehouse document failed; read GET /api/documents/{id} before trying again"));
         }
+
+        var response = new ApiResponse<WarehouseDocumentDto>
+        {
+            Success = outcome.Status == DocumentHeaderWriter.Status.Ok,
+            Data = outcome.Data,
+            Message = outcome.Message,
+            Errors = outcome.Errors,
+        };
+        return outcome.Status switch
+        {
+            DocumentHeaderWriter.Status.Ok => Ok(response),
+            DocumentHeaderWriter.Status.NotFound => NotFound(response),
+            DocumentHeaderWriter.Status.SaveFailed => StatusCode(500, response),
+            _ => BadRequest(response),
+        };
     }
+
+    /// <summary>The header of a warehouse document changed by PATCH: WZ, PZ and MMW through their mappers, RW and PW in brief.</summary>
+    private static WarehouseDocumentDto MapUpdatedHeader(Model.Dokument header) => header switch
+    {
+        Model.DokumentWZ => MapWZToDto(header),
+        Model.DokumentPZ => MapPZToDto(header),
+        Model.DokumentMMW => MapMMToDto(header),
+        _ => new WarehouseDocumentDto
+        {
+            Id = header.Id,
+            Number = SdkMember.Text(() => header.NumerWewnetrzny.PelnaSygnatura) ?? string.Empty,
+            FullNumber = SdkMember.Text(() => header.NumerWewnetrzny.PelnaSygnatura),
+            Type = header is Model.DokumentPW ? WarehouseDocumentType.PW : WarehouseDocumentType.RW,
+            IssueDate = SdkMember.Read<DateTime?>(() => header.DataWydaniaWystawienia, null),
+            Notes = header.Uwagi,
+        },
+    };
 
     /// <summary>
     /// Dates a saved external receipt (PZ) on the day its goods entered stock (<c>Przychody.Data</c>).
@@ -401,6 +282,27 @@ public class WarehouseDocumentsController : ControllerBase
             id, result.FullNumber, result.IssueDateBefore, result.IssueDateAfter ?? result.Date, request.Apply);
         return Ok(ApiResponse<ReceiptDateDto>.Ok(result, request.Apply ? "Receipt date changed" : "Dry run: the change can be saved"));
     }
+
+    /// <summary>
+    /// Corrects a saved external receipt that no purchase invoice realizes (KPZ of a PZ): quantities and net prices of
+    /// named positions, and a product swap. Same contract as <c>POST /api/documents/purchase-invoice-correction</c>, typed,
+    /// all or nothing, read back before and after the save; <c>validateOnly</c> saves nothing.
+    /// </summary>
+    /// <remarks>
+    /// An invoiced PZ is corrected through its invoice: Nexo locks editing a KPZ linked with a purchase invoice or its
+    /// correction (<c>KorektaPrzyjeciaZewnetrznegoBO.ZablokujJesliJestHandlowy</c>). The bridge refuses a KPZ of any PZ
+    /// linked with an FZ or KFZ, stricter than that lock, and points to the KFZ. A KPZ states <c>issueDate</c> and, to save, <c>expectedNumber</c> and <c>expectedNetChange</c>; the KFZ fields
+    /// (<c>externalNumber</c>, <c>receiptDate</c>, <c>warehouseDate</c>, <c>expectedGrossChange</c>) are refused.
+    /// </remarks>
+    [HttpPost("pz-correction")]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseCorrectionDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseCorrectionDto>), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseCorrectionDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseCorrectionDto>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseCorrectionDto>), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ApiResponse<PurchaseCorrectionDto>), StatusCodes.Status500InternalServerError)]
+    public async Task<ActionResult<ApiResponse<PurchaseCorrectionDto>>> CreateReceiptCorrection([FromBody] PurchaseCorrectionRequest request) =>
+        await DocumentsController.CreatePurchaseCorrection(PurchaseCorrectionRules.Kind.ReceiptCorrection, request, _sferaService, _logger, this);
 
     /// <summary>
     /// Moves one line of a saved PZ to another product card with the same quantity and net price (a receipt booked on

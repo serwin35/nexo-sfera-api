@@ -36,4 +36,18 @@ public static class StockAtDate
 
     public static decimal Available(IMagazynier magazynier, DateTime? at, Asortyment asortyment, Magazyn? magazyn) =>
         magazynier.IloscDostepna(at, asortyment, magazyn);
+
+    /// <summary>
+    /// What can still be issued from one lot (<c>IloscWolna(DateTime?, Partia, Magazyn)</c>): receipts up to
+    /// <paramref name="at"/>, issues and reservations of any day.
+    /// </summary>
+    public static decimal FreeOfLot(IMagazynier magazynier, DateTime? at, Partia partia, Magazyn? magazyn) =>
+        magazynier.IloscWolna(at, partia, magazyn);
+
+    /// <summary>
+    /// What is left of one delivery (<c>IloscDostepna(DateTime?, Przyjecie, Magazyn)</c>, "remanent wg przyjęć"): receipts
+    /// and issues up to <paramref name="at"/>; null: every movement.
+    /// </summary>
+    public static decimal LeftOfDelivery(IMagazynier magazynier, DateTime? at, Przyjecie przyjecie, Magazyn? magazyn) =>
+        magazynier.IloscDostepna(at, przyjecie, magazyn);
 }

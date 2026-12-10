@@ -1,6 +1,9 @@
 using System.ComponentModel;
+using InsERT.Moria.Sfera;
 using ModelContextProtocol.Server;
 using NexoSferaApi.Helpers;
+using NexoSferaApi.Models.Dto;
+using NexoSferaApi.Models.Requests;
 using NexoSferaApi.Services;
 
 namespace NexoSferaApi.Mcp.Tools;
@@ -55,12 +58,12 @@ public class CustomerTools(ISferaService sferaService, ILogger<CustomerTools> lo
         }
     }
 
-    [McpServerTool, Description("Get full details of a customer by ID or NIP. Returns all customer data including addresses, contacts, and financial info.")]
+    [McpServerTool, Description("Get full details of a customer by ID or NIP. The NIP is compared without separators and without a PL prefix, as the REST endpoints compare it. Returns all customer data including addresses, contacts, and financial info.")]
     public async Task<string> GetCustomerDetails(
         [Description("Customer ID in the system")] int? customerId = null,
-        [Description("Customer NIP (tax number)")] string? nip = null)
+        [Description("Customer NIP (tax number); 526-123-45-67, PL5261234567 and 5261234567 are the same NIP")] string? nip = null)
     {
-        if (customerId == null && string.IsNullOrEmpty(nip))
+        if (customerId == null && string.IsNullOrWhiteSpace(nip))
             return McpToolHelper.Error("Provide either customerId or nip");
 
         try
@@ -75,10 +78,12 @@ public class CustomerTools(ISferaService sferaService, ILogger<CustomerTools> lo
                 {
                     podmiot = DynamicPropertyHelper.FindById((object)manager, customerId.Value);
                 }
-                else if (!string.IsNullOrEmpty(nip))
+                else if (!string.IsNullOrWhiteSpace(nip))
                 {
-                    podmiot = DynamicPropertyHelper.SafeGetAll((object)manager)
-                        .FirstOrDefault(p => DynamicPropertyHelper.GetString(p, "NIP") == nip);
+                    // Normalised on both sides; several cards with the NIP: the active one, else refused with their ids.
+                    var lookupErrors = new List<string>();
+                    podmiot = CustomerReader.ContractorByNip(sferaService.GetSfera(), nip, "nip", "customerId", lookupErrors);
+                    if (podmiot == null) return McpToolHelper.Error("Customer not found", string.Join("; ", lookupErrors));
                 }
 
                 if (podmiot == null)
@@ -107,8 +112,8 @@ public class CustomerTools(ISferaService sferaService, ILogger<CustomerTools> lo
                         postalCode = DynamicPropertyHelper.GetString(szczegoly, "KodPocztowy"),
                         country = DynamicPropertyHelper.GetString(szczegoly, "Kraj"),
                     } : null,
-                    paymentDeadlineDays = DynamicPropertyHelper.GetNullableInt(podmiot, "TerminPlatnosci"),
-                    creditLimit = DynamicPropertyHelper.GetNullableDecimal(podmiot, "LimitKredytu"),
+                    paymentDeadlineDays = DynamicPropertyHelper.GetNullableInt(podmiot, "TerminPlatnosciSprzedaz"),
+                    creditLimit = DynamicPropertyHelper.GetNullableDecimal(podmiot, "LimitKredytuKupieckiego"),
                 };
 
                 return McpToolHelper.Success(dto);
@@ -121,109 +126,68 @@ public class CustomerTools(ISferaService sferaService, ILogger<CustomerTools> lo
         }
     }
 
-    [McpServerTool, Description("Create a new customer (kontrahent) in Nexo. Returns the created customer's details.")]
+    [McpServerTool, Description("Create a new customer (kontrahent) in Nexo, with the rules of POST /api/customers: the NIP is normalised and checked, a NIP or symbol another card has is refused with that card's id, nothing is saved on any error. Returns the created customer's details.")]
     public async Task<string> CreateCustomer(
         [Description("Short name (NazwaSkrocona) - required")] string shortName,
-        [Description("NIP (tax identification number)")] string? nip = null,
-        [Description("Customer type: Firma or Osoba")] string? type = null,
+        [Description("NIP (tax identification number); separators and a PL prefix are removed")] string? nip = null,
+        [Description("Customer type: Firma (default) or Osoba")] string? type = null,
         [Description("Email address")] string? email = null,
         [Description("Phone number")] string? phone = null,
-        [Description("City")] string? city = null,
+        [Description("City (with postalCode when an address is sent)")] string? city = null,
         [Description("Street with house number")] string? street = null,
-        [Description("Postal code")] string? postalCode = null)
+        [Description("Postal code (with city when an address is sent)")] string? postalCode = null,
+        [Description("First name - required for type Osoba")] string? firstName = null,
+        [Description("Last name - required for type Osoba")] string? lastName = null)
     {
+        CustomerType customerType;
+        if (string.IsNullOrWhiteSpace(type) || type.Trim().Equals("Firma", StringComparison.OrdinalIgnoreCase))
+            customerType = CustomerType.Company;
+        else if (type.Trim().Equals("Osoba", StringComparison.OrdinalIgnoreCase))
+            customerType = CustomerType.Person;
+        else
+            return McpToolHelper.Error("Invalid customer; nothing was saved", $"type: Firma or Osoba, not '{type}'.");
+
+        var request = new CreateCustomerRequest
+        {
+            ShortName = shortName,
+            Type = customerType,
+            NIP = Given(nip),
+            Email = Given(email),
+            Phone = Given(phone),
+            FirstName = Given(firstName),
+            LastName = Given(lastName),
+        };
+        if (Given(city) != null || Given(street) != null || Given(postalCode) != null)
+        {
+            request.Address = new CreateAddressRequest
+            {
+                City = city ?? string.Empty,
+                Street = Given(street),
+                PostalCode = postalCode ?? string.Empty,
+            };
+        }
+
+        var errors = CustomerCreator.Validate(request);
+        if (errors.Count > 0) return McpToolHelper.Error("Invalid customer; nothing was saved", string.Join("; ", errors));
+
         try
         {
             return await sferaService.ExecuteWithLockAsync(() =>
             {
-                var podmioty = sferaService.GetManager("Podmioty");
-                if (podmioty == null) return McpToolHelper.Error("Podmioty manager unavailable");
-
-                using var nowyPodmiot = podmioty.Utworz();
-                dynamic dane = nowyPodmiot.Dane;
-
-                dane.NazwaSkrocona = shortName;
-                dane.NazwaPelna = shortName;
-
-                if (!string.IsNullOrEmpty(nip))
-                    dane.NIP = nip;
-
-                if (!string.IsNullOrEmpty(type))
+                var sfera = sferaService.GetSfera();
+                var outcome = CustomerCreator.Create(sfera, request);
+                if (outcome.ExistingCustomerId is { } existing)
                 {
-                    try
-                    {
-                        if (type.Equals("Osoba", StringComparison.OrdinalIgnoreCase))
-                            dane.Typ = 1; // OsobaFizyczna
-                    }
-                    catch { }
+                    return McpToolHelper.Error($"Customer {existing} already has this symbol or NIP; nothing was saved",
+                        string.Join("; ", outcome.Errors));
                 }
 
-                // Set address
-                if (!string.IsNullOrEmpty(city) || !string.IsNullOrEmpty(street) || !string.IsNullOrEmpty(postalCode))
+                if (outcome.CustomerId is not { } id)
                 {
-                    try
-                    {
-                        var adres = DynamicPropertyHelper.GetProperty(dane, "AdresPodstawowy");
-                        if (adres != null)
-                        {
-                            var szczegoly = DynamicPropertyHelper.GetProperty(adres, "Szczegoly");
-                            if (szczegoly != null)
-                            {
-                                if (!string.IsNullOrEmpty(city))
-                                    DynamicPropertyHelper.TrySetProperty(szczegoly, "Miejscowosc", city);
-                                if (!string.IsNullOrEmpty(street))
-                                    DynamicPropertyHelper.TrySetProperty(szczegoly, "Ulica", street);
-                                if (!string.IsNullOrEmpty(postalCode))
-                                    DynamicPropertyHelper.TrySetProperty(szczegoly, "KodPocztowy", postalCode);
-                            }
-                        }
-                    }
-                    catch { }
+                    return McpToolHelper.Error("Failed to create customer; nothing was saved", string.Join("; ", outcome.Errors));
                 }
 
-                // Set contacts
-                if (!string.IsNullOrEmpty(email))
-                {
-                    try
-                    {
-                        var kontakt = nowyPodmiot.Kontakty.DodajEmail(email);
-                        if (kontakt != null) kontakt.Dane.Glowny = true;
-                    }
-                    catch { }
-                }
-
-                if (!string.IsNullOrEmpty(phone))
-                {
-                    try
-                    {
-                        var kontakt = nowyPodmiot.Kontakty.DodajTelefon(phone);
-                        if (kontakt != null) kontakt.Dane.Glowny = true;
-                    }
-                    catch { }
-                }
-
-                if ((bool)nowyPodmiot.Zapisz())
-                {
-                    var created = new
-                    {
-                        id = DynamicPropertyHelper.GetId(dane),
-                        symbol = DynamicPropertyHelper.GetString(dane, "Symbol"),
-                        shortName = DynamicPropertyHelper.GetString(dane, "NazwaSkrocona"),
-                        nip = DynamicPropertyHelper.GetString(dane, "NIP"),
-                    };
-                    return McpToolHelper.Success(created, "Customer created successfully");
-                }
-
-                // Collect validation errors
-                var errors = new List<string>();
-                try
-                {
-                    foreach (var err in nowyPodmiot.WypiszBledy())
-                        errors.Add(err.ToString());
-                }
-                catch { }
-
-                return McpToolHelper.Error("Failed to create customer", string.Join("; ", errors));
+                return McpToolHelper.Success(Created(sfera, id), "Customer created successfully");
             });
         }
         catch (Exception ex)
@@ -232,4 +196,14 @@ public class CustomerTools(ISferaService sferaService, ILogger<CustomerTools> lo
             return McpToolHelper.Error("Failed to create customer", ex.Message);
         }
     }
+
+    /// <summary>The saved card, read in SQL.</summary>
+    private static object Created(Uchwyt sfera, int id) =>
+        sfera.Podmioty().Dane.Wszystkie()
+            .Where(p => p.Id == id)
+            .Select(p => new { id = p.Id, symbol = p.Sygnatura.PelnaSygnatura, shortName = p.NazwaSkrocona, nip = p.NIP })
+            .FirstOrDefault() ?? (object)new { id };
+
+    /// <summary>An optional MCP parameter: a blank value counts as not sent, as before.</summary>
+    private static string? Given(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
 }
