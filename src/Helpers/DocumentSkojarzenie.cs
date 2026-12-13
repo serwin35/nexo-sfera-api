@@ -1,7 +1,9 @@
 using InsERT.Moria.ModelDanych;
 using InsERT.Moria.Sfera;
+using Microsoft.AspNetCore.Mvc;
 using NexoSferaApi.Models.Dto;
 using NexoSferaApi.Models.Requests;
+using NexoSferaApi.Models.Responses;
 
 namespace NexoSferaApi.Helpers;
 
@@ -94,6 +96,82 @@ public static class DocumentSkojarzenie
 
         return $"relationType '{relationType}': not written. Only 'related' (a Skojarzenie, \"dokumenty skojarzone\") is; " +
                "Nexo links realizations and corrections itself when it creates them.";
+    }
+
+    /// <summary>
+    /// The 400 of the older <c>POST {id}/associate</c> (of <c>/api/documents</c> and <c>/api/warehouse-documents</c>)
+    /// before Nexo is asked anything: a relation other than <c>related</c> (<see cref="LegacyRelationRefusal"/>), or the
+    /// document with itself. Null when the request may go on.
+    /// </summary>
+    public static ObjectResult? LegacyRequestRefusal(int id, DocumentAssociationRequest request)
+    {
+        if (LegacyRelationRefusal(request.RelationType) is { } relationRefusal)
+        {
+            return new BadRequestObjectResult(ApiResponse<object>.Error("Documents not associated; nothing was saved", new List<string> { relationRefusal }));
+        }
+
+        return request.TargetDocumentId == id
+            ? new BadRequestObjectResult(ApiResponse<object>.Error("A document cannot be associated with itself."))
+            : null;
+    }
+
+    /// <summary>What the older <c>POST {id}/associate</c> did: <see cref="AssociateLegacy"/>.</summary>
+    public sealed record LegacyAssociation(string? NotFound, SkojarzenieResultDto? Outcome, string SourceNumber, string TargetNumber);
+
+    /// <summary>
+    /// The older <c>POST {id}/associate</c> of <c>/api/documents</c> and <c>/api/warehouse-documents</c>: both documents
+    /// checked against the API key's branches first (<see cref="Inaccessible"/>, 404 for both a missing document and one
+    /// outside them), then <see cref="Associate"/> with <c>apply</c>, which saves a <c>Skojarzenie</c> and reads it back.
+    /// Must run on the SDK thread.
+    /// </summary>
+    public static LegacyAssociation AssociateLegacy(Uchwyt sfera, int id, int targetId, IReadOnlyCollection<string> grantedBranches)
+    {
+        if (Inaccessible(sfera, grantedBranches, id, targetId) is { } notFound)
+        {
+            return new LegacyAssociation(notFound, null, string.Empty, string.Empty);
+        }
+
+        var outcome = Associate(sfera, id, new SkojarzenieRequest { DocumentId = targetId, Apply = true });
+        return new LegacyAssociation(null, outcome, BareNumber(sfera, id), BareNumber(sfera, targetId));
+    }
+
+    /// <summary>
+    /// The HTTP answer of <see cref="AssociateLegacy"/>: 404, 400 (refused), 500 (not in the database after the save; the
+    /// reasons in <c>errors</c>), else 200 with the ids, <c>relationType: related</c>, the bare numbers and
+    /// <c>alreadyAssociated</c>.
+    /// </summary>
+    public static ObjectResult LegacyAnswer(int id, int targetId, LegacyAssociation result, ILogger logger)
+    {
+        if (result.NotFound != null)
+        {
+            return new NotFoundObjectResult(ApiResponse<object>.Error(result.NotFound));
+        }
+
+        var outcome = result.Outcome!;
+        if (outcome.Refusal != null)
+        {
+            return new BadRequestObjectResult(ApiResponse<object>.Error(outcome.Refusal));
+        }
+
+        if (!outcome.Applied)
+        {
+            logger.LogError("[Skojarzenie] {Id} -> {Target}: not saved: {Errors}", id, targetId, string.Join("; ", outcome.Errors));
+            return new ObjectResult(ApiResponse<object>.Error("The association was not saved", outcome.Errors))
+            {
+                StatusCode = StatusCodes.Status500InternalServerError,
+            };
+        }
+
+        logger.LogInformation("[Skojarzenie] {Id} -> {Target}: associated (already: {Already})", id, targetId, outcome.AlreadyAssociated);
+        return new OkObjectResult(ApiResponse<object>.Ok(new
+        {
+            SourceDocumentId = id,
+            TargetDocumentId = targetId,
+            RelationType = DocumentLinks.Related,
+            SourceDocumentNumber = result.SourceNumber,
+            TargetDocumentNumber = result.TargetNumber,
+            outcome.AlreadyAssociated,
+        }, outcome.AlreadyAssociated ? "Documents were associated already" : "Documents associated successfully"));
     }
 
     public enum RemovalStatus
@@ -218,6 +296,68 @@ public static class DocumentSkojarzenie
         !string.IsNullOrWhiteSpace(number) ? number
         : !string.IsNullOrWhiteSpace(symbol) ? symbol
         : id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// The documents associated with <paramref name="id"/> either way round (<c>Skojarzenie</c>, "dokumenty skojarzone"),
+    /// in the order of the associations. One SQL projection. Must run on the SDK thread.
+    /// </summary>
+    public static List<int> AssociatedIds(Uchwyt sfera, int id) =>
+        OtherEnds(id, sfera.Skojarzenia().Dane.Wszystkie()
+            .Where(s => s.GlownyDokumentId == id || s.SkojarzonyDokumentId == id)
+            .OrderBy(s => s.Id)
+            .Select(s => new { s.GlownyDokumentId, s.SkojarzonyDokumentId })
+            .AsEnumerable()
+            .Select(s => ((int?)s.GlownyDokumentId, (int?)s.SkojarzonyDokumentId)));
+
+    /// <summary>
+    /// The documents associated with <paramref name="id"/> either way round (<see cref="AssociatedIds"/>), loaded in one
+    /// query, in the order of the associations. Must run on the SDK thread.
+    /// </summary>
+    public static List<Dokument> AssociatedDocuments(Uchwyt sfera, int id)
+    {
+        var ids = AssociatedIds(sfera, id);
+        if (ids.Count == 0)
+        {
+            return new List<Dokument>();
+        }
+
+        var loaded = sfera.Dokumenty().Dane.Wszystkie().Where(d => ids.Contains(d.Id)).ToList();
+        return ids.Select(associatedId => loaded.FirstOrDefault(d => d.Id == associatedId)).OfType<Dokument>().ToList();
+    }
+
+    /// <summary>
+    /// The other end of each association row (main, associated) of <paramref name="id"/>, once each, in row order; a row
+    /// without the other end or with the document on both ends gives nothing.
+    /// </summary>
+    public static List<int> OtherEnds(int id, IEnumerable<(int? Main, int? Associated)> rows) =>
+        rows.Select(r => r.Main == id ? r.Associated : r.Associated == id ? r.Main : null)
+            .OfType<int>()
+            .Where(other => other != id)
+            .Distinct()
+            .ToList();
+
+    /// <summary>
+    /// <c>GET /api/documents/{id}/associations</c>: adds the associated documents (<paramref name="associated"/>) to the
+    /// documents Nexo links itself (<paramref name="listed"/>: related and realizing documents) with
+    /// <c>relationType: related</c>, the relation <c>POST {id}/associate</c> writes. A document listed already keeps its
+    /// entry, so each document is listed once. The endpoint used to leave associations out, so one saved by
+    /// <c>POST {id}/associations</c> could not be read back there.
+    /// </summary>
+    public static List<DocumentListItemDto> WithAssociated(IEnumerable<DocumentListItemDto> listed, IEnumerable<DocumentListItemDto> associated)
+    {
+        var result = listed.ToList();
+        var ids = result.Select(d => d.Id).ToHashSet();
+        foreach (var document in associated)
+        {
+            if (ids.Add(document.Id))
+            {
+                document.RelationType = DocumentLinks.Related;
+                result.Add(document);
+            }
+        }
+
+        return result;
+    }
 
     /// <summary>Why the association cannot be written; null when it can.</summary>
     public static string? Refusal(int mainId, bool mainFound, int associatedId, bool associatedFound)

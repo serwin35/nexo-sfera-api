@@ -230,6 +230,13 @@ w oddziale IT:
 - `branchSymbol` przyjmują: faktura sprzedaży, paragon (zwykły, imienny, fiskalny), faktura zaliczkowa, faktura VAT marża,
   faktura zakupu i zamówienie od klienta (`/api/documents/...`) oraz WZ, PZ, RW i PW (`/api/warehouse-documents/...`).
   Pełna lista: `GET /api/documents/capabilities` → `requestBranch`. Każdy inny endpoint odrzuca to pole (400).
+- Klucz z oddziałami (`DefaultBranch` lub `AllowedBranches`) czyta i wiąże tylko dokumenty swoich oddziałów.
+  `GET /api/documents/{id}`, `GET /api/documents/{id}/associations`, `POST /api/documents/{id}/associations`,
+  `POST /api/documents/{id}/associate` i `POST /api/warehouse-documents/{id}/associate` odpowiadają na dokument spoza
+  nich `404` z tym samym komunikatem co brak dokumentu. Powiązany dokument spoza nich znika z `relatedDocuments` i z listy
+  `associations`, a `message` mówi, ile ich pominięto. `lot-trace` pokazuje taki dokument tylko z typem („WZ in a branch
+  this API key was not granted”), bez numeru. Klucz bez oddziałów widzi wszystko jak dotąd. Dokument bez jednostki
+  (`MiejsceWprowadzenia` puste) jest poza każdym oddziałem.
 - Korekty (korekta faktury sprzedaży, zwrot do paragonu, korekta faktury zakupu, korekta PZ) nie przyjmują `branchSymbol`: Nexo
   zakłada je w oddziale korygowanego dokumentu. Most sprawdza to przed zapisem i odrzuca korektę, którą Nexo umieściłby
   gdzie indziej.
@@ -395,7 +402,14 @@ curl -X POST http://localhost:5000/api/customers \
 - `bankAccount`, `paymentTermSales`, `paymentTermPurchase`, `tradeCreditLimit`, `maxCreditPaymentTerm`, `messageText`,
   `alwaysUseEuVat: true`, `vatDeductible: false`, `agriculturalProducer: true`, `displayMessage: true` i
   `loyaltyProgramParticipant: true` zapisuje tak samo jak `PUT` (niżej) i odczytuje z bazy po zapisie (`500`, gdy nexo
-  czegoś nie zachował). `sun`, `contractorType` inny niż `0` i `bankName` dają `400` z powodem.
+  czegoś nie zachował). `sun`, `contractorType` inny niż `0`, `bankName` i `documentBlock: true` dają `400` z powodem
+  (`documentBlock` to `Podmiot.BlokadaWystawianiaDokumentow`, którego nexo nie używa; wcześniej most go zapisywał bez
+  skutku). `documentBlock: false` nic nie zmienia.
+- Pole, którego model `POST` nie zna (literówka, także w `address`), daje `400` z jego nazwą, jak w `PUT`; wcześniej było
+  pomijane, a kartoteka powstawała bez niego.
+- `saved: false` mają wszystkie `400`, także te z walidacji modelu przed mostem (za długi tekst, wartość złego typu w
+  JSON-ie): wtedy odpowiedź to `ApiResponse` z `message` „Invalid request; nothing was saved” i polami w `errors`
+  (`shortName: …`), zamiast `ValidationProblemDetails` bez `saved`. Inne endpointy zwracają ten błąd jak dotąd.
 
 **Kredyt kupiecki (`allowTradeCredit`)** — `POST /api/customers` i `PUT /api/customers/{id}`
 (`GET /api/documents/capabilities` → `customerTradeCredit`: `create`, `update`). Ustawia w kartotece „Zezwalaj na kredyt
@@ -430,7 +444,10 @@ porównują `GET /api/customers/by-nip/{nip}`, kontrola duplikatu w `POST` i `PU
 - `POST`: NIP, który ma już jakakolwiek kartoteka (także nieaktywna), daje `409`; kartoteka dostaje NIP po normalizacji.
 - Dokumenty (FS, ZK, FZ, korekty bez oryginału, paragon imienny, zaliczkowa, VAT marża, WZ, PZ, ZD, oferta, KP/KW):
   kontrahent po `id` albo NIP-ie tą samą regułą; nieznane `id`, NIP bez kartoteki albo z kilkoma daje `400`, nic nie
-  jest zapisywane (wcześniej dokument szedł bez kontrahenta albo z pierwszą kartoteką). Gdy nexo odmówi ustawienia
+  jest zapisywane (wcześniej dokument szedł bez kontrahenta albo z pierwszą kartoteką). `id` i NIP wysłane razem muszą
+  wskazywać tę samą kartotekę (NIP po normalizacji); inaczej `400` „…: contractor N has NIP X, not Y”, nic nie jest
+  zapisywane. Wcześniej `id` wygrywało bez słowa, a NIP innej kartoteki był pomijany. BP/BW (`settlements`) przyjmują
+  tylko jedno z nich, jak dotąd. Gdy nexo odmówi ustawienia
   znalezionego kontrahenta na FS, WZ lub PZ (np. nieaktywny albo zablokowany), dokument dostaje `400` z komunikatem nexo.
 - Kilka kartotek z jednym NIP-em nie zawsze jest duplikatem: gmina i jej jednostki mogą mieć wspólny NIP (Podmiot3 w
   KSeF). Przed dezaktywacją sprawdź, czy to ten sam nabywca.
@@ -467,7 +484,8 @@ curl -X PUT http://localhost:5000/api/customers/102480 \
 - `nip`: zapisywany po normalizacji i tylko wtedy, gdy się zmienia; NIP innej kartoteki daje `409` z listą w `data`.
 - Każde zapisane pole most sprawdza na kartotece tuż przed `Zapisz()` (`400`, nic nie zapisane) i odczytuje z bazy po
   zapisie: gdy nexo go nie zachowa, odpowiedź to `500` z kartoteką w `data` i polem w `errors`.
-- `saved` w odpowiedzi `PUT` i `POST`: `false` — nic nie zostało zapisane (każde `400`, `404`, `409` i `validateOnly`);
+- `saved` w odpowiedzi `PUT` i `POST`: `false` — nic nie zostało zapisane (każde `400`, także z walidacji modelu, `404`,
+  `409` i `validateOnly`);
   `true` — zapisane (`200`/`201`, albo `500` „zapisane, ale nie tak, jak w żądaniu”: popraw kartotekę w Subiekcie);
   brak pola przy nieoczekiwanym `500` — nie wiadomo, sprawdź kartotekę `GET`-em.
 - Pole, którego model `PUT` nie zna (np. literówka `validate_only`, także w `address`), daje `400` z jego nazwą, zamiast
@@ -490,7 +508,8 @@ curl -X PUT http://localhost:5000/api/customers/102480 \
   Konto staje się podstawowym (`RachunekPodstawowy`): istniejące konto kartoteki z tym numerem (nieaktywne zostaje
   aktywowane) albo nowe, dodane metodą nexo `DodajRachunekBankowy` (aktywne, w walucie systemowej, z nazwą oddziału
   banku z katalogu banków, tak jak w Subiekcie). Poprzednie podstawowe zostaje na kartotece; nic nie jest kasowane ani
-  dezaktywowane. Gdy kartoteka dochodzi do dwóch kont, nexo sam aktywuje nieaktywne konto podstawowe. Kartoteka z
+  dezaktywowane. Gdy kartoteka dochodzi do dwóch kont, nexo sam aktywuje nieaktywne konto podstawowe
+  (`RachunekOfWlascicielAdded`); jeśli ma zostać nieaktywne, zdezaktywuj je potem w Subiekcie. Kartoteka z
   jednym kontem, które nie jest podstawowe, dostaje `400`: najpierw wyślij numer tego konta (zostanie podstawowym) albo
   ustaw podstawowe w Subiekcie. Nexo sprawdza, czy ten numer ma aktywne konto innego kontrahenta
   (`IstniejeRachunekOTymSamymNumerzeBlad`, z nazwą i NIP-em tamtych kartotek); czy to blokuje zapis, nie jest jeszcze
@@ -793,7 +812,9 @@ PUT /api/customer-orders/4567   { "deliveryMethodId": 5 }
 - `associated-by` — „Dokumenty skojarzone”, w których ten dokument jest skojarzony.
 
 Ten sam dokument może pojawić się raz w każdej relacji. Pusta lista oznacza dokument bez powiązań. Wcześniej pole
-zawsze było `null`.
+zawsze było `null`. Klucz z oddziałami nie widzi dokumentów spoza nich: brak dokumentu i dokument z innego oddziału dają
+ten sam `404`, a powiązany dokument z innego oddziału znika z listy (`message` mówi, ile ich pominięto). Korekta
+dokumentu z innego oddziału zachowuje `correction`, ale bez `originalDocumentId` i `originalDocumentNumber`.
 
 ### Powiązania pozycji dokumentu (`line-links`)
 
@@ -894,12 +915,18 @@ tylko skojarzenie. Żaden z dokumentów nie jest otwierany do edycji, więc pozy
 
 - Bez `apply` (domyślnie `false`) to próba: odpowiedź podaje oba dokumenty i to, czy są już skojarzone.
 - Dokumenty skojarzone już wcześniej, w którąkolwiek stronę, dają `alreadyAssociated: true`; nic nie jest zapisywane.
-- Brak dokumentu albo dokument sam ze sobą → `400` z `refusal`. Odmowa zapisu przez Subiekta → `500` z błędami Sfery.
+- Brak dokumentu albo dokument spoza oddziałów klucza API (którykolwiek z dwóch) → `404`, ten sam komunikat dla obu,
+  także przy próbie (wcześniej brak dokumentu dawał `400`, a oddziałów nie sprawdzano). Dokument sam ze sobą → `400` z
+  `refusal`. Odmowa zapisu przez Subiekta → `500` z błędami Sfery.
 - `applied` jest odczytywane z bazy po zapisie.
+- `GET /api/documents/{id}/associations` pokazuje dokumenty powiązane (`relationType: null`), realizujące
+  (`realization`) i teraz także skojarzone w którąkolwiek stronę (`related`, raz na dokument, po tamtych). Wcześniej
+  skojarzenia zapisanego tym endpointem nie było na tej liście.
 - Starsza ścieżka `POST /api/documents/{id}/associate` z `{"targetDocumentId": 123}` zapisuje to samo skojarzenie
   (jak `apply: true`) i też odczytuje je z bazy; wcześniej dopisywała dokument do `DokumentyPowiazane` i zwracała sukces bez
   zapisu. Przyjmuje tylko `relationType: related` (domyślnie); `realization` i `correction` → `400`, bo te powiązania nexo
-  tworzy sam. Dokument spoza oddziałów klucza API → `404`.
+  tworzy sam. Dokument spoza oddziałów klucza API → `404`. `POST /api/warehouse-documents/{id}/associate` robi teraz
+  dokładnie to samo (wcześniej zapisywał `DokumentyPowiazane` przez `dynamic`, bez odczytu z bazy i bez oddziałów).
 - `DELETE /api/documents/{id}/associations/{targetId}` usuwa skojarzenie między dwoma dokumentami (w którąkolwiek stronę)
   i sprawdza w bazie, że go nie ma (inaczej `500`). Powiązanie, które nexo utrzymuje sam (dokumenty powiązane i
   realizujące) → `400`, nie jest usuwane. Brak skojarzenia → `404`.
@@ -1356,6 +1383,9 @@ curl -X POST http://localhost:5000/api/warehouse-documents/rw/from-order \
 
 ### Powiązanie dokumentów (np. RW z PW)
 
+Skojarzenie (`Skojarzenie`, „Dokumenty skojarzone”), to samo co `POST /api/documents/{id}/associate`: odczytane z bazy po
+zapisie, tylko `relationType: related`, dokument spoza oddziałów klucza API → `404`.
+
 ```bash
 curl -X POST http://localhost:5000/api/warehouse-documents/109622/associate \
   -H "Content-Type: application/json" \
@@ -1618,7 +1648,8 @@ Trzy odczyty, które niczego nie zapisują ani nie rezerwują (wymagają klucza 
   przychód karty (`Przychody`) z dokumentem, który go przyjął, i każdym rozchodem (`Rozchody.PrzychodZrodlowy_Id`),
   który z niego wziął, z dokumentem wydania (przez `Wydania`) albo rezerwacji (przez `Rezerwacje`) i ilością, która
   została (`remaining`). Mówi, czemu dokument z datą wsteczną nie ma wolnego stanu: starą dostawę zabrał późniejszy
-  rozchód albo rezerwacja.
+  rozchód albo rezerwacja. Klucz z oddziałami widzi numer dokumentu tylko ze swoich oddziałów; inny dokument zostaje na
+  swoim miejscu z typem i ilościami, bez numeru („WZ in a branch this API key was not granted”), jak w `line-links`.
 - `POST /api/inventory/lot-swap` `{ "issueId": <Rozchody.Id>, "toReceiptId": <Przychody.Id>, "quantity": 2,
   "apply": false }`: przenosi część wydania na inną dostawę tej samej karty i magazynu przez egzekutor Nexo
   (`IMagazynier.Znajdz(Wydanie)`, `IWydanie.Wycofaj` z obecnej dostawy, `IWydanie.Zadysponuj` z nowej,

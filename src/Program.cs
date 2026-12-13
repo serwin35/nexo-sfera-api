@@ -86,6 +86,13 @@ builder.Services.AddControllers(options =>
     options.Filters.Add(new NexoSferaApi.Filters.DocumentNumberExtensionFieldFilter());
     // branchSymbol likewise: only the endpoints in RequestBranch.SupportedEndpoints apply it (AppliesRequestBranch).
     options.Filters.Add(new NexoSferaApi.Filters.RequestBranchFieldFilter());
+}).ConfigureApiBehaviorOptions(options =>
+{
+    // Actions that state "saved" (POST/PUT /api/customers) answer a request refused by model validation with their own
+    // ApiResponse and saved: false; every other action keeps the framework's ValidationProblemDetails.
+    var fallback = options.InvalidModelStateResponseFactory;
+    options.InvalidModelStateResponseFactory = context =>
+        NexoSferaApi.Filters.StatesSavedAttribute.InvalidModelResponse(context, fallback);
 });
 builder.Services.AddRouting(options => options.LowercaseUrls = true);
 builder.Services.AddEndpointsApiExplorer();

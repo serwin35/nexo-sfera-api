@@ -219,23 +219,11 @@ public static class CustomerOrderCreator
     }
 
     /// <summary>
-    /// The customer by id, or the contractor with the NIP (<see cref="CustomerReader.ContractorByNip"/>: compared normalised;
-    /// the only card, or the only active one of several).
+    /// The customer by id, or the contractor with the NIP (<see cref="CustomerReader.ContractorByIdOrNip"/>: compared
+    /// normalised; the only card, or the only active one of several). Both sent: the id's card must hold that NIP.
     /// </summary>
-    private static Podmiot? ResolveCustomer(Uchwyt sfera, CreateCustomerOrderRequest request, List<string> errors)
-    {
-        var podmioty = sfera.Podmioty().Dane.Wszystkie();
-        if (request.CustomerId is int customerId)
-        {
-            var byId = podmioty.FirstOrDefault(p => p.Id == customerId);
-            if (byId == null) errors.Add($"customerId: contractor {customerId} not found.");
-            return byId;
-        }
-
-        if (string.IsNullOrWhiteSpace(request.CustomerNIP)) return null;
-
-        return CustomerReader.ContractorByNip(sfera, request.CustomerNIP, "customerNIP", "customerId", errors);
-    }
+    private static Podmiot? ResolveCustomer(Uchwyt sfera, CreateCustomerOrderRequest request, List<string> errors) =>
+        CustomerReader.ContractorByIdOrNip(sfera, request.CustomerId, request.CustomerNIP, "customerId", "customerNIP", errors);
 
     private static Magazyn? ResolveWarehouse(Uchwyt sfera, CreateCustomerOrderRequest request, List<string> errors)
     {
