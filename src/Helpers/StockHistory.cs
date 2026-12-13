@@ -34,9 +34,12 @@ namespace NexoSferaApi.Helpers;
 /// </list>
 /// <para>
 /// The breakdown by document (<c>groupBy=documentSymbol</c>) takes a movement's document from the line that holds it:
-/// a return receipt from <c>Przychod.Zwrot.PozycjaDokumentu</c> (<c>Zwroty.PozycjaDokumentuId</c>, many to one), any
-/// other receipt from its delivery's line <c>Partia.Przyjecie.PozycjaDokumentu</c> (<c>PozycjeDokumentu.Przyjecie_Id</c>),
-/// an issue from <c>Rozchod.Wydanie.PozycjaDokumentu</c> (<c>PozycjeDokumentu.Wydanie_Id</c>) [doc, meta]. The last two
+/// a receipt with a <c>Zwrot</c> (a return; per gate B also a transfer in, which keeps the moved lot [unverified in
+/// data]) from <c>Przychod.Zwrot.PozycjaDokumentu</c> (<c>Zwroty.PozycjaDokumentuId</c>, many to one); a receipt made
+/// from an issue (<c>RozchodZrodlowy</c>) without a <c>Zwrot</c> from none (its lot's delivery is another document);
+/// any other receipt from its delivery's line <c>Partia.Przyjecie.PozycjaDokumentu</c>
+/// (<c>PozycjeDokumentu.Przyjecie_Id</c>); an issue from <c>Rozchod.Wydanie.PozycjaDokumentu</c>
+/// (<c>PozycjeDokumentu.Wydanie_Id</c>) [doc, meta]. The last two
 /// are the far end of a key with no unique constraint documented: a second line there comes back as a second SQL row,
 /// so each product's breakdown is checked against its period movements counted without the documents
 /// (<see cref="Rules"/>). The transfer pair is <c>DokumentMMW</c> (issue lines) and <c>DokumentMMP</c> [IL of the
@@ -362,8 +365,9 @@ public static class StockHistory
 
     /// <summary>
     /// The receipts that <see cref="MovementsByProduct"/> counts, dated from <paramref name="from"/> (null: all), summed
-    /// per product and type symbol of the document line that holds each: the return's line for a return, else the line
-    /// of the receipt's delivery; null when there is none (one SQL <c>GROUP BY</c>).
+    /// per product and type symbol of the document line that holds each: the line of its <c>Zwrot</c> (returns, and
+    /// transfers in, which keep the moved lot), else, for a receipt not made from an issue, the line of its delivery;
+    /// null when there is none (one SQL <c>GROUP BY</c>).
     /// </summary>
     public static IQueryable<DocumentSymbolRow> ReceiptsByDocumentSymbol(
         IQueryable<Przychod> receipts,
@@ -388,11 +392,15 @@ public static class StockHistory
             .Select(p => new
             {
                 ProductId = p.Asortyment.Id,
+                // A receipt made from an issue (RozchodZrodlowy) keeps the issued lot, so its delivery's line is the
+                // lot's first document, not this movement's: without a Zwrot it has no line of its own (unknown).
                 DocumentSymbol = p.Zwrot != null
                     ? (p.Zwrot.PozycjaDokumentu != null ? p.Zwrot.PozycjaDokumentu.Dokument.Symbol : null)
-                    : (p.Partia != null && p.Partia.Przyjecie != null && p.Partia.Przyjecie.PozycjaDokumentu != null
-                        ? p.Partia.Przyjecie.PozycjaDokumentu.Dokument.Symbol
-                        : null),
+                    : p.RozchodZrodlowy != null
+                        ? null
+                        : (p.Partia != null && p.Partia.Przyjecie != null && p.Partia.Przyjecie.PozycjaDokumentu != null
+                            ? p.Partia.Przyjecie.PozycjaDokumentu.Dokument.Symbol
+                            : null),
                 p.Ilosc,
             })
             .GroupBy(x => new { x.ProductId, x.DocumentSymbol })

@@ -109,29 +109,39 @@ Po co: wyjaśnić różnicę z ILUO rodzajem dokumentu (PZ, WZ, MM, korekty…) 
   liczy się jak w stanie). Bez `groupBy` most nie liczy ani rozbicia, ani sum okresu.
 - Każda pozycja dostaje `periodReceivedQuantity`, `periodIssuedQuantity` (ruch w okresie liczony bez dokumentów),
   `byDocumentSymbol[]` = `{documentSymbol, receivedQuantity, issuedQuantity, receiptRows, issueRows}` i
-  `breakdownAddsUp`. `totals` dostają to samo zsumowane po wszystkich kartach (`totals.byDocumentSymbol`,
-  `productsWithUnreliableBreakdown`). Nagłówek: `groupBy`, `breakdownFrom`.
+  `breakdownAddsUp`. `totals`: `periodReceivedQuantity` / `periodIssuedQuantity` po wszystkich kartach,
+  `byDocumentSymbol` zsumowane **tylko po kartach, których rozbicie się sumuje**, `breakdownAddsUp` (czy sumuje się
+  rozbicie każdej karty), `productsWithUnreliableBreakdown` i osobno `unreliableByDocumentSymbol` (rozbicie kart, które
+  się nie sumują; nie używać). Nagłówek: `groupBy`, `breakdownFrom`.
 - `documentSymbol` to `Dokument.Symbol`, „symbol pobrany z wbudowanej konfiguracji dokumentu” [doc]; dokument z
   własnej konfiguracji ma swój symbol w `SymbolRzeczywisty`, którego most tu nie używa.
 - Dokument ruchu to dokument pozycji, która go trzyma:
-  - przychód ze zwrotu (`Przychod.Zwrot` ustawione): pozycja zwrotu, `Zwrot.PozycjaDokumentu`
-    (`Zwroty.PozycjaDokumentuId`, wiele do jednego, bez duplikatów) [doc, meta]; zwrot idzie więc do swojej korekty
-    (np. KWZ), a nie do PZ swojej partii;
+  - przychód z `Zwrot` (zwrot; według przeglądu gate B także przyjęcie MM, które zachowuje przesuniętą partię
+    [unverified na danych]): pozycja zwrotu, `Zwrot.PozycjaDokumentu` (`Zwroty.PozycjaDokumentuId`, wiele do jednego,
+    bez duplikatów) [doc, meta]; zwrot idzie więc do swojej korekty (np. KWZ), a przyjęcie MM do MMP, a nie do PZ
+    swojej partii;
+  - przychód z rozchodu (`RozchodZrodlowy` ustawione) bez `Zwrot`: `unknown`. Zachowuje partię wydanego towaru, więc
+    pozycja dostawy tej partii to pierwszy dokument partii (np. PZ), a nie dokument tego ruchu;
   - inny przychód: pozycja jego dostawy, `Partia.Przyjecie.PozycjaDokumentu` (`PozycjeDokumentu.Przyjecie_Id`) [doc];
   - rozchód: pozycja wydania, `Rozchod.Wydanie.PozycjaDokumentu` (`PozycjeDokumentu.Wydanie_Id`) [doc]. Tak samo czyta
     wydania raport Nexo (`Pozycje[].Wydanie.Rozchody`) [IL].
   - Przesunięcie to para dokumentów `DokumentMMW` (pozycje z wydaniem) i `DokumentMMP` [IL raportu], więc MM
-    pokaże się jako dwa symbole (jakie dokładnie: [unverified], przypuszczalnie MMW i MMP).
-- `unknown`: ruch, którego żadna pozycja dokumentu nie trzyma. Przypuszczalnie: przychody bez dostawy, wydania
+    pokaże się jako MMW (wydanie z magazynu) i MMP (przyjęcie na magazyn); dokładne napisy [unverified].
+- `unknown`: ruch, którego dokumentu most nie umie przypisać: przychody z rozchodu bez `Zwrot` (wyżej) i ruch, którego
+  żadna pozycja dokumentu nie trzyma. Przypuszczalnie: przychody bez dostawy, wydania
   „ruchu wewnętrznego” przy przenoszeniu rezerwacji (`Wydanie.RuchWewnetrzny`), udziały produkcyjne
   (`UdzialyProdukcyjne.Wydanie_Id` / `Przyjecie_Id`) [unverified]. Liczba takich wierszy idzie do `warnings`.
 - Kontrola: `PozycjeDokumentu.Przyjecie_Id` i `Wydanie_Id` nie mają w dokumentacji bazy ograniczenia unikalności. Gdyby
   dwie pozycje (np. PZ i FZ) wskazywały tę samą dostawę albo to samo wydanie, SQL zwróci ruch dwa razy. Dlatego rozbicie
   każdej karty jest porównane z jej ruchem w okresie liczonym bez dokumentów: niezgodność daje `breakdownAddsUp: false`,
-  licznik w `totals` i ostrzeżenie z symbolami kart (do 20). Takiego rozbicia nie używać.
+  licznik w `totals`, `totals.breakdownAddsUp: false` i ostrzeżenie z symbolami kart (do 20). Taka karta nie wchodzi do
+  `totals.byDocumentSymbol`, tylko do `totals.unreliableByDocumentSymbol`. Takiego rozbicia nie używać.
 - Dodatkowe zapytania SQL: przychody i rozchody (każde jedno `GROUP BY` po karcie i symbolu), a z `from` jeszcze
   jedno z ruchem okresu bez dokumentów (do kontroli); razem najwyżej 9. Bez `from` okres to cały ruch, więc kontrola
   bierze sumy stanu.
+- Rozbicie to dodatkowe zapytania na cały magazyn, więc wywołanie z `groupBy` mierz osobno (nie zakładaj czasu
+  wywołania bez niego). Dla końca roku podawaj `from` = 1 stycznia tego roku (`from=2025-01-01&date=2025-12-31`), żeby
+  rozbicie objaśniało ruch tego roku.
 
 ## Wartość
 
@@ -202,9 +212,10 @@ Zanim użyjesz dat historycznych. Zasady każdego kroku:
 2. **Jeden koniec roku, cała lista** wobec eksportu raportu Nexo „Remanent na dzień” (magazyn MG, według symbolu,
    towary na magazynie, bez rezerwacji dostaw) na ten sam dzień. Porównaj po symbolu wszystkie karty: **ilość
    dokładnie, wartość do groszy**. Każda inna różnica: stop, zgłosić.
-3. Rozbicie: `groupBy=documentSymbol&from=<1 stycznia>` dla dzisiejszej daty. `totals.productsWithUnreliableBreakdown`
-   ma być 0; sprawdź, jakie symbole wyszły (zwłaszcza MM i korekty) i ile wierszy jest w `unknown`. Dla jednej karty z
-   MM porównaj z listą jej dokumentów w Subiekcie.
+3. Rozbicie: `groupBy=documentSymbol&from=<1 stycznia>` dla dzisiejszej daty, osobnym wywołaniem i z osobnym
+   pomiarem czasu. `totals.breakdownAddsUp` ma być `true` (`productsWithUnreliableBreakdown` 0); sprawdź, jakie symbole
+   wyszły (zwłaszcza MMW / MMP i korekty) i ile wierszy jest w `unknown`. Dla jednej karty z MM porównaj z listą jej
+   dokumentów w Subiekcie.
 4. **Dopiero potem** pozostałe lata 2021-12-31 … 2025-12-31 (rozbicie z `from` = 1 stycznia danego roku), każdy na
    tych samych zasadach. Przy każdym roku czytaj `warnings` (godzina w datach, anulowane dokumenty, ujemne stany,
    przychody bez dostawy, `unknown`, rozbicie, które się nie sumuje).
@@ -225,4 +236,5 @@ Zanim użyjesz dat historycznych. Zasady każdego kroku:
 - Czy `StanyMagazynowe.IloscDostepna` pomniejsza rezerwacje dostaw.
 - Teza z briefu, że `IloscDostepna(D)` ogranicza datą tylko przychody.
 - Rozbicie: czy któraś dostawa albo wydanie ma dwie pozycje dokumentu (kontrola `breakdownAddsUp` to wychwyci), jakie
-  symbole mają dokumenty MM i co trafia do `unknown`.
+  dokładnie symbole mają dokumenty MM (oczekiwane MMW / MMP), czy przyjęcie MM ma `Zwrot` z pozycją MMP (z przeglądu
+  gate B; bez tego trafi do `unknown`) i co jeszcze trafia do `unknown`.

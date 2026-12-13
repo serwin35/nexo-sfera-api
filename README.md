@@ -1686,9 +1686,13 @@ każdej karty magazynu stan na **koniec** dnia `date`, policzony z ruchu magazyn
   30 s z ADO.NET [unverified]); przekroczenie to 500. Wywołuj poza godzinami pracy, jedno naraz.
 - `groupBy=documentSymbol` (opcjonalnie `from=yyyy-MM-dd`, domyślnie od pierwszego ruchu): każda karta dostaje
   `byDocumentSymbol[]` = przyjęte i wydane w okresie od `from` do końca `date` według symbolu dokumentu, którego pozycja
-  trzyma ruch (`Dokument.Symbol`: PZ, WZ, MMW/MMP, KWZ…; `unknown`, gdy żadna), oraz `periodReceivedQuantity`,
-  `periodIssuedQuantity` i `breakdownAddsUp` (false: rozbicie nie sumuje się do ruchu w okresie, nie używać). Stan
-  liczy się zawsze od pierwszego ruchu. Bez `groupBy` rozbicie i sumy okresu nie są liczone.
+  trzyma ruch (`Dokument.Symbol`: PZ, WZ, MMW przy wydaniu MM i MMP przy przyjęciu MM, KWZ…, dokładne napisy
+  [unverified]; `unknown`, gdy żadna albo gdy przychód z rozchodu nie ma `Zwrot`), oraz `periodReceivedQuantity`,
+  `periodIssuedQuantity` i `breakdownAddsUp` (false: rozbicie nie sumuje się do ruchu w okresie, nie używać).
+  `totals.byDocumentSymbol` sumuje tylko karty, których rozbicie się sumuje; pozostałe są w
+  `totals.unreliableByDocumentSymbol`, a `totals.breakdownAddsUp` mówi, czy takich nie ma. Stan liczy się zawsze od
+  pierwszego ruchu. Bez `groupBy` rozbicie i sumy okresu nie są liczone. Na koniec roku: `from` = 1 stycznia tego
+  roku; wywołanie z `groupBy` mierz osobno.
 - Klucz z `AllowedBranches` widzi magazyn, gdy ma oddział, który go używa (`Magazyn.JednostkiOrganizacyjne`), albo gdy
   magazynu nie używa żadna jednostka (nie należy do żadnego oddziału, jak dokumenty w #126); inaczej 404 jak dla
   nieistniejącego magazynu.

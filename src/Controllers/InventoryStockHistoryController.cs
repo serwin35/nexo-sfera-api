@@ -46,9 +46,11 @@ public class InventoryStockHistoryController : ControllerBase
     /// and compare with Nexo before trusting a past date (README, docs/stock-history.md).
     /// With <c>groupBy=documentSymbol</c> each item also carries <c>byDocumentSymbol</c>: its movements dated from
     /// <c>from</c> (default: the first movement) to the end of <c>date</c>, received and issued per type symbol of the
-    /// document line that holds each movement (<c>Dokument.Symbol</c>: PZ, WZ, MMW, MMP, KWZ…), <c>unknown</c> when Nexo
-    /// links a movement to no line; <c>breakdownAddsUp</c> false marks a product whose breakdown does not add up to its
-    /// period movements. The stock figures always count from the first movement.
+    /// document line that holds each movement (<c>Dokument.Symbol</c>: PZ, WZ, MMW out, MMP in, KWZ…), <c>unknown</c>
+    /// when the bridge cannot attribute it (no line, or a receipt made from an issue without a <c>Zwrot</c>);
+    /// <c>breakdownAddsUp</c> false marks a product whose breakdown does not add up to its period movements, and such
+    /// products are summed in <c>totals.unreliableByDocumentSymbol</c>, not <c>totals.byDocumentSymbol</c>. The stock
+    /// figures always count from the first movement.
     /// </remarks>
     /// <param name="date">The day, yyyy-MM-dd; the stock at its end.</param>
     /// <param name="warehouse">Warehouse symbol; MG when absent.</param>

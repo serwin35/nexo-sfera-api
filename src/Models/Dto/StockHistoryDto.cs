@@ -192,13 +192,30 @@ public class StockHistoryTotalsDto
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public decimal? PeriodIssuedQuantity { get; set; }
 
-    /// <summary>With <c>groupBy</c>: the breakdown summed over all products (quantities of different units added up).</summary>
+    /// <summary>
+    /// With <c>groupBy</c>: the breakdown summed over the products whose breakdown adds up (quantities of different units
+    /// added up). Products whose breakdown does not add up are in <see cref="UnreliableByDocumentSymbol"/> instead.
+    /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<StockHistoryDocumentSymbolDto>? ByDocumentSymbol { get; set; }
+
+    /// <summary>
+    /// With <c>groupBy</c>: whether every product's breakdown adds up. False: <see cref="ByDocumentSymbol"/> leaves
+    /// <see cref="ProductsWithUnreliableBreakdown"/> products out, so it does not add up to the period quantities.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? BreakdownAddsUp { get; set; }
 
     /// <summary>With <c>groupBy</c>: products whose breakdown does not add up (<see cref="StockHistoryItemDto.BreakdownAddsUp"/>).</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? ProductsWithUnreliableBreakdown { get; set; }
+
+    /// <summary>
+    /// With <c>groupBy</c>: the breakdown of those products alone, reported apart and not to be used (a movement came
+    /// back linked to more than one document line). Empty when every breakdown adds up.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<StockHistoryDocumentSymbolDto>? UnreliableByDocumentSymbol { get; set; }
 }
 
 /// <summary>

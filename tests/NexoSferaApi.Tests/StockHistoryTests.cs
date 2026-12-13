@@ -466,9 +466,16 @@ public sealed class StockHistoryTests
         var bought = Delivery(10m, 100m);
         Receives(LineOf("PZ", 1), bought);
         var receipt = Receipt(shirt, Day.AddDays(-10), 10m, bought);
-        var moved = Delivery(4m, 40m);
-        Receives(LineOf("MMP", 2), moved);
-        var movedIn = Receipt(shirt, Day.AddDays(-3), 4m, moved);
+        var elsewhere = Receipt(shirt, Day.AddDays(-12), 4m, bought, Mg2);
+        var movedOutOfMg2 = Taken(elsewhere, Day.AddDays(-3), 4m);
+        Issues(LineOf("MMW", 6), movedOutOfMg2);
+        var movedIn = Receipt(shirt, Day.AddDays(-3), 4m, null);
+        movedIn.Partia = elsewhere.Partia;
+        movedIn.RozchodZrodlowy = movedOutOfMg2;
+        movedIn.Zwrot = new Zwrot { Id = ++_nextId, Ilosc = 4m };
+        var transferLine = LineOf("MMP", 2);
+        Link(transferLine.Zwroty, movedIn.Zwrot);
+        Point(movedIn.Zwrot, nameof(Zwrot.PozycjaDokumentu), transferLine);
         var sold = Taken(receipt, Day.AddDays(-4), 3m);
         Issues(LineOf("WZ", 3), sold);
         var movedOut = Taken(receipt, Day.AddDays(-6), 2m);
@@ -480,10 +487,13 @@ public sealed class StockHistoryTests
         Link(correctionLine.Zwroty, returned.Zwrot);
         Point(returned.Zwrot, nameof(Zwrot.PozycjaDokumentu), correctionLine);
         var bare = Receipt(shirt, Day.AddDays(-1), 5m, null);
+        var fromAnIssue = Receipt(shirt, Day.AddDays(-1), 2m, null);
+        fromAnIssue.Partia = receipt.Partia;
+        fromAnIssue.RozchodZrodlowy = movedOut;
         var unlinked = Taken(receipt, Day.AddDays(-1), 1m);
         Taken(receipt, Day.AddDays(-1), 2m, "reservation");
-        var receipts = new[] { receipt, movedIn, returned, bare }.AsQueryable();
-        var issues = new[] { receipt, movedIn, returned, bare }.SelectMany(p => p.Rozchody).AsQueryable();
+        var receipts = new[] { receipt, movedIn, returned, bare, fromAnIssue }.AsQueryable();
+        var issues = new[] { receipt, movedIn, returned, bare, fromAnIssue }.SelectMany(p => p.Rozchody).AsQueryable();
         var from = Day.AddDays(-5);
 
         var received = StockHistory.ReceiptsByDocumentSymbol(receipts, Mg.Id, from, Before, null)
@@ -491,8 +501,9 @@ public sealed class StockHistoryTests
         var issued = StockHistory.IssuesByDocumentSymbol(issues, Mg.Id, from, Before, null)
             .AsEnumerable().Select(r => (r.DocumentSymbol, r.Quantity, r.Rows)).OrderBy(r => r.DocumentSymbol ?? "~", StringComparer.Ordinal).ToList();
 
-        // A return goes to its own line (KWZ), not to its lot's delivery (PZ); a receipt or an issue no line holds: null.
-        Assert.Equal(new (string?, decimal, int)[] { ("KWZ", 1m, 1), ("MMP", 4m, 1), (null, 5m, 1) }, received);
+        // A return goes to its own line (KWZ) and a transfer in to its MMP, not to their lot's delivery (PZ); a receipt
+        // made from an issue without a Zwrot, or one or an issue no line holds: null.
+        Assert.Equal(new (string?, decimal, int)[] { ("KWZ", 1m, 1), ("MMP", 4m, 1), (null, 7m, 2) }, received);
         Assert.Equal(new (string?, decimal, int)[] { ("WZ", 3m, 1), (null, 1m, 1) }, issued);
         Assert.Equal(new string?[] { "MMP", "PZ", "KWZ", null }.OrderBy(s => s ?? "~", StringComparer.Ordinal),
             StockHistory.ReceiptsByDocumentSymbol(receipts, Mg.Id, null, Before, null).AsEnumerable().Select(r => r.DocumentSymbol).OrderBy(s => s ?? "~", StringComparer.Ordinal));
@@ -502,16 +513,16 @@ public sealed class StockHistoryTests
         Assert.Empty(StockHistory.ReceiptsByDocumentSymbol(receipts, Mg.Id, null, Before, "B"));
 
         // The period sums, counted without the documents, agree with the breakdown.
-        var row = Assert.Single(Movements(new[] { receipt, movedIn, returned, bare }));
+        var row = Assert.Single(Movements(new[] { receipt, movedIn, returned, bare, fromAnIssue }));
         var period = Assert.Single(StockHistory.PeriodMovementsByProduct(receipts, Mg.Id, from, Before, null));
-        Assert.Equal((501, 10m, 4m, 20m, 6m), (period.ProductId, period.ReceivedQuantity, period.IssuedQuantity, row.ReceivedQuantity, row.IssuedQuantity));
+        Assert.Equal((501, 12m, 4m, 22m, 6m), (period.ProductId, period.ReceivedQuantity, period.IssuedQuantity, row.ReceivedQuantity, row.IssuedQuantity));
         Assert.Empty(StockHistory.PeriodMovementsByProduct(receipts, Mg.Id, from, Before, "B"));
         var all = Assert.Single(StockHistory.PeriodMovementsByProduct(receipts, Mg.Id, DateTime.MinValue, Before, null));
         Assert.Equal((row.ReceivedQuantity, row.IssuedQuantity), (all.ReceivedQuantity, all.IssuedQuantity));
 
         var products = new[]
         {
-            new Rules.ProductMovements(501, "A", "Card A", "szt.", row.ReceivedQuantity, 0m, row.IssuedQuantity, 0m, 4, 4,
+            new Rules.ProductMovements(501, "A", "Card A", "szt.", row.ReceivedQuantity, 0m, row.IssuedQuantity, 0m, 5, 4,
                 PeriodReceivedQuantity: period.ReceivedQuantity, PeriodIssuedQuantity: period.IssuedQuantity),
         };
         var breakdown = received.Select(r => new Rules.DocumentMovements(501, r.DocumentSymbol, r.Quantity, 0m, r.Rows, 0))
@@ -521,11 +532,12 @@ public sealed class StockHistoryTests
 
         var item = Assert.Single(dto.Items);
         Assert.Equal(("documentSymbol", "2025-12-26"), (dto.GroupBy, dto.BreakdownFrom));
-        Assert.Equal(new[] { ("KWZ", 1m, 0m), ("MMP", 4m, 0m), ("WZ", 0m, 3m), ("unknown", 5m, 1m) },
+        Assert.Equal(new[] { ("KWZ", 1m, 0m), ("MMP", 4m, 0m), ("WZ", 0m, 3m), ("unknown", 7m, 1m) },
             item.ByDocumentSymbol!.Select(s => (s.DocumentSymbol, s.ReceivedQuantity, s.IssuedQuantity)));
-        Assert.Equal((true, 10m, 4m), (item.BreakdownAddsUp, item.PeriodReceivedQuantity, item.PeriodIssuedQuantity));
-        Assert.Equal((0, 10m), (dto.Totals.ProductsWithUnreliableBreakdown, dto.Totals.PeriodReceivedQuantity));
-        Assert.Equal("1 receipt and 1 issue rows of the period belong to no document line Nexo links (documentSymbol unknown).", Assert.Single(dto.Warnings));
+        Assert.Equal((true, 12m, 4m), (item.BreakdownAddsUp, item.PeriodReceivedQuantity, item.PeriodIssuedQuantity));
+        Assert.Equal((true, 0, 12m), (dto.Totals.BreakdownAddsUp, dto.Totals.ProductsWithUnreliableBreakdown, dto.Totals.PeriodReceivedQuantity));
+        Assert.Empty(dto.Totals.UnreliableByDocumentSymbol!);
+        Assert.Equal("2 receipt and 1 issue rows of the period have no document the bridge can attribute (documentSymbol unknown).", Assert.Single(dto.Warnings));
     }
 
     [Fact]
@@ -550,15 +562,20 @@ public sealed class StockHistoryTests
 
         Assert.Equal(new bool?[] { false, true }, dto.Items.Select(i => i.BreakdownAddsUp));
         Assert.Null(dto.BreakdownFrom);
-        Assert.Equal(1, dto.Totals.ProductsWithUnreliableBreakdown);
-        Assert.Equal(new[] { ("FZ", 10m), ("PZ", 17m), ("WZ", 0m) }, dto.Totals.ByDocumentSymbol!.Select(s => (s.DocumentSymbol, s.ReceivedQuantity)));
+        Assert.Equal((false, 1), (dto.Totals.BreakdownAddsUp, dto.Totals.ProductsWithUnreliableBreakdown));
+        Assert.Equal(new[] { ("PZ", 7m, 0m) }, dto.Totals.ByDocumentSymbol!.Select(s => (s.DocumentSymbol, s.ReceivedQuantity, s.IssuedQuantity)));
+        Assert.Equal(new[] { ("FZ", 10m, 0m), ("PZ", 10m, 0m), ("WZ", 0m, 2m) },
+            dto.Totals.UnreliableByDocumentSymbol!.Select(s => (s.DocumentSymbol, s.ReceivedQuantity, s.IssuedQuantity)));
+        Assert.Equal((17m, 2m), (dto.Totals.PeriodReceivedQuantity!.Value, dto.Totals.PeriodIssuedQuantity!.Value));
         Assert.StartsWith("1 products have a breakdown by document that does not add up", Assert.Single(dto.Warnings));
-        Assert.EndsWith("not reliable: A.", dto.Warnings[0]);
+        Assert.EndsWith("(totals.unreliableByDocumentSymbol): A.", dto.Warnings[0]);
 
         var plain = Rules.Build(FirstPage, "MG", null, products, null, Array.Empty<Rules.CancelledMovement>(), NoBranches, DateTimeOffset.UnixEpoch, breakdown);
         Assert.Null(plain.GroupBy);
         Assert.All(plain.Items, i => Assert.Null(i.ByDocumentSymbol));
         Assert.Null(plain.Totals.ByDocumentSymbol);
+        Assert.Null(plain.Totals.BreakdownAddsUp);
+        Assert.Null(plain.Totals.UnreliableByDocumentSymbol);
     }
 
     [Fact]

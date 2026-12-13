@@ -24,10 +24,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   #126); otherwise 404 with the text of a missing warehouse. Cancelled documents outside the key's branches are counted,
   not named; one without a unit is named.
 - `groupBy=documentSymbol` (with optional `from`, default the first movement): each item carries `byDocumentSymbol`
-  (received and issued in [from, date] per `Dokument.Symbol` of the line holding the movement: the return's line for a
-  return receipt, the delivery's line for other receipts, the issue's line for issues; `unknown` when none),
-  `periodReceivedQuantity`, `periodIssuedQuantity` and `breakdownAddsUp` (false when the breakdown does not add up to
-  the period's movements counted without documents, e.g. a delivery held by two lines); totals and warnings likewise.
+  (received and issued in [from, date] per `Dokument.Symbol` of the line holding the movement: the `Zwrot`'s line
+  for a return or a transfer in, which keeps the moved lot (MMP; MMW for the issue out); `unknown` for a receipt made
+  from an issue without a `Zwrot`, whose lot's delivery is another document; the delivery's line for other receipts;
+  the issue's line for issues; `unknown` when none), `periodReceivedQuantity`, `periodIssuedQuantity` and
+  `breakdownAddsUp` (false when the breakdown does not add up to the period's movements counted without documents,
+  e.g. a delivery held by two lines). `totals.byDocumentSymbol` sums only the products whose breakdown adds up; the
+  others are in `totals.unreliableByDocumentSymbol`, with `totals.breakdownAddsUp` and
+  `totals.productsWithUnreliableBreakdown`; warnings likewise.
   The stock figures always count from the first movement; without `groupBy` neither the breakdown nor the period
   sums are read.
 - Typed LINQ over `IMagazynier.Dane.Przychody()`/`Rozchody()` and `sfera.Dokumenty()`, at most 6 SQL queries (9 with

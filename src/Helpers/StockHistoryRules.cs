@@ -317,7 +317,8 @@ public static class StockHistoryRules
 
     /// <summary>
     /// The breakdown by document type symbol, per item of the page and over all listed products, checked against each
-    /// product's period movements counted without the documents.
+    /// product's period movements counted without the documents. The totals' breakdown sums only the products whose
+    /// breakdown adds up; the others are summed apart (<see cref="StockHistoryTotalsDto.UnreliableByDocumentSymbol"/>).
     /// </summary>
     private static void AddBreakdown(
         StockHistoryDto dto,
@@ -332,29 +333,32 @@ public static class StockHistoryRules
         dto.GroupBy = GroupByDocumentSymbol;
         dto.BreakdownFrom = request.From?.ToString(StockAtDate.DateFormat, CultureInfo.InvariantCulture);
 
-        var unreliable = listed.Where(p => !AddsUp(p, Of(p.ProductId))).ToList();
+        var listedById = listed.ToDictionary(p => p.ProductId);
+        var addsUp = listed.ToDictionary(p => p.ProductId, p => AddsUp(p, Of(p.ProductId)));
+        var unreliable = listed.Where(p => !addsUp[p.ProductId]).ToList();
         foreach (var item in dto.Items)
         {
-            var product = listed.First(p => p.ProductId == item.ProductId);
+            var product = listedById[item.ProductId];
             item.PeriodReceivedQuantity = PeriodReceived(product);
             item.PeriodIssuedQuantity = PeriodIssued(product);
             item.ByDocumentSymbol = BySymbol(Of(item.ProductId));
-            item.BreakdownAddsUp = AddsUp(product, Of(item.ProductId));
+            item.BreakdownAddsUp = addsUp[item.ProductId];
         }
 
-        var listedIds = listed.Select(p => p.ProductId).ToHashSet();
-        var all = breakdown.Where(b => listedIds.Contains(b.ProductId)).ToList();
+        var all = breakdown.Where(b => listedById.ContainsKey(b.ProductId)).ToList();
         dto.Totals.PeriodReceivedQuantity = listed.Sum(PeriodReceived);
         dto.Totals.PeriodIssuedQuantity = listed.Sum(PeriodIssued);
-        dto.Totals.ByDocumentSymbol = BySymbol(all);
+        dto.Totals.ByDocumentSymbol = BySymbol(all.Where(b => addsUp[b.ProductId]));
+        dto.Totals.BreakdownAddsUp = unreliable.Count == 0;
         dto.Totals.ProductsWithUnreliableBreakdown = unreliable.Count;
+        dto.Totals.UnreliableByDocumentSymbol = BySymbol(all.Where(b => !addsUp[b.ProductId]));
 
-        var unknown = dto.Totals.ByDocumentSymbol.FirstOrDefault(s => s.DocumentSymbol == UnknownDocument);
+        var unknown = BySymbol(all).FirstOrDefault(s => s.DocumentSymbol == UnknownDocument);
         if (unknown != null)
         {
             dto.Warnings.Add(
-                $"{unknown.ReceiptRows} receipt and {unknown.IssueRows} issue rows of the period belong to no document " +
-                $"line Nexo links (documentSymbol {UnknownDocument}).");
+                $"{unknown.ReceiptRows} receipt and {unknown.IssueRows} issue rows of the period have no document the " +
+                $"bridge can attribute (documentSymbol {UnknownDocument}).");
         }
 
         if (unreliable.Count > 0)
@@ -362,7 +366,8 @@ public static class StockHistoryRules
             var named = unreliable.Take(MaxNamedProducts).Select(p => p.Symbol ?? p.ProductId.ToString(CultureInfo.InvariantCulture));
             dto.Warnings.Add(
                 $"{unreliable.Count} products have a breakdown by document that does not add up to their movements in the " +
-                "period (a movement came back linked to more than one document line); their breakdown is not reliable: " +
+                "period (a movement came back linked to more than one document line); their breakdown is not reliable and " +
+                "is left out of totals.byDocumentSymbol (totals.unreliableByDocumentSymbol): " +
                 string.Join(", ", named) + (unreliable.Count > MaxNamedProducts ? ", …" : string.Empty) + ".");
         }
     }
