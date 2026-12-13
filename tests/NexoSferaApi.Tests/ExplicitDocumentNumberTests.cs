@@ -50,6 +50,40 @@ public sealed class ExplicitDocumentNumberTests
     }
 
     [Fact]
+    public void KeepsTheNumberWhenTheSaveThrew()
+    {
+        // Zapisz() threw: the commit may have happened, so the number is not given back (outcome unknown).
+        var numbering = new FakeNumbering { PreviewNumber = "24" };
+
+        void SaveThatThrows()
+        {
+            using var reservation = new ExplicitDocumentNumber(NullLogger.Instance, "test");
+            Assert.Null(reservation.Reserve(numbering.Document, 24));
+            Assert.Null(reservation.CheckBeforeSave());
+            reservation.MarkSaveAttempted();
+            throw new TimeoutException("Zapisz() threw");
+        }
+
+        Assert.Throws<TimeoutException>(SaveThatThrows);
+        Assert.Equal(0, numbering.Released);
+    }
+
+    [Fact]
+    public void GivesTheNumberBackWhenNexoRefusedTheSave()
+    {
+        var numbering = new FakeNumbering { PreviewNumber = "24" };
+
+        using (var reservation = new ExplicitDocumentNumber(NullLogger.Instance, "test"))
+        {
+            Assert.Null(reservation.Reserve(numbering.Document, 24));
+            reservation.MarkSaveAttempted();
+            reservation.MarkNotSaved();
+        }
+
+        Assert.Equal(1, numbering.Released);
+    }
+
+    [Fact]
     public void RefusesASeriesWithoutManualNumbersBeforeReserving()
     {
         var numbering = new FakeNumbering { ManualAllowed = false };

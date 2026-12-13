@@ -189,7 +189,7 @@ Locks that recur below, and where the bridge reads them:
 |---|---|---|
 | Settled | `Dokument.Rozrachunek` (`Kwota`, `KwotaPozostala`), `PozycjaHarmonogramuRozrachunku.Rozliczenia` [meta] | "Nie można edytować gdy płatność odroczona została już rozliczona." (`BlokujPlatnosciGdyRozliczonoOdroczoneKomunikat`) [res] |
 | Booked | `DokumentHandlowy.DokumentDoKsiegowania`: `StatusKsiegowy` 0 Brak … 3 W przygotowaniu, 4 Zatwierdzony, 5 Zaksięgowany, 6 Nie podlega; `StatusWysylki`; `Nieaktualny` [meta, db] | None found in the Logistyka resources. The `Nieaktualny` column ("czy dokument do dekretacji jest nieaktualny względem dokumentu źródłowego") suggests Nexo marks the posting outdated instead of refusing [db, unverified]. The bridge must refuse itself. |
-| Linked | `DokumentyRealizowane`, `DokumentyRealizujace`, `DokumentyPowiazane`, `DokumentDZ.KorektyDokumentuZakupu` [meta]. Per line, with the deliveries each line brought in or took: `GET /api/documents/{id}/line-links` (`PozycjeRealizowane`/`PozycjeRealizujace`, `PozycjaZrodlowa`/`PozycjaAutomatyczna`, `WszystkiePozycjeKorekt`, `Przyjecie.Partie[].Przychody`, `Wydanie.Rozchody`), read only | "Nie można edytować dokumentu, dla którego istnieje korekta lub kolejna zaliczka." (`NieMoznaEdytowacGdyKorektaLubZaliczka`); "Nie można edytować dokumentu magazynowego powiązanego z dokumentem handlowym." (`NieMoznaEdytowacGdyPowiazanyZHandlowym`) [res] |
+| Linked | `DokumentyRealizowane`, `DokumentyRealizujace`, `DokumentyPowiazane`, `DokumentDZ.KorektyDokumentuZakupu` [meta]. Per line, with the deliveries each line brought in or took: `GET /api/documents/{id}/line-links` (`PozycjeRealizowane`/`PozycjeRealizujace`, `PozycjaZrodlowa`/`PozycjaAutomatyczna`, `WszystkiePozycjeKorekt`, `Przyjecie.Partie[].Przychody`, `Wydanie.Rozchody`), read only; a linked purchase invoice is told by its document type (`purchaseInvoice`: `Konfiguracja.TypDokumentu` in `TypDokumentu.Zakup`), not its symbol. Saving a purchase invoice in the cancelled status deletes its realization records, except an automatic warehouse line's link with its own invoice line (`DokumentPart.UsunRealizacjeDlaUniewaznionego`) [IL; **unverified on data**] | "Nie można edytować dokumentu, dla którego istnieje korekta lub kolejna zaliczka." (`NieMoznaEdytowacGdyKorektaLubZaliczka`); "Nie można edytować dokumentu magazynowego powiązanego z dokumentem handlowym." (`NieMoznaEdytowacGdyPowiazanyZHandlowym`) [res] |
 | KSeF | `NumerKSeFDokumentu.Numer`, `KSeFExtensions.StatusKSeF(Dokument)` [meta] | "Nie można unieważnić dokumentu, gdy wygenerowana e-Faktura ma nadany numer KSeF.", "Nie można usunąć e-Faktury przekazanej do wysyłki.", "Nie można zmieniać formy faktury gdy dokument został przekazany do KSeF." [res] |
 | Closed period | `sfera.BlokadyOkresowObrachunkowych().Dane` → `BlokadaOkresowObrachunkowych.DoSubiekt` (Subiekt), `Do` (accounting) [meta, db]. The lock follows **one** date per document type: `IParametryDokumentow.RodzajDatyDlaBlokadyOkresu(IKonfiguracjaObowiazujaca)` → `DataDlaBlokadyOkresu.DataOtrzymania` (0) or `DataOryginalu` (1), "Rodzaj daty sprawdzanej przy blokadzie okresu" [doc]; the configuration comes from `sfera.Konfiguracje().PobierzParametryKonfiguracji(Dokument)` [meta] | "Data nie może pochodzić z zablokowanego okresu{0}." (`UstawionoZablokowanaDateKomunikatBledu`) [res] |
 | Filed JPK_V7 | Nothing in Nexo locks a period because its JPK was filed, unless the period is locked above. `JednolitePlikiKontrolne` (read by `JPKController`, dynamic) lists Nexo-generated JPK files [bridge, unverified fields]. | None. The accountant decides. |
@@ -219,7 +219,10 @@ Locks that recur below, and where the bridge reads them:
    zwolniona"], allowed when `IZrodloNumerow.MoznaNadacNumerRecznie` [meta]. Free chronological numbers:
    `IZrodloNumerow.DostepneNumery(encja, rozszerzenie)` → `PrzedzialDostepnychNumerow` (`Poczatek`, `Koniec`,
    `PierwszaData`, `OstatniaData`) [doc].
-5. Giving a reservation back without saving: `IObiektNumerowany.ZwolnijNumer()` [doc: "Zwalnia zarezerwowany numer"]. On
+5. Giving a reservation back without saving: `IObiektNumerowany.ZwolnijNumer()` [doc: "Zwalnia zarezerwowany numer"].
+   The bridge gives a number reserved for a new document back only when the document is surely not saved (a refusal
+   before `Zapisz()`, or `Zapisz()` returned false); when `Zapisz()` throws, the commit may have happened, so the number
+   is kept and the answer is 500 "outcome unknown" with the number (`NumberReservation`, `ExplicitDocumentNumber`). On
    a saved document it is `ZwolnijNumer(false, false, true)`, which, read from the IL, releases only the current
    reservation and not the original number [IL; **unverified at runtime**: compiled-code reading only, not observed on a
    database].
@@ -637,8 +640,11 @@ Both endpoints take the same body (`PurchaseCorrectionRequest`) and answer `Purc
   then match a KFZ entered by hand is not provable from the SDK, so the bridge does not set it. Owner and accountant may
   relax this later. With `outsideKsefReason`, an e-invoice of the supplier (`PodmiotId` or `NIPSprzedawcy`) in the KSeF
   buffer with the same number (`NumerDokumentu`, spaces and case ignored) refuses, and so does a buffer that cannot be
-  read (fail closed). A supplier with a Polish NIP (ten digits, optionally `PL`) and a correction issued or received on or
-  after 2026-04-01 is a warning: it should be in KSeF unless exempt or KSeF failed.
+  read (fail closed). A supplier with a Polish NIP and a correction issued or received on or after 2026-04-01 is a
+  warning: it should be in KSeF unless exempt or KSeF failed. A Polish NIP is ten digits (optionally `PL`) and: the
+  supplier's registration country (`Podmiot.PanstwoRejestracji`: `KodPanstwaUE` "PL" or `Nazwa` "Polska") is Poland,
+  or, when Nexo holds no country, a valid check digit (mod 11, weights 6,5,7,2,3,4,5,6,7). Another registration country
+  gives no warning.
 - `items[]`: `originalPositionId` with `quantityCorrection` (the change: -2 takes two back) and/or `priceNetCorrection`
   (the net unit price after). A product swap ("korekta asortymentowa"): the replaced position goes to 0 in the same
   request, and a line with `replacesPositionId`, `productId` or `productSymbol`, `quantityCorrection` (its quantity) and
@@ -669,8 +675,8 @@ when the setting cannot be read for the unsaved correction); any line Nexo did n
 line's unit/VAT/warehouse, a line Nexo added on its own, an unrequested position changed); goods taken out that are not
 free on the warehouse day or later (`IMagazynier.IloscWolna` per product at the end of the day and with no date, the lower
 counts) or that Nexo reports missing (`IBraki`); goods a line takes out that are not left of **the delivery they came
-from** (see below); a KFZ with no VAT table, or a VAT table more than max(0.05, 0.01 × changed lines) from the sum of
-the line differences; the
+from** (see below); a KFZ with no VAT table, or a VAT table more than max(0.05, 0.01 × (changed lines + VAT rates))
+from the sum of the line differences; the
 change against `expectedGrossChange`/`expectedNetChange` beyond `tolerance`; a branch other than the corrected
 document's; `MoznaZapisac` false (Nexo's messages). Anything that throws before `Zapisz()` (`Przelicz` included) answers
 400 "nothing was saved". After the save the lines are read back from the database: a difference answers 500 (`NotKept`)
@@ -680,6 +686,8 @@ The delivery check: lowering a quantity takes goods back out of the corrected li
 (`PozycjaDokumentu.Przyjecie` of the PZ line; for a KFZ, of the PZ line the FZ line was made from,
 `PozycjeRealizowane`, or of the PZ line issued from the FZ line when the FZ was entered first, `PozycjeRealizujace` whose
 document is a PZ).
+A linked line whose delivery (`Przyjecie`) or whose link collections cannot be read refuses (fail closed: the deliveries
+found may then not be all of them).
 Exactly one delivery must be found (none or several: refused, correct it in Nexo), and the quantity (base unit) must not
 exceed the lowest of: the sum over its lots (`Przyjecie.Partie`) of `IloscWolna(day, Partia, Magazyn)` at the end of the
 warehouse day and with no date (receipts up to the day, issues and reservations of any day, so the days from the
@@ -688,8 +696,8 @@ date (what is left after every movement). Otherwise Nexo would move earlier issu
 
 Money: the expected change is compared with the document's change, the sums of Nexo's VAT table (`Dokument.TabeleVat`:
 `WartoscNetto`, `WartoscVat`, `WartoscBrutto` per rate, what the VAT register takes; `changeSource: "TabeleVat"`). The
-sum of the line differences (`linesNetChange`, `linesVatChange`, `linesGrossChange`) must agree with it to 0.05, or a
-grosz per changed line when more than five lines change (rounding per line against rounding per rate). A KPZ
+sum of the line differences (`linesNetChange`, `linesVatChange`, `linesGrossChange`) must agree with it to
+max(0.05, 0.01 × (changed lines + VAT rates)): each changed line rounds once and each rate of the VAT table once more. A KPZ
 with no VAT table uses the lines (`changeSource: "lines"`).
 
 The response states, line by line, quantity, net price, net, VAT and gross before and after and the change, the document

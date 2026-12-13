@@ -332,8 +332,8 @@ public static class PurchaseCorrectionWriter
             errors.Add(Rules.NoVatTable);
         }
         else if (result.ChangeSource == Rules.VatTableSource && (kind == Rules.Kind.InvoiceCorrection
-                     ? Rules.CheckDocumentChange("gross", result.LinesGrossChange, result.GrossChange, ChangedLines(result))
-                     : Rules.CheckDocumentChange("net", result.LinesNetChange, result.NetChange, ChangedLines(result))) is { } apart)
+                     ? Rules.CheckDocumentChange("gross", result.LinesGrossChange, result.GrossChange, ChangedLines(result), result.Vat.Count)
+                     : Rules.CheckDocumentChange("net", result.LinesNetChange, result.NetChange, ChangedLines(result), result.Vat.Count)) is { } apart)
         {
             errors.Add(apart);
         }
@@ -604,8 +604,9 @@ public static class PurchaseCorrectionWriter
         var deliveryNeeds = new List<Rules.DeliveryNeed>();
         foreach (var (original, product, warehouse, quantity) in lines)
         {
-            var stock = DeliveriesOf(original).Select(d => DeliveryStockOf(magazynier, at, d.Delivery, d.Warehouse)).ToList();
-            deliveryNeeds.Add(new Rules.DeliveryNeed(original.Id, product.Symbol, warehouse?.Symbol, quantity, stock));
+            var (deliveries, unreadable) = DeliveriesOf(original);
+            var stock = deliveries.Select(d => DeliveryStockOf(magazynier, at, d.Delivery, d.Warehouse)).ToList();
+            deliveryNeeds.Add(new Rules.DeliveryNeed(original.Id, product.Symbol, warehouse?.Symbol, quantity, stock, unreadable));
             if (stock.Count == 0)
             {
                 result.Deliveries.Add(new PurchaseCorrectionDeliveryDto
@@ -638,33 +639,41 @@ public static class PurchaseCorrectionWriter
     /// The deliveries a corrected position's goods came from (<c>PozycjaDokumentu.Przyjecie</c>), each with its line's
     /// warehouse: its own (a PZ line), those of the lines it realizes (<c>PozycjeRealizowane</c>: the PZ lines an FZ line
     /// was made from) and those of the PZ lines that realize it (<c>PozycjeRealizujace</c>: an FZ entered first, its PZ
-    /// issued from it). Which ones count is <see cref="Rules.DeliveryIds"/>.
+    /// issued from it). Which ones count is <see cref="Rules.DeliveryIds"/>. <c>Unreadable</c>: link collections and lines
+    /// whose delivery could not be read (a read that throws is not "no delivery"); any refuses in
+    /// <see cref="Rules.CheckDeliveries"/>.
     /// </summary>
-    private static List<(Przyjecie Delivery, Magazyn? Warehouse)> DeliveriesOf(PozycjaDokumentu original)
+    private static (List<(Przyjecie Delivery, Magazyn? Warehouse)> Deliveries, int Unreadable) DeliveriesOf(PozycjaDokumentu original)
     {
         var realized = SdkMember.Read(
             () => original.PozycjeRealizowane.Select(r => r.PozycjaRealizowana).Where(p => p != null).ToList(),
-            new List<PozycjaDokumentu>());
+            (List<PozycjaDokumentu>?)null);
         var realizing = SdkMember.Read(
             () => original.PozycjeRealizujace.Select(r => r.PozycjaRealizujaca).Where(p => p != null).ToList(),
-            new List<PozycjaDokumentu>());
+            (List<PozycjaDokumentu>?)null);
+        var unreadable = (realized == null ? 1 : 0) + (realizing == null ? 1 : 0);
+        realized ??= new List<PozycjaDokumentu>();
+        realizing ??= new List<PozycjaDokumentu>();
 
         var lines = new List<PozycjaDokumentu> { original };
         lines.AddRange(realized);
         lines.AddRange(realizing);
-        var found = lines
-            .Select(p => (Line: p, Delivery: SdkMember.Read(() => p.Przyjecie, (Przyjecie?)null)))
+        var read = lines
+            .Select(p => (Line: p, Read: SdkMember.Read(() => (Ok: true, Delivery: p.Przyjecie), (Ok: false, Delivery: (Przyjecie?)null))))
             .ToList();
+        unreadable += read.Count(r => !r.Read.Ok);
+        var found = read.Select(r => (r.Line, r.Read.Delivery)).ToList();
         int? DeliveryOf(PozycjaDokumentu line) => found.First(f => ReferenceEquals(f.Line, line)).Delivery?.Id;
         Rules.RealizationLink Link(PozycjaDokumentu line) => new(
             SdkMember.Text(() => line.Dokument.Symbol) == Rules.CorrectedSymbol(Rules.Kind.ReceiptCorrection),
             DeliveryOf(line));
 
         var ids = Rules.DeliveryIds(DeliveryOf(original), realized.Select(Link), realizing.Select(Link));
-        return ids
+        var deliveries = ids
             .Select(id => found.First(f => f.Delivery?.Id == id))
             .Select(f => (f.Delivery!, SdkMember.Read(() => f.Line.Magazyn ?? f.Line.Dokument.Magazyn, (Magazyn?)null)))
             .ToList();
+        return (deliveries, unreadable);
     }
 
     /// <summary>What is left of one delivery: its lots' <c>IloscWolna</c> and its own <c>IloscDostepna</c>, on the day and any day.</summary>
@@ -1064,7 +1073,11 @@ public static class PurchaseCorrectionWriter
             checks.Add(refusal);
         }
 
-        if (Rules.KsefDateWarning(nip, request.IssueDate, request.ReceiptDate) is { } dated)
+        var country = SdkMember.Read(() => corrected.Entity.Podmiot?.PanstwoRejestracji, (Panstwo?)null);
+        var registeredInPoland = country == null
+            ? null
+            : Rules.RegisteredInPoland(SdkMember.Text(() => country.KodPanstwaUE), SdkMember.Text(() => country.Nazwa));
+        if (Rules.KsefDateWarning(nip, request.IssueDate, request.ReceiptDate, registeredInPoland) is { } dated)
         {
             result.Warnings.Add(dated);
         }

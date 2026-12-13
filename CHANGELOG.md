@@ -8,10 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security (2026-12-13) - branch scope of document reads
-- **Deploy precondition: merge and deploy only after the owner confirms that WolfFire's API key has no branch
-  restriction, or is granted both DMs and IT.** WolfFire (`SyncDocumentDetailsFromNexoJob`) takes a 404 on
-  `GET /api/documents/{id}` for a deleted document and cancels its copy of the document when a 404 comes again 20 h or
-  more later (COD-950/COD-965), so a WolfFire key limited to DMs would cancel the IT documents in WolfFire.
+- Deploy precondition met: the owner confirmed that WolfFire's API key is granted DMs and IT. WolfFire
+  (`SyncDocumentDetailsFromNexoJob`) takes a 404 on `GET /api/documents/{id}` for a deleted document and cancels its
+  copy of the document when a 404 comes again 20 h or more later (COD-950/COD-965), so a key limited to fewer branches
+  than WolfFire's documents would cancel them in WolfFire. Shipped in #122, taken out by #124 before this confirmation.
 - `GET /api/documents/{id}` and `GET /api/documents/{id}/associations` see only the API key's branches: a document outside
   them answers 404 with the text of a missing one (`Document {id}: not found, or not in a branch this API key was
   granted.`, now also for a missing document; it was `Document with ID {id} not found`). A linked document outside them
@@ -21,8 +21,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   quantities but not its number ("WZ in a branch this API key was not granted"), as `line-links` answers it.
 - A document without a unit (`MiejsceWprowadzeniaId` null) belongs to no branch: these reads show it to every key. A
   document whose unit has no symbol, or whose unit cannot be read, stays hidden from a limited key. The writes still
-  answer a document without a unit 404 for a key limited to branches. A key without branches sees everything, as before, with no
-  extra query.
+  answer a document without a unit 404 for a key limited to branches. A key without branches sees everything, as before,
+  with no extra query.
+
+### Fixed (2026-12-13) - gate-B follow-ups for FZ-from-PZ, purchase corrections, line links and number reservation
+- Breaking for error handling: a reserved number is no longer given back when `Zapisz()` throws. `POST
+  /api/documents/sales-invoice` and `receipt` (`documentNumber`), `customer-order` and `purchase-invoice`
+  (`reserveNumber`) give it back (`ZwolnijNumer`) only on a refusal before `Zapisz()` or when `Zapisz()` returned false.
+  A throw (the commit may have happened) keeps the number and answers 500 without `saved`: "Saving the ... threw: the
+  outcome is unknown, it may be saved as FS 2024/06/24. Check GET /api/documents/by-number/... before retrying; the
+  number is kept, not given back.", with `number: ... (kept)` first in `errors`. FS and PA answered such a throw with 400
+  when Nexo had validation messages; every throw is now 500 (the ILUO migrator treats 5xx as an unknown outcome and looks
+  the import up before retrying).
+- `POST /api/documents/purchase-invoice/from-receipts`: after the save, an FZ-PZ document link (`DokumentyRealizowane`)
+  that misses a requested PZ or names one not requested, or that cannot be read back, is 500 `notKept` with the saved
+  id, as a line-level miss is (it was a "Saved, but..." warning with 201). Quantities are the same when they round to the
+  same value at Nexo's 6 decimals (two stored values 0.000001 apart were taken as equal). A PZ line with a positive
+  quantity and a base-unit quantity of 0 or less counts as unknown and refuses. A realization record holding the
+  line-unit quantity (2 boxes of 12 instead of 24) is `notKept`: `RealizacjaPozycji.Ilosc` is in the base unit.
+  Production confirmed the records keep `Ilosc` 0 after the save (FZ 2023/01/2, `recordQuantity` 0.0, 13.12.2026).
+- Purchase corrections (KFZ, KPZ): the KSeF date warning recognises a Polish NIP by the supplier's registration country
+  (`Podmiot.PanstwoRejestracji`) and, without one, by the NIP check digit, not by ten digits alone. The VAT table may be
+  max(0.05, 0.01 × (changed lines + VAT rates)) from the line sums (was max(0.05, 0.01 × changed lines)). A linked line
+  whose delivery (`PozycjaDokumentu.Przyjecie`) or link collections cannot be read refuses; the delivery was silently
+  dropped.
+- `GET /api/documents/{id}/line-links`: every reference has `purchaseInvoice`, true for a purchase invoice or its
+  correction by document type (`Konfiguracja.TypDokumentu` in `TypDokumentu.Zakup`), whatever its symbol (a VAT RR
+  invoice counts); a PZ line is invoiced through `sourceLine.purchaseInvoice`, not through the FZ/KFZ symbols. A return
+  whose `returnLine` is hidden by branch withholds its `receiptId` too (`deliveriesIn[].receiptId` is now nullable).
+  Documented: a link to a cancelled document (`cancelled: true`) is unknown, to be checked by hand (IL: saving a purchase
+  invoice cancelled deletes its realization records except the automatic warehouse line's link; not checked on data);
+  `lineBaseQuantity: null` is unknown, not 0.
 
 ### Added (2026-12-13) - cancel and delete a document (`POST /api/documents/{id}/cancel`, `DELETE /api/documents/{id}`)
 - Typed (`DocumentRemovalWriter`, `DocumentRemovalRules`), one document per request, no cascades. Cancel: FS, FZ, PZ, WZ,
