@@ -57,10 +57,8 @@ endpoint can check without saving (`dryRun`, `validateOnly` or `apply: false`).
 | `DELETE {id}` | **New.** Deletes an FZ, PZ or WZ (never an FS) under the same refusals; Nexo releases the number (3.4) | yes | yes |
 | `DELETE {id}/associations/{targetId}` | Deletes the `Skojarzenie` between the two (either way round) with `Skojarzenia().Znajdz(...).Usun()`, read back; a link Nexo keeps itself (`DokumentyPowiazane`, `DokumentyRealizujace`) is refused (400). It used to answer success without saving | yes | no |
 
-Reads of one document: `GET {id}` and `GET {id}/associations` see only the API key's branches (`DocumentReadScope`): a
-document outside them answers 404 with the text of a missing one, and a linked document outside them is left out of
-`relatedDocuments` / the list, counted in `message`. `GET /api/inventory/lot-trace` keeps such a document's type and
-quantities but not its number. `GET {id}/associations` also lists the `Skojarzenie` entries (`relationType: related`).
+`GET {id}/associations` also lists the `Skojarzenie` entries (`relationType: related`), so `POST {id}/associations` can
+be read back there.
 
 Reads that pick a document: `GET by-number/{number}` of `/api/documents`, `/api/offers` and `/api/customer-orders` compare
 the full number exactly (letter case and surrounding blanks aside, `%2F` for '/'), answer 409 with the ids when several
