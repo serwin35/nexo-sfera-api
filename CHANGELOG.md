@@ -9,9 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security (2026-12-13) - branch scope of document reads
 - **Deploy precondition: merge and deploy only after the owner confirms that WolfFire's API key has no branch
-  restriction, or is granted both DMs and IT.** WolfFire takes a 404 on `GET /api/documents/{id}` for a deleted
-  document and cancels the order after 20 h or more (COD-965), so a WolfFire key limited to DMs would cancel the orders of
-  IT documents.
+  restriction, or is granted both DMs and IT.** WolfFire (`SyncDocumentDetailsFromNexoJob`) takes a 404 on
+  `GET /api/documents/{id}` for a deleted document and cancels its copy of the document when a 404 comes again 20 h or
+  more later (COD-950/COD-965), so a WolfFire key limited to DMs would cancel the IT documents in WolfFire.
 - `GET /api/documents/{id}` and `GET /api/documents/{id}/associations` see only the API key's branches: a document outside
   them answers 404 with the text of a missing one (`Document {id}: not found, or not in a branch this API key was
   granted.`, now also for a missing document; it was `Document with ID {id} not found`). A linked document outside them
