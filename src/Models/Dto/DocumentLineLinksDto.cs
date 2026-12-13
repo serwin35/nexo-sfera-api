@@ -80,8 +80,9 @@ public class DocumentLineLinksLineDto
     /// <summary>
     /// Lines of other documents that realize this line (<c>PozycjeRealizujace</c>): a PZ line names the FZ lines that
     /// invoice it, a ZK line the FS/WZ lines that realize it. A PZ line is invoiced when a record here is
-    /// <c>active</c> and of kind <c>realization</c>, or when its <see cref="SourceLine"/> is an FZ or KFZ line (the
-    /// automatic PZ of an FZ, which may have no record).
+    /// <c>active</c> and of kind <c>realization</c>, or when its <see cref="SourceLine"/> has
+    /// <see cref="DocumentLineRefDto.PurchaseInvoice"/> true (the automatic PZ of an FZ, which may have no record). A link
+    /// to a cancelled document (<see cref="DocumentLineRefDto.Cancelled"/> true) is unknown: check it by hand.
     /// </summary>
     public List<DocumentLineRealizationDto> RealizedBy { get; set; } = new();
 
@@ -126,8 +127,8 @@ public class DocumentLineLinksLineDto
 
 /// <summary>
 /// A line of another document. Outside the API key's branches (<see cref="Accessible"/> false) only that the link
-/// exists, its document type symbol, <see cref="Cancelled"/> and its quantities are given: no id, number or line, nor the
-/// ids that lead to it.
+/// exists, its document type symbol, <see cref="PurchaseInvoice"/>, <see cref="Cancelled"/> and its quantities are given:
+/// no id, number or line, nor the ids that lead to it.
 /// </summary>
 public class DocumentLineRefDto
 {
@@ -141,6 +142,13 @@ public class DocumentLineRefDto
     /// <see cref="Accessible"/> is false, as it names nothing. Null when unknown.
     /// </summary>
     public bool? Cancelled { get; set; }
+
+    /// <summary>
+    /// True when that document is a purchase invoice or its correction by its document type (<c>Konfiguracja.TypDokumentu</c>
+    /// in <c>TypDokumentu.Zakup</c>: <c>DokumentZakupu</c>, <c>KorektaDokumentuZakupu</c>), whatever its symbol (FZ, KFZ,
+    /// a VAT RR invoice, ...). Given also when <see cref="Accessible"/> is false. Null when unknown.
+    /// </summary>
+    public bool? PurchaseInvoice { get; set; }
 
     /// <summary>False: the document is in a branch this API key was not granted; ids and number are withheld.</summary>
     public bool Accessible { get; set; } = true;
@@ -204,8 +212,11 @@ public class DocumentLineCorrectedDto
 /// <summary>A delivery (<c>Przychod</c>) a line brought in.</summary>
 public class DocumentLineDeliveryInDto
 {
-    /// <summary><c>Przychod.Id</c>: the id <c>GET /api/inventory/lot-trace</c> and <c>lot-swap</c> call <c>receiptId</c>.</summary>
-    public int ReceiptId { get; set; }
+    /// <summary>
+    /// <c>Przychod.Id</c>: the id <c>GET /api/inventory/lot-trace</c> and <c>lot-swap</c> call <c>receiptId</c>. Null for a
+    /// return whose <see cref="ReturnLine"/> is in a branch this API key was not granted (that delivery leads to it).
+    /// </summary>
+    public int? ReceiptId { get; set; }
 
     /// <summary>The lot (<c>Partia.Id</c>) and its number, if any.</summary>
     public int? LotId { get; set; }

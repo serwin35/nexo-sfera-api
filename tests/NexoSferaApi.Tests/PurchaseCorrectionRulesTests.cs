@@ -256,9 +256,41 @@ public sealed class PurchaseCorrectionRulesTests
     [InlineData("526025027", false)]
     [InlineData("CZ5260250274", false)]
     [InlineData(null, false)]
-    public void APolishNipIsTenDigitsOptionallyPrefixedPl(string? nip, bool polish)
+    [InlineData("5260250275", false)]
+    [InlineData("1234567890", false)]
+    public void APolishNipIsTenDigitsOptionallyPrefixedPlWithItsCheckDigit(string? nip, bool polish)
     {
+        // Ten digits alone is not enough: a foreign tax number can have ten digits too. Mod 11, weights 6,5,7,2,3,4,5,6,7.
         Assert.Equal(polish, Rules.IsPolishNip(nip));
+    }
+
+    [Theory]
+    [InlineData("5260250274", true, true)]
+    [InlineData("5260250274", false, false)]
+    [InlineData("1234567890", true, true)]
+    [InlineData("1234567890", false, false)]
+    [InlineData("DE123456789", true, false)]
+    [InlineData(null, true, false)]
+    public void TheRegistrationCountryDecidesWhenNexoHoldsIt(string? nip, bool registeredInPoland, bool polish)
+    {
+        // Podmiot.PanstwoRejestracji: Poland → a domestic supplier even with a mistyped check digit (a warning is cheap);
+        // another country → not domestic whatever its digits. Unknown → the check digit decides (above).
+        Assert.Equal(polish, Rules.IsPolishNip(nip, registeredInPoland));
+        Assert.Equal(polish, Rules.KsefDateWarning(nip, new DateTime(2026, 12, 2), null, registeredInPoland) != null);
+    }
+
+    [Theory]
+    [InlineData("PL", "Polska", true)]
+    [InlineData(" pl ", null, true)]
+    [InlineData(null, "Polska", true)]
+    [InlineData("DE", "Niemcy", false)]
+    [InlineData(null, "Ukraina", false)]
+    [InlineData(null, null, null)]
+    [InlineData("", " ", null)]
+    public void PolandIsKnownByItsEuCodeOrName(string? euCode, string? name, bool? poland)
+    {
+        // Panstwo.KodPanstwaUE (ISO 3166, null outside the EU) or Panstwo.Nazwa; no country → unknown.
+        Assert.Equal(poland, Rules.RegisteredInPoland(euCode, name));
     }
 
     [Fact]
@@ -682,6 +714,23 @@ public sealed class PurchaseCorrectionRulesTests
     }
 
     [Fact]
+    public void ADeliveryThatCouldNotBeReadRefusesInsteadOfBeingDropped()
+    {
+        // Reading a linked line's Przyjecie threw: the delivery it names is unknown, so one delivery found is not proof
+        // that the goods came from it alone.
+        var day = new DateTime(2026, 12, 3);
+        var enough = new Rules.DeliveryStock(88, 5m, 4m, 6m, 4m);
+
+        Assert.Empty(Rules.CheckDeliveries(new[] { new Rules.DeliveryNeed(501, "BOOTS_43", "MG", 2m, new[] { enough }, 0) }, day));
+        Assert.Equal(new[]
+        {
+            "stock: position 501 (BOOTS_43): the delivery of 1 line linked with it (PozycjaDokumentu.Przyjecie) could not be read, so " +
+            "the bridge cannot tell which delivery the 2 taken out leave; nothing was saved. Correct it in Nexo.",
+        }, Rules.CheckDeliveries(new[] { new Rules.DeliveryNeed(501, "BOOTS_43", "MG", 2m, new[] { enough }, 1) }, day));
+        Assert.Single(Rules.CheckDeliveries(new[] { new Rules.DeliveryNeed(501, "BOOTS_43", "MG", 2m, Array.Empty<Rules.DeliveryStock>(), 2) }, day));
+    }
+
+    [Fact]
     public void EveryDeliveryFigureMustBeRead()
     {
         var day = new DateTime(2026, 12, 3);
@@ -727,15 +776,27 @@ public sealed class PurchaseCorrectionRulesTests
     [Fact]
     public void TheVatTableMustAgreeWithTheLinesToTheRounding()
     {
-        Assert.Null(Rules.CheckDocumentChange("gross", -246.00m, -246.05m, 1));
-        Assert.Null(Rules.CheckDocumentChange("gross", -246.00m, -245.95m, 5));
-        Assert.StartsWith("Nexo's VAT table puts the gross change at -246.06, its lines at -246.00: more than 0.05 apart (5 changed line(s))",
-            Rules.CheckDocumentChange("gross", -246.00m, -246.06m, 5));
+        Assert.Null(Rules.CheckDocumentChange("gross", -246.00m, -246.05m, 1, 1));
+        Assert.Null(Rules.CheckDocumentChange("gross", -246.00m, -245.95m, 4, 1));
+        Assert.StartsWith("Nexo's VAT table puts the gross change at -246.06, its lines at -246.00: more than 0.05 apart (4 changed line(s), 1 VAT rate(s))",
+            Rules.CheckDocumentChange("gross", -246.00m, -246.06m, 4, 1));
 
-        // A grosz per changed line above five lines.
-        Assert.Null(Rules.CheckDocumentChange("gross", -246.00m, -246.12m, 12));
-        Assert.StartsWith("Nexo's VAT table puts the gross change at -246.13, its lines at -246.00: more than 0.12 apart (12 changed line(s))",
-            Rules.CheckDocumentChange("gross", -246.00m, -246.13m, 12));
+        // A grosz per changed line and per VAT rate above five.
+        Assert.Null(Rules.CheckDocumentChange("gross", -246.00m, -246.13m, 12, 1));
+        Assert.StartsWith("Nexo's VAT table puts the gross change at -246.14, its lines at -246.00: more than 0.13 apart (12 changed line(s), 1 VAT rate(s))",
+            Rules.CheckDocumentChange("gross", -246.00m, -246.14m, 12, 1));
+    }
+
+    [Fact]
+    public void EachVatRateMayRoundByAGroszToo()
+    {
+        // The VAT table rounds once per rate: 5 lines in 2 rates may be 7 grosze off, not 5.
+        Assert.Null(Rules.CheckDocumentChange("net", -100.00m, -100.07m, 5, 2));
+        Assert.StartsWith("Nexo's VAT table puts the net change at -100.08, its lines at -100.00: more than 0.07 apart (5 changed line(s), 2 VAT rate(s))",
+            Rules.CheckDocumentChange("net", -100.00m, -100.08m, 5, 2));
+        // The floor stays 0.05 (MaxRounding) for a small correction.
+        Assert.Null(Rules.CheckDocumentChange("net", -100.00m, -100.05m, 1, 1));
+        Assert.NotNull(Rules.CheckDocumentChange("net", -100.00m, -100.06m, 1, 1));
     }
 
     [Fact]

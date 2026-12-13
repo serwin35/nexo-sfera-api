@@ -11,13 +11,23 @@ namespace NexoSferaApi.Helpers;
 /// <remarks>
 /// <para>
 /// A linked document outside the API key's branches (<see cref="RequestBranch.Grants"/>) keeps its link, document type
-/// symbol, <c>cancelled</c> and quantities, but not its id, number or line id (<see cref="DocumentLineRefDto.Accessible"/>
-/// false). Leaving the link out would answer "not invoiced" for a PZ invoiced in another branch, and a migration would try
-/// to invoice it again; naming it would show a limited key another branch's document. The ids that lead to such a document
-/// go with it: a realization's <c>lineBaseQuantity</c>, a delivery taken's <c>receiptId</c>, <c>receiptDate</c>,
-/// <c>lotId</c> and <c>lotNumber</c> when its <c>sourceLine</c> is hidden, a return's <c>returnOfIssueId</c> when its
-/// <c>returnLine</c> is hidden. The document asked for is checked first and answered as a missing one when the key may not
-/// see it (<see cref="RequestBranch.NotAccessible"/>).
+/// symbol, <c>purchaseInvoice</c>, <c>cancelled</c> and quantities, but not its id, number or line id
+/// (<see cref="DocumentLineRefDto.Accessible"/> false). Leaving the link out would answer "not invoiced" for a PZ invoiced
+/// in another branch, and a migration would try to invoice it again; naming it would show a limited key another branch's
+/// document. The ids that lead to such a document go with it: a realization's <c>lineBaseQuantity</c>, a delivery taken's
+/// <c>receiptId</c>, <c>receiptDate</c>, <c>lotId</c> and <c>lotNumber</c> when its <c>sourceLine</c> is hidden, a
+/// return's <c>receiptId</c> and <c>returnOfIssueId</c> when its <c>returnLine</c> is hidden (the return's own delivery
+/// leads to the returning document through <c>lot-trace</c>). The document asked for is checked first and answered as a
+/// missing one when the key may not see it (<see cref="RequestBranch.NotAccessible"/>).
+/// </para>
+/// <para>
+/// A purchase invoice is known by its document type, not its symbol (<see cref="IsPurchaseInvoice"/>): FZ, KFZ and any
+/// other symbol Nexo gives a purchase document or its correction (e.g. a VAT RR invoice). A cancelled one
+/// (<c>cancelled: true</c>) does not invoice: in SDK 62.0.0.9537 saving a purchase invoice in the cancelled status deletes
+/// its realization records (<c>DokumentZakupuBO.ChangesSaving</c> → <c>DokumentPart.UsunRealizacjeDlaUniewaznionego</c>
+/// → <c>KoordynatorRealizacji.UsunRealizacje</c>, IL; the record is deleted, <c>Istnieje</c> is not cleared), except the
+/// link between an automatic warehouse line and its own invoice line, so an automatic PZ keeps <c>sourceLine</c> pointing
+/// at the cancelled invoice. Not checked on data: a link to a cancelled document is unknown, to be checked by hand.
 /// </para>
 /// <para>
 /// <c>RealizacjaPozycji.Ilosc</c> is not what a record covers: on an FZ filled from PZ nothing in the SDK sets it, at the
@@ -48,10 +58,18 @@ public static class DocumentLineLinksRules
     public sealed record DocumentFacts(int Id, string? Symbol, string? Number, string? Branch, int LineCount, bool? Cancelled = null);
 
     /// <summary>
-    /// A line of a document, with that document's type, number, branch and whether it is cancelled
-    /// (<c>StatusDokumentu.Uniewazniony</c>); any part may be unknown.
+    /// A line of a document, with that document's type symbol, number, branch, whether it is cancelled
+    /// (<c>StatusDokumentu.Uniewazniony</c>) and its document type (<c>Konfiguracja.TypDokumentu</c>, enum
+    /// <c>TypDokumentu</c>); any part may be unknown.
     /// </summary>
-    public sealed record LineRef(int? LineId, int? DocumentId, string? Symbol, string? Number, string? Branch, bool? Cancelled = null);
+    public sealed record LineRef(
+        int? LineId,
+        int? DocumentId,
+        string? Symbol,
+        string? Number,
+        string? Branch,
+        bool? Cancelled = null,
+        int? DocumentType = null);
 
     /// <summary>
     /// One line of the page. <paramref name="Receives"/>, <paramref name="Issues"/>, <paramref name="Returns"/>: the line
@@ -177,21 +195,32 @@ public static class DocumentLineLinksRules
     /// A row's linked line through an optional reference: null when the row has no line there (no line id and no
     /// document id).
     /// </summary>
-    public static LineRef? Ref(int? lineId, int? documentId, string? symbol, string? number, string? branch, bool? cancelled = null) =>
-        lineId is null && documentId is null ? null : Link(lineId, documentId, symbol, number, branch, cancelled);
+    public static LineRef? Ref(
+        int? lineId, int? documentId, string? symbol, string? number, string? branch, bool? cancelled = null, int? documentType = null) =>
+        lineId is null && documentId is null ? null : Link(lineId, documentId, symbol, number, branch, cancelled, documentType);
 
     /// <summary>The other line of a row that always has one: a realization record's, a correction line.</summary>
-    public static LineRef Link(int? lineId, int? documentId, string? symbol, string? number, string? branch, bool? cancelled = null) =>
-        new(lineId, documentId, SdkText(symbol), SdkText(number), OrganizationUnits.Symbol(branch), cancelled);
+    public static LineRef Link(
+        int? lineId, int? documentId, string? symbol, string? number, string? branch, bool? cancelled = null, int? documentType = null) =>
+        new(lineId, documentId, SdkText(symbol), SdkText(number), OrganizationUnits.Symbol(branch), cancelled, documentType);
+
+    /// <summary>
+    /// Whether a document type (<c>Konfiguracja.TypDokumentu</c>) is a purchase invoice or its correction:
+    /// <c>TypDokumentu.Zakup</c> (<c>DokumentZakupu</c> | <c>KorektaDokumentuZakupu</c>), whatever its symbol. Null when
+    /// the type is unknown.
+    /// </summary>
+    public static bool? IsPurchaseInvoice(int? documentType) =>
+        documentType is int type ? (type & (int)TypDokumentu.Zakup) != 0 : null;
 
     /// <summary>
     /// The reference as answered to a key granted <paramref name="grantedBranches"/> (empty: no limit): whole in a granted
-    /// branch, else only the document type symbol and <c>cancelled</c>, <c>accessible: false</c>.
+    /// branch, else only the document type symbol, <c>purchaseInvoice</c> and <c>cancelled</c>, <c>accessible: false</c>.
     /// </summary>
     public static T Redact<T>(T target, LineRef line, IReadOnlyCollection<string> grantedBranches)
         where T : DocumentLineRefDto
     {
         target.Symbol = line.Symbol;
+        target.PurchaseInvoice = IsPurchaseInvoice(line.DocumentType);
         target.Cancelled = line.Cancelled;
         if (RequestBranch.Grants(grantedBranches, line.Branch))
         {
@@ -324,16 +353,18 @@ public static class DocumentLineLinksRules
 
     /// <summary>
     /// A delivery brought in; <c>remaining</c> = quantity − taken, as <c>lot-trace</c>. A return names the line that
-    /// returned the goods unless it is this line; its <c>returnOfIssueId</c> goes when that line's document is hidden.
+    /// returned the goods unless it is this line; its <c>receiptId</c> (the return's own delivery, which leads to that
+    /// document) and <c>returnOfIssueId</c> go when that line's document is hidden.
     /// </summary>
     public static DocumentLineDeliveryInDto DeliveryIn(DeliveryInFacts d, IReadOnlyCollection<string> grantedBranches)
     {
         var returnLine = d.ReturnLine == null || d.ReturnLine.LineId == d.LineId
             ? null
             : Redact(new DocumentLineRefDto(), d.ReturnLine, grantedBranches);
+        var hidden = returnLine is { Accessible: false };
         return new DocumentLineDeliveryInDto
         {
-            ReceiptId = d.ReceiptId,
+            ReceiptId = hidden ? null : d.ReceiptId,
             LotId = d.LotId,
             LotNumber = SdkText(d.LotNumber),
             Date = d.Date,
@@ -342,7 +373,7 @@ public static class DocumentLineLinksRules
             Taken = d.Taken,
             Remaining = d.Quantity - d.Taken,
             IsReturn = d.IsReturn,
-            ReturnOfIssueId = returnLine is { Accessible: false } ? null : d.ReturnOfIssueId,
+            ReturnOfIssueId = hidden ? null : d.ReturnOfIssueId,
             ReturnLine = returnLine,
         };
     }

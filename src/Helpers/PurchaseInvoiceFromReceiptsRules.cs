@@ -86,6 +86,8 @@ public static class PurchaseInvoiceFromReceiptsRules
     /// record through <c>KreatorRealizacji.Utworz</c>, which hands the quantity to the strategy;
     /// <c>StrategiaRealizacjiPrzyjeciaDoDZ.ObsluzDodawanieOverride</c> only adds the document links and never calls the
     /// base override that sets <c>Ilosc</c>. The quantity is therefore never evidence of coverage before the save.
+    /// Production confirms it stays 0 after the save too: FZ 2023/01/2 (id 120677) for PZ MG/2023/01/2, 13.12.2026,
+    /// <c>recordQuantity</c> 0.0 on every line.
     /// </remarks>
     public sealed record RealizationRef(int? RealizedLineId, int RealizedLineKey, decimal Quantity = 0m);
 
@@ -626,9 +628,10 @@ public static class PurchaseInvoiceFromReceiptsRules
     /// After the save: the requested PZ against the saved invoice's lines and realization records, read back in SQL. Each
     /// statement means the saved invoice does not realize its PZ in full (<c>notKept</c>, 500): a PZ line it does not
     /// realize, one it realizes twice or for less or more than the line in the base unit, or records holding a quantity
-    /// other than the line's. Records holding no quantity (0) are what Nexo keeps on a PZ→FZ realization (see
-    /// <see cref="RealizationRef"/>) and pass. Lines without records are taken as the additional lines.
-    /// <paramref name="saved"/>: "Saved FZ 2023/01/2 (id 123)".
+    /// other than the line's base-unit quantity (<c>RealizacjaPozycji.Ilosc</c> is in the base unit, never in the line's
+    /// unit; a line whose base-unit quantity is unknown is never covered by one). Records holding no quantity (0) are
+    /// what Nexo keeps on a PZ→FZ realization (see <see cref="RealizationRef"/>) and pass. Lines without records are
+    /// taken as the additional lines. <paramref name="saved"/>: "Saved FZ 2023/01/2 (id 123)".
     /// </summary>
     public static List<string> NotKeptRealization(string saved, IReadOnlyCollection<ReceiptFacts> receipts, IReadOnlyList<LineFacts> savedLines)
     {
@@ -637,10 +640,11 @@ public static class PurchaseInvoiceFromReceiptsRules
         foreach (var (receipt, position) in receipts.SelectMany(r => r.Positions.Select(p => (r, p))).OrderBy(p => p.p.Id))
         {
             var held = linked.SelectMany(l => l.Realized.Where(r => r.LineId == position.Id)).Sum(r => r.Quantity);
-            if (held != 0m && !SameQuantity(held, position.BaseQuantity) && !SameQuantity(held, position.Quantity))
+            var baseQuantity = KnownBaseQuantity(position);
+            if (held != 0m && !SameQuantity(held, baseQuantity))
             {
                 facts.Add($"the realization records of line {position.Id} of {Name(receipt)} hold {Quantity(held)} of " +
-                          $"{Quantity(position.BaseQuantity ?? position.Quantity)} (RealizacjaPozycji.Ilosc)");
+                          $"{(baseQuantity is decimal known ? Quantity(known) : "an unknown base-unit quantity")} (RealizacjaPozycji.Ilosc)");
             }
         }
 
@@ -670,7 +674,8 @@ public static class PurchaseInvoiceFromReceiptsRules
     /// How the invoice lines taken from the receipts cover the requested PZ lines, as statements (empty: exactly). Each such
     /// line realizes requested PZ lines only, each PZ line is on exactly one invoice line, and the invoice line's quantity in
     /// the base unit equals the base-unit quantities of the PZ lines it realizes added up (one PZ line per invoice line
-    /// without consolidation). A quantity that cannot be read refuses: coverage that cannot be shown is not assumed.
+    /// without consolidation). A quantity that cannot be read, or a PZ line's base-unit quantity that is not positive
+    /// while its quantity is (<see cref="KnownBaseQuantity"/>), refuses: coverage that cannot be shown is not assumed.
     /// </summary>
     private static List<string> Coverage(IReadOnlyCollection<ReceiptFacts> receipts, IReadOnlyList<LineFacts> fromReceipts, bool beforeSave)
     {
@@ -722,7 +727,8 @@ public static class PurchaseInvoiceFromReceiptsRules
             var what = covered.Count == 1
                 ? $"line {ids[0]} of {Name(covered[0].Receipt)}"
                 : $"lines {string.Join(", ", ids)} of {string.Join(", ", covered.Select(c => c.Receipt).Distinct().Select(Name))}";
-            var received = covered.All(c => c.Position.BaseQuantity.HasValue) ? covered.Sum(c => c.Position.BaseQuantity!.Value) : (decimal?)null;
+            var bases = covered.Select(c => KnownBaseQuantity(c.Position)).ToList();
+            var received = bases.All(b => b.HasValue) ? bases.Sum(b => b!.Value) : (decimal?)null;
             if (line.BaseQuantity is not decimal invoiced || received is not decimal expected)
             {
                 facts.Add($"{what}: the base-unit quantity of {(received == null ? "the receipt line" : $"invoice line {line.LineNumber} ({line.ProductSymbol})")} " +
@@ -742,10 +748,23 @@ public static class PurchaseInvoiceFromReceiptsRules
     }
 
     /// <summary>
-    /// Two quantities are the same within the 6 decimal places Nexo stores (<c>Ilosc</c>, <c>IloscWJednostceBazowej</c>:
-    /// decimal, scale 6); a base-unit quantity computed in memory may carry more.
+    /// Two quantities are the same when they round to the same value at the 6 decimal places Nexo stores (<c>Ilosc</c>,
+    /// <c>IloscWJednostceBazowej</c>: decimal, scale 6; half away from zero, as SQL Server rounds a decimal to a smaller
+    /// scale): a base-unit quantity computed in memory may carry more. Two stored values a millionth apart are two
+    /// quantities. Null (unknown) is never the same.
     /// </summary>
-    private static bool SameQuantity(decimal a, decimal? b) => b is decimal other && Math.Abs(a - other) < 0.000001m;
+    private static bool SameQuantity(decimal a, decimal? b) =>
+        b is decimal other && Stored(a) == Stored(other);
+
+    private static decimal Stored(decimal quantity) => Math.Round(quantity, 6, MidpointRounding.AwayFromZero);
+
+    /// <summary>
+    /// The PZ line's base-unit quantity when it can stand for the line: null when it was not read, or when it is 0 or
+    /// less while the line's own quantity is positive (a unit conversion Nexo did not finish, never a match for an invoice
+    /// line of 0).
+    /// </summary>
+    private static decimal? KnownBaseQuantity(ReceiptPosition position) =>
+        position.BaseQuantity is decimal value && (value > 0m || position.Quantity <= 0m) ? value : null;
 
     /// <summary>
     /// The header of the filled invoice against the request and the PZ: their branch, supplier, warehouse and currency,
@@ -841,24 +860,34 @@ public static class PurchaseInvoiceFromReceiptsRules
         return warnings;
     }
 
-    /// <summary>After the save: the documents Nexo says the invoice realizes, against the request. Empty when they match.</summary>
-    public static List<string> CheckSavedRealization(IReadOnlyCollection<int> requested, IReadOnlyCollection<int> realized)
+    /// <summary>
+    /// After the save: the documents Nexo says the invoice realizes (<c>Dokument.DokumentyRealizowane</c>, read back in
+    /// SQL), against the request. Each statement is <c>notKept</c> (500, saved, the id), as a line-level miss is: the
+    /// realized-PZ guard reads this link, so without it a retry would invoice the PZ again. Empty when they match.
+    /// <paramref name="saved"/>: "Saved FZ 2023/01/2 (id 123)".
+    /// </summary>
+    public static List<string> CheckSavedRealization(string saved, IReadOnlyCollection<int> requested, IReadOnlyCollection<int> realized)
     {
         var missing = requested.Except(realized).OrderBy(id => id).ToList();
         var extra = realized.Except(requested).OrderBy(id => id).ToList();
-        var warnings = new List<string>();
+        var notKept = new List<string>();
         if (missing.Count > 0)
         {
-            warnings.Add($"Saved, but Nexo does not show the invoice realizing receipt(s) {string.Join(", ", missing)}; check it in Subiekt.");
+            notKept.Add($"{saved}, but Nexo does not show it realizing receipt(s) {string.Join(", ", missing)} (DokumentyRealizowane).");
         }
 
         if (extra.Count > 0)
         {
-            warnings.Add($"Saved, but Nexo shows the invoice realizing document(s) {string.Join(", ", extra)} that were not requested; check it in Subiekt.");
+            notKept.Add($"{saved}, but Nexo shows it realizing document(s) {string.Join(", ", extra)} that were not requested (DokumentyRealizowane).");
         }
 
-        return warnings;
+        return notKept;
     }
+
+    /// <summary>The <c>notKept</c> statement when the documents the saved invoice realizes cannot be read back.</summary>
+    public static string DocumentLinksReadBackFailed(string saved, int documentId) =>
+        $"{saved}, but reading back the receipts it realizes (DokumentyRealizowane) failed (see the bridge log); check " +
+        $"GET /api/documents/{documentId} (relatedDocuments) and the PZ in Subiekt before going on.";
 
     /// <summary>"PZ MG/2023/12/146 (id 103210)".</summary>
     public static string Name(ReceiptFacts receipt) =>

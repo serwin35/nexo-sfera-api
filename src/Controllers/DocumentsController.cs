@@ -1125,6 +1125,9 @@ public class DocumentsController : ControllerBase
     /// 2. Call ZarezerwujNumer() to reserve document number
     /// 3. Add items using Pozycje.Dodaj(towarId)
     /// 4. Call Zapisz() to save
+    /// A reserved number is given back only when nothing was saved for sure (a refusal before Zapisz(), or Zapisz()
+    /// returned false: 400). When Zapisz() throws, the outcome is unknown: 500 without <c>saved</c>, the number kept
+    /// and named; check <c>GET /api/documents/by-number/{number}</c> before retrying.
     /// </remarks>
     [HttpPost("sales-invoice")]
     [AppliesDocumentNumber]
@@ -2603,7 +2606,7 @@ public class DocumentsController : ControllerBase
                         return (false, null, saveBranchRefusal, new List<string> { saveBranchRefusal });
                     }
 
-                    // A stated number (and its extension) read back last before the save; disposing explicitNumber gives it back.
+                    // A stated number (and its extension) read back last before the save; a refusal here gives it back.
                     string? numberBeforeSave = explicitNumber.CheckBeforeSave();
                     if (numberBeforeSave != null)
                     {
@@ -2612,9 +2615,11 @@ public class DocumentsController : ControllerBase
 
                     _logger.LogInformation("[FS-v2] Calling Zapisz()...");
 
-                    // Wrap Zapisz in try-catch to capture any exception
+                    // Wrap Zapisz in try-catch to capture any exception. From here a stated number is kept unless
+                    // Zapisz() returns false: a throw leaves the outcome unknown.
                     object? saveResult = null;
                     Exception? saveException = null;
+                    explicitNumber.MarkSaveAttempted();
                     try
                     {
                         saveResult = faktura.Zapisz();
@@ -2729,6 +2734,7 @@ public class DocumentsController : ControllerBase
                     // saved past its validation (wrong number, buyer, totals) is worse than none.
                     if (!isSaved && saveException == null)
                     {
+                        explicitNumber.MarkNotSaved();
                         _logger.LogWarning("[FS-v2] Zapisz() returned false; reporting the validation errors, no alternative saves");
                     }
 
@@ -2903,19 +2909,21 @@ public class DocumentsController : ControllerBase
                                 _logger.LogDebug("[FS-v2] WalidujDane (post-save) failed: {Msg}", vex.Message);
                             }
 
-                            if (errors.Count == 0 && saveException != null)
-                            {
-                                // Thrown without validation messages (SQL timeout, deadlock): an empty list maps to 500,
-                                // so the client can tell a transient failure from a refusal.
-                                return (false, null, "Sales invoice save failed; the bridge log has the details", new List<string>());
-                            }
-
-                            if (errors.Count == 0)
+                            if (errors.Count == 0 && saveException == null)
                             {
                                 _logger.LogWarning("[FS-v2] No errors found but Zapisz() returned false. Document may have validation issues not exposed via standard properties.");
                                 errors.Add("Document save failed - no specific error message available from SDK");
                             }
                         }
+
+                        if (saveException != null)
+                        {
+                            // Zapisz() threw (SQL timeout, deadlock, ...), validation messages or not: the commit may have
+                            // happened. The stated number is kept; 500 "outcome unknown", never a 400 refusal.
+                            throw new SaveOutcomeUnknownException("the sales invoice", explicitNumber.NumberBeforeSave,
+                                errors ?? new List<string>(), saveException);
+                        }
+
                         return (false, null, "Failed to create sales invoice", errors ?? new List<string>());
                     }
                 }
@@ -2934,6 +2942,11 @@ public class DocumentsController : ControllerBase
                 return StatusCode(500, ApiResponse<DocumentDto>.Error(result.Message));
             }
         }
+        catch (SaveOutcomeUnknownException unknown)
+        {
+            // Logged where Zapisz() threw; no "saved" in the answer: it is unknown.
+            return StatusCode(500, ApiResponse<DocumentDto>.Error(unknown.Message, unknown.Errors.ToList()));
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating sales invoice");
@@ -2951,6 +2964,9 @@ public class DocumentsController : ControllerBase
     /// 2. Call ZarezerwujNumer() to reserve document number
     /// 3. Add items using Pozycje.Dodaj(towarId)
     /// 4. Call Zapisz() to save
+    /// A reserved number is given back only when nothing was saved for sure (a refusal before Zapisz(), or Zapisz()
+    /// returned false: 400). When Zapisz() throws, the outcome is unknown: 500 without <c>saved</c>, the number kept
+    /// and named; check <c>GET /api/documents/by-number/{number}</c> before retrying.
     /// </remarks>
     [HttpPost("customer-order")]
     [AppliesRequestBranch]
@@ -3058,13 +3074,15 @@ public class DocumentsController : ControllerBase
 
                     // CRITICAL: Reserve number AFTER setting dates - number depends on date
                     // Only if ReserveNumber flag is true - otherwise number is auto-assigned during Zapisz()
-                    // Given back on every way out but a save, an exception included (NumberReservation).
+                    // Given back on every way out that surely saved nothing; kept when Zapisz() threw (NumberReservation).
                     using var reservation = new NumberReservation(() => ReleaseReservedNumber((object)zamowienie, "ZK"));
+                    string? reservedNumber = null;
                     if (request.ReserveNumber)
                     {
                         zamowienie.ZarezerwujNumer();
                         reservation.Reserved();
-                        _logger.LogInformation("Reserved customer order number: {Number}", (string?)zamowienie.PodajPodgladNumeru()?.ToString() ?? "");
+                        reservedNumber = SdkMember.Text(() => zamowienie.PodajPodgladNumeru()?.ToString());
+                        _logger.LogInformation("Reserved customer order number: {Number}", reservedNumber ?? "");
                     }
                     else
                     {
@@ -3093,7 +3111,20 @@ public class DocumentsController : ControllerBase
                         return (false, null, saveBranchRefusal, new List<string> { saveBranchRefusal });
                     }
 
-                    if ((bool)zamowienie.Zapisz())
+                    bool isSaved;
+                    reservation.SaveAttempted();
+                    try
+                    {
+                        isSaved = (bool)zamowienie.Zapisz();
+                    }
+                    catch (Exception saveEx) when (saveEx is not OutOfMemoryException)
+                    {
+                        // The commit may have happened: keep the number, answer "outcome unknown" (500).
+                        _logger.LogError(saveEx, "Saving the customer order threw; the outcome is unknown (number {Number} kept)", reservedNumber ?? "none reserved");
+                        throw new SaveOutcomeUnknownException("the customer order", reservedNumber, Array.Empty<string>(), saveEx);
+                    }
+
+                    if (isSaved)
                     {
                         reservation.Saved();
                         string docNumber = zamowienie.PodajPodgladNumeru()?.ToString() ?? "";
@@ -3104,6 +3135,7 @@ public class DocumentsController : ControllerBase
                     }
                     else
                     {
+                        reservation.NotSaved();
                         var errors = GetBusinessObjectErrors(zamowienie);
                         return (false, null, "Failed to create customer order", errors);
                     }
@@ -3123,6 +3155,11 @@ public class DocumentsController : ControllerBase
                 return StatusCode(500, ApiResponse<DocumentDto>.Error(result.Message));
             }
         }
+        catch (SaveOutcomeUnknownException unknown)
+        {
+            // Logged where Zapisz() threw; no "saved" in the answer: it is unknown.
+            return StatusCode(500, ApiResponse<DocumentDto>.Error(unknown.Message, unknown.Errors.ToList()));
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating customer order");
@@ -3140,6 +3177,9 @@ public class DocumentsController : ControllerBase
     /// 2. Call ZarezerwujNumer() to reserve document number
     /// 3. Add items using Pozycje.Dodaj(towarId)
     /// 4. Call Zapisz() to save
+    /// A reserved number is given back only when nothing was saved for sure (a refusal before Zapisz(), or Zapisz()
+    /// returned false: 400). When Zapisz() throws, the outcome is unknown: 500 without <c>saved</c>, the number kept
+    /// and named; check <c>GET /api/documents/by-number/{number}</c> before retrying.
     /// </remarks>
     [HttpPost("purchase-invoice")]
     [AppliesRequestBranch]
@@ -3245,13 +3285,15 @@ public class DocumentsController : ControllerBase
 
                     // Reserve number AFTER setting date (number depends on date!)
                     // Only if ReserveNumber flag is true - otherwise number is auto-assigned during Zapisz()
-                    // Given back on every way out but a save, an exception included (NumberReservation).
+                    // Given back on every way out that surely saved nothing; kept when Zapisz() threw (NumberReservation).
                     using var reservation = new NumberReservation(() => ReleaseReservedNumber((object)faktura, "FZ"));
+                    string? reservedNumber = null;
                     if (request.ReserveNumber)
                     {
                         faktura.ZarezerwujNumer();
                         reservation.Reserved();
-                        _logger.LogInformation("Reserved purchase invoice number: {Number}", (string?)faktura.PodajPodgladNumeru()?.ToString() ?? "");
+                        reservedNumber = SdkMember.Text(() => faktura.PodajPodgladNumeru()?.ToString());
+                        _logger.LogInformation("Reserved purchase invoice number: {Number}", reservedNumber ?? "");
                     }
                     else
                     {
@@ -3280,7 +3322,20 @@ public class DocumentsController : ControllerBase
                         return (false, null, saveBranchRefusal, new List<string> { saveBranchRefusal });
                     }
 
-                    if ((bool)faktura.Zapisz())
+                    bool isSaved;
+                    reservation.SaveAttempted();
+                    try
+                    {
+                        isSaved = (bool)faktura.Zapisz();
+                    }
+                    catch (Exception saveEx) when (saveEx is not OutOfMemoryException)
+                    {
+                        // The commit may have happened: keep the number, answer "outcome unknown" (500).
+                        _logger.LogError(saveEx, "Saving the purchase invoice threw; the outcome is unknown (number {Number} kept)", reservedNumber ?? "none reserved");
+                        throw new SaveOutcomeUnknownException("the purchase invoice", reservedNumber, Array.Empty<string>(), saveEx);
+                    }
+
+                    if (isSaved)
                     {
                         reservation.Saved();
                         string docNumber = faktura.PodajPodgladNumeru()?.ToString() ?? "";
@@ -3291,6 +3346,7 @@ public class DocumentsController : ControllerBase
                     }
                     else
                     {
+                        reservation.NotSaved();
                         var errors = GetBusinessObjectErrors(faktura);
                         return (false, null, "Failed to create purchase invoice", errors);
                     }
@@ -3309,6 +3365,11 @@ public class DocumentsController : ControllerBase
             {
                 return StatusCode(500, ApiResponse<DocumentDto>.Error(result.Message));
             }
+        }
+        catch (SaveOutcomeUnknownException unknown)
+        {
+            // Logged where Zapisz() threw; no "saved" in the answer: it is unknown.
+            return StatusCode(500, ApiResponse<DocumentDto>.Error(unknown.Message, unknown.Errors.ToList()));
         }
         catch (Exception ex)
         {
@@ -3337,9 +3398,10 @@ public class DocumentsController : ControllerBase
     /// runs before <c>Zapisz()</c>: 400 with nothing saved, 404 for a PZ that is missing or outside the API key's branches.
     /// With <c>validateOnly</c> the filled invoice (lines, totals, payment, the number Nexo predicts for it now) comes back
     /// with 200 and nothing is saved or reserved; a save returns 201 with the invoice as <c>GET /api/documents/{id}</c> shows
-    /// it. After the save the realization is read back in SQL (<c>savedRealization</c>): a requested PZ line the saved
-    /// invoice does not realize in full, or a realization that cannot be read back, is 500 with <c>notKept</c> and the
-    /// saved invoice's id (check it in Subiekt before going on); other read-backs that fail become warnings.
+    /// it. After the save the realization is read back in SQL (<c>realizedReceiptIds</c>, <c>savedRealization</c>): a
+    /// document link (<c>DokumentyRealizowane</c>) missing a requested PZ or naming one not requested, a requested PZ line
+    /// the saved invoice does not realize in full, or a realization that cannot be read back, is 500 with <c>notKept</c>
+    /// and the saved invoice's id (check it in Subiekt before going on); other read-backs that fail become warnings.
     /// </para>
     /// </remarks>
     [HttpPost("purchase-invoice/from-receipts")]
@@ -3667,6 +3729,9 @@ public class DocumentsController : ControllerBase
     /// 2. Call ZarezerwujNumer() to reserve document number
     /// 3. Add items using Pozycje.Dodaj(towarId)
     /// 4. Call Zapisz() to save
+    /// A reserved number is given back only when nothing was saved for sure (a refusal before Zapisz(), or Zapisz()
+    /// returned false: 400). When Zapisz() throws, the outcome is unknown: 500 without <c>saved</c>, the number kept
+    /// and named; check <c>GET /api/documents/by-number/{number}</c> before retrying.
     /// </remarks>
     [HttpPost("receipt")]
     [AppliesDocumentNumber]
@@ -4125,6 +4190,8 @@ public class DocumentsController : ControllerBase
                 _logger.LogInformation("[PA] Calling Zapisz()...");
                 bool saveResult = false;
                 Exception? saveException = null;
+                // From here a stated number is kept unless Zapisz() returns false: a throw leaves the outcome unknown.
+                explicitNumber.MarkSaveAttempted();
                 try
                 {
                     saveResult = (bool)paragon.Zapisz();
@@ -4192,6 +4259,7 @@ public class DocumentsController : ControllerBase
                 bool isSaved = saveResult;
                 if (!isSaved && saveException == null)
                 {
+                    explicitNumber.MarkNotSaved();
                     _logger.LogWarning("[PA] Zapisz() returned false; reporting the validation errors, no alternative saves");
                 }
 
@@ -4199,11 +4267,11 @@ public class DocumentsController : ControllerBase
                 {
                     // The exception is in the log above; the client gets the validation messages Nexo has, not SDK details.
                     var saveErrors = ((object)paragon) is InsERT.Mox.ObiektyBiznesowe.IObiektBiznesowy receiptObject
-                        ? SdkErrors.Of(receiptObject)
+                        ? SdkMember.Read(() => SdkErrors.Of(receiptObject), new List<string>())
                         : new List<string>();
-                    // No validation messages (SQL timeout, deadlock): an empty list maps to 500, not 400, so the
-                    // client can tell a transient failure from a refusal.
-                    return (false, null, saveErrors.Count == 0 ? "Receipt save failed; the bridge log has the details" : "Failed to create receipt", saveErrors);
+                    // Zapisz() threw (SQL timeout, deadlock, ...), validation messages or not: the commit may have
+                    // happened. The stated number is kept; 500 "outcome unknown", never a 400 refusal.
+                    throw new SaveOutcomeUnknownException("the receipt", explicitNumber.NumberBeforeSave, saveErrors, saveException);
                 }
 
                 if (isSaved)
@@ -4355,6 +4423,11 @@ public class DocumentsController : ControllerBase
             {
                 return StatusCode(500, ApiResponse<DocumentDto>.Error(result.Message));
             }
+        }
+        catch (SaveOutcomeUnknownException unknown)
+        {
+            // Logged where Zapisz() threw; no "saved" in the answer: it is unknown.
+            return StatusCode(500, ApiResponse<DocumentDto>.Error(unknown.Message, unknown.Errors.ToList()));
         }
         catch (Exception ex)
         {
@@ -5266,34 +5339,6 @@ public class DocumentsController : ControllerBase
 
         _logger.LogInformation("AddItemsToDocumentById: {Added} of {Total} lines added", lines.Count - errors.Count, lines.Count);
         return errors;
-    }
-
-    /// <summary>
-    /// A number reserved for a new document (<c>ZarezerwujNumer</c>), given back on dispose unless the document was saved:
-    /// declared with <c>using</c> inside the business object's own <c>using</c>, it runs before the object is disposed, on
-    /// every refusal, on <c>Zapisz() == false</c> and on an exception.
-    /// </summary>
-    private sealed class NumberReservation : IDisposable
-    {
-        private readonly Action _release;
-        private bool _held;
-
-        public NumberReservation(Action release) => _release = release;
-
-        /// <summary><c>ZarezerwujNumer()</c> succeeded: the number is held until <see cref="Saved"/>.</summary>
-        public void Reserved() => _held = true;
-
-        /// <summary><c>Zapisz()</c> succeeded: the number belongs to the document now.</summary>
-        public void Saved() => _held = false;
-
-        public void Dispose()
-        {
-            if (_held)
-            {
-                _held = false;
-                _release();
-            }
-        }
     }
 
     /// <summary>Gives back a number reserved for a document that is not saved (<c>IObiektNumerowany.ZwolnijNumer</c>).</summary>
