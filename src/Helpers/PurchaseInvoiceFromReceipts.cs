@@ -380,13 +380,22 @@ public static class PurchaseInvoiceFromReceipts
         var notKept = new List<string>();
         try
         {
-            result.RealizedReceiptIds = sfera.Dokumenty().Dane.Wszystkie()
+            var realized = sfera.Dokumenty().Dane.Wszystkie()
                 .Where(d => d.Id == documentId)
-                .SelectMany(d => d.DokumentyRealizowane.Select(r => r.Id))
+                .SelectMany(d => d.DokumentyRealizowane.Select(r => new
+                {
+                    r.Id,
+                    DocumentType = (int?)r.Konfiguracja.TypDokumentu,
+                    r.Symbol,
+                }))
                 .ToList()
-                .OrderBy(id => id)
+                .OrderBy(r => r.Id)
+                .Select(r => new Rules.RealizedDocument(r.Id, r.DocumentType, r.Symbol))
                 .ToList();
-            notKept.AddRange(Rules.CheckSavedRealization(savedAs, ids, result.RealizedReceiptIds));
+            result.RealizedReceiptIds = realized.Select(r => r.Id).ToList();
+            var documentLinks = Rules.CheckSavedRealization(savedAs, ids, realized);
+            notKept.AddRange(documentLinks.NotKept);
+            result.Warnings.AddRange(documentLinks.Warnings);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

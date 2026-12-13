@@ -218,12 +218,14 @@ public static class DocumentLineLinksRules
         DocumentReadScope.Readable(grantedBranches, DocumentUnit.Of(line.HasUnit, line.Branch));
 
     /// <summary>
-    /// Whether a document type (<c>Konfiguracja.TypDokumentu</c>) is a purchase invoice or its correction:
-    /// <c>TypDokumentu.Zakup</c> (<c>DokumentZakupu</c> | <c>KorektaDokumentuZakupu</c>), whatever its symbol. Null when
-    /// the type is unknown.
+    /// Whether a document type (<c>Konfiguracja.TypDokumentu</c>, one value per document) is a purchase invoice or its
+    /// correction: <c>TypDokumentu.DokumentZakupu</c> or <c>KorektaDokumentuZakupu</c>, whatever its symbol. Null when the
+    /// type is unknown.
     /// </summary>
     public static bool? IsPurchaseInvoice(int? documentType) =>
-        documentType is int type ? (type & (int)TypDokumentu.Zakup) != 0 : null;
+        documentType is int type
+            ? type == (int)TypDokumentu.DokumentZakupu || type == (int)TypDokumentu.KorektaDokumentuZakupu
+            : null;
 
     /// <summary>
     /// The reference as answered to a key granted <paramref name="grantedBranches"/> (empty: no limit): whole in a granted

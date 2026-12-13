@@ -407,6 +407,8 @@ public sealed class DocumentLineLinksRulesTests
     [InlineData((int)TypDokumentu.KorektaDokumentuZakupu, "KFZ", true)]
     [InlineData((int)TypDokumentu.FakturaWewnetrzna, "FZ", false)]
     [InlineData((int)TypDokumentu.PrzyjecieZewnetrzne, "PZ", false)]
+    [InlineData((int)TypDokumentu.Zakup, "FZ", false)]
+    [InlineData((int)(TypDokumentu.DokumentZakupu | TypDokumentu.PrzyjecieZewnetrzne), "FZ", false)]
     [InlineData(null, "FZ", null)]
     public void ASourceLineIsAPurchaseInvoiceByItsDocumentTypeNotItsSymbol(int? documentType, string symbol, bool? purchaseInvoice)
     {
