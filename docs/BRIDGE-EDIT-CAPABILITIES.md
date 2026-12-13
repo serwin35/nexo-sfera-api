@@ -214,8 +214,13 @@ Locks that recur below, and where the bridge reads them:
    `PierwszaData`, `OstatniaData`) [doc].
 5. Giving a reservation back without saving: `IObiektNumerowany.ZwolnijNumer()` [doc: "Zwalnia zarezerwowany numer"].
    The bridge gives a number reserved for a new document back only when the document is surely not saved (a refusal
-   before `Zapisz()`, or `Zapisz()` returned false); when `Zapisz()` throws, the commit may have happened, so the number
-   is kept and the answer is 500 "outcome unknown" with the number (`NumberReservation`, `ExplicitDocumentNumber`). On
+   before `Zapisz()`, or `Zapisz()` returned false). When `Zapisz()` throws, the commit may or may not have happened, so
+   the bridge reads the database afresh for a document with the reserved full number, symbol and branch
+   (`SavedNumberLookup`): one found → 500 `saved: true` with its id; none → `ZwolnijNumer()` through the same reservation
+   and 500 `saved: false`, safe to retry; the read fails or finds several → 500 "outcome unknown", the number kept
+   (`SaveThrewException`, `NumberReservation`, `ExplicitDocumentNumber`). The reservation is its own committed row
+   (`ZrodloNumerow.Zarezerwuj` inserts a `Przedzialy` row in its own transaction, and `PrzedzialInfoHelper.CzyDostepny`
+   ignores the session) [IL], so a number kept after a throw before the commit is refused as taken on every retry. On
    a saved document it is `ZwolnijNumer(false, false, true)`, which, read from the IL, releases only the current
    reservation and not the original number [IL; **unverified at runtime**: compiled-code reading only, not observed on a
    database].

@@ -567,12 +567,27 @@ rozszerzenia, kończy się to 400 i nic nie jest zapisane; numer nigdy nie jest 
 `POST /api/documents/receipt`, odmawiają pola (400). `GET /api/documents/{id}` podaje rozszerzenie w `numberExtension`.
 
 **Numer, gdy `Zapisz()` rzuci wyjątek** - `POST /api/documents/sales-invoice` i `receipt` (`documentNumber`),
-`customer-order` i `purchase-invoice` (`reserveNumber`). Numer zarezerwowany wraca do serii (`ZwolnijNumer`) tylko wtedy,
-gdy dokument na pewno nie został zapisany: odmowa przed `Zapisz()` albo `Zapisz()` zwróciło `false` (`400`). Gdy `Zapisz()`
-rzuci wyjątek (np. timeout SQL po zatwierdzeniu transakcji), wynik jest nieznany: numer zostaje zarezerwowany, a odpowiedź
-to `500` bez `saved`, z komunikatem „the outcome is unknown” i numerem w `errors` (`number: FS 2024/06/24 (kept)`).
-Przed ponowieniem sprawdź `GET /api/documents/by-number/{numer}` (`/` jako `%2F`); bez zarezerwowanego numeru — listę
-dokumentów. Wcześniej FS i PA z komunikatami walidacji po wyjątku dostawały `400`; teraz każdy wyjątek z `Zapisz()` to `500`.
+`customer-order` i `purchase-invoice` (`reserveNumber`). Numer zarezerwowany wraca do serii (`ZwolnijNumer`), gdy dokument
+na pewno nie został zapisany: odmowa przed `Zapisz()` albo `Zapisz()` zwróciło `false` (`400`). Gdy `Zapisz()` rzuci
+wyjątek (np. timeout SQL), most od razu czyta bazę na świeżo: czy jest dokument z tym pełnym numerem
+(`NumerWewnetrzny.PelnaSygnatura`), tym samym symbolem i oddziałem. Każdy z trzech wyników to `500`:
+
+- jest jeden — `saved: true`, „saved, not as confirmed”, w `errors` najpierw `documentId: 120731 (FS 2024/06/24)`. Dokument
+  jest zapisany: sprawdź go `GET /api/documents/{id}`, nie wysyłaj żądania ponownie;
+- nie ma żadnego — `saved: false`, numer wrócił do serii (`number: ... (given back)`), ponowienie jest bezpieczne. Gdy
+  oddanie numeru się nie uda: `saved: false` i `number: ... (still reserved)` — nic nie zapisano, ale numer jest zajęty;
+- odczyt bazy się nie udał, numer ma więcej niż jeden dokument albo numeru nie zarezerwowano — wynik nieznany: bez
+  `saved`, numer zostaje (`number: ... (kept)`). Przed ponowieniem sprawdź `GET /api/documents/by-number/{numer}`
+  (`/` jako `%2F`); bez numeru — listę dokumentów.
+
+Rezerwacja to osobny, od razu zatwierdzony wiersz w bazie Nexo (`ZrodloNumerow.Zarezerwuj`, odczyt IL), więc numer, który
+został zarezerwowany, a dokumentu z nim nie ma, Nexo odrzuca przy każdym ponowieniu („Żądany numer N jest już zajęty”).
+Wiersz należy do sesji aplikacji mostu (`SesjaRezerwujaca`); gdy sesja jest usuwana, trigger
+`mox.tr_InsteadOfDeleteApplicationSession` kasuje jej niezatwierdzone rezerwacje (odczyt IL/SQL). Jak zwolnić taki numer:
+najpierw upewnij się, że dokumentu z nim nie ma (`GET /api/documents/by-number/{numer}` → `404`), potem
+`POST /api/health/reconnect` kluczem tej firmy albo łagodny restart mostu (zamknięcie sesji Sfery); twarde ubicie procesu
+zostawia sesję do jej wygaśnięcia. Że zamknięcie `Uchwyt` usuwa sesję, nie zostało sprawdzone na bazie. Wcześniej FS i PA
+z komunikatami walidacji po wyjątku dostawały `400`; każdy wyjątek z `Zapisz()` to `500`.
 
 ### Utworzenie paragonu
 

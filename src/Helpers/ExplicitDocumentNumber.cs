@@ -18,9 +18,11 @@ namespace NexoSferaApi.Helpers;
 /// <see cref="IObiektNumerowany.ZarezerwujNumer(int)"/> must not throw or warn, and the preview must show the requested
 /// number. A number that is reserved but surely not saved is given back (<see cref="IObiektNumerowany.ZwolnijNumer"/>)
 /// when the reservation is disposed: on a refusal before <c>Zapisz()</c> or when <c>Zapisz()</c> returned false, so a
-/// refused save leaves no hole and the number can be tried again. When <c>Zapisz()</c> threw, the number is kept: the
-/// commit may have happened, and a number given back under a saved document could be given twice. The caller answers
-/// that as an unknown outcome (<see cref="SaveOutcomeUnknownException"/>).
+/// refused save leaves no hole and the number can be tried again. When <c>Zapisz()</c> threw, disposing keeps the
+/// number: the commit may have happened, and a number given back under a saved document could be given twice. The caller
+/// resolves the outcome from the database (<see cref="SavedNumberLookup"/>, <see cref="SaveThrewException.Resolve"/>) and
+/// gives the number back with <see cref="ReleaseAfterFailedSave"/> only when no document holds it: the reservation is its
+/// own committed row in Nexo, so a number never given back is refused as taken on every retry.
 /// </para>
 /// <para>
 /// Usage: create one per document (<c>using var</c>) after the business object, call <see cref="Reserve"/> after the
@@ -302,6 +304,23 @@ public sealed class ExplicitDocumentNumber : IDisposable
     public void MarkNotSaved() => _saveAttempted = false;
 
     /// <summary>
+    /// After <c>Zapisz()</c> threw and the database shows no document with the number: gives it back now, once. True when
+    /// it was given back; false when nothing is reserved here, the document was saved, or giving it back failed (logged;
+    /// disposing does not try again).
+    /// </summary>
+    public bool ReleaseAfterFailedSave()
+    {
+        if (_document == null || _saved)
+        {
+            return false;
+        }
+
+        var released = TryRelease(_document, Number);
+        _document = null;
+        return released;
+    }
+
+    /// <summary>
     /// Gives the number back when it was reserved here and the document was surely not saved: never saved and no
     /// <c>Zapisz()</c> whose outcome is unknown (<see cref="MarkSaveAttempted"/> without <see cref="MarkNotSaved"/>).
     /// </summary>
@@ -313,7 +332,7 @@ public sealed class ExplicitDocumentNumber : IDisposable
         }
         else if (_document != null && !_saved)
         {
-            _logger.LogWarning("[{Tag}] Number {Number} kept: Zapisz() threw, so whether the document was saved is unknown", _tag, Number);
+            _logger.LogWarning("[{Tag}] Number {Number} kept: Zapisz() threw and the number was not given back", _tag, Number);
         }
 
         _document = null;
@@ -380,17 +399,19 @@ public sealed class ExplicitDocumentNumber : IDisposable
         return int.TryParse(text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var value) ? value : null;
     }
 
-    private void TryRelease(IObiektNumerowany document, int? number)
+    private bool TryRelease(IObiektNumerowany document, int? number)
     {
         try
         {
             document.ZwolnijNumer();
             _logger.LogInformation("[{Tag}] Released number {Number}", _tag, number);
+            return true;
         }
         catch (Exception ex)
         {
             // A reservation that stays can block the number; the log is the only trace of it.
             _logger.LogError(ex, "[{Tag}] Releasing number {Number} failed", _tag, number);
+            return false;
         }
     }
 }

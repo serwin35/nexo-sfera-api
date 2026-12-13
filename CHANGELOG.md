@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-13) - resolve the outcome of a throwing `Zapisz()` instead of keeping the number
+- `POST /api/documents/sales-invoice` and `receipt` (`documentNumber`), `customer-order` and `purchase-invoice`
+  (`reserveNumber`): when `Zapisz()` throws, the bridge now reads the database afresh for a document with the reserved
+  full number (`NumerWewnetrzny.PelnaSygnatura`, the same symbol and branch). One found: 500 with `saved: true`, "Saving
+  the ... threw, but Nexo holds it as FS 2024/06/24 (id 120731): saved, not as confirmed. Check it with GET
+  /api/documents/120731; do not send it again.", `documentId: 120731 (FS 2024/06/24)` first in `errors`. None found: the
+  number is given back through the same reservation (`ZwolnijNumer`) and the answer is 500 with `saved: false`, "...
+  not saved. The number was given back; sending the request again is safe." (`number: ... (given back)`); when giving it
+  back fails, `saved: false` and the number stays taken (`number: ... (still reserved)`). Only when the read fails, finds
+  more than one document, or no number was reserved is the outcome unknown: 500 without `saved`, the number kept (as
+  before). A reservation is its own committed row in Nexo (`ZrodloNumerow.Zarezerwuj`, IL), so a number kept after a
+  throw before the commit refused every retry with "Żądany numer N jest już zajęty" until the bridge's session closed.
+  README: "Numer, gdy Zapisz() rzuci wyjątek" says how to free a number that stays reserved (`POST /api/health/reconnect`
+  or a graceful restart; that this frees it is read from IL/SQL, not observed on a database).
+- `POST /api/documents/purchase-invoice/from-receipts`: an extra document in the saved FZ's `DokumentyRealizowane` is
+  `notKept` only when it is a receipt by type (PZ `TypDokumentu.PrzyjecieZewnetrzne` or KPZ) or its type cannot be read;
+  another type (the ZD behind a PZ) is a warning with 201, naming its id and symbol.
+- Purchase corrections (KFZ, KPZ): a line that realizes the corrected line counts as a PZ line by its document type
+  (`TypDokumentu.PrzyjecieZewnetrzne`), not by the "PZ" symbol, and a type that cannot be read refuses like an unreadable
+  delivery. Only VAT rates the correction changes (net, VAT or gross not 0) add a grosz to the VAT-table tolerance.
+- `GET /api/documents/{id}/line-links`: `purchaseInvoice` is true for document type `DokumentZakupu` or
+  `KorektaDokumentuZakupu` exactly (was any type sharing a bit with `TypDokumentu.Zakup`).
+
 ### Fixed (2026-12-13) - gate-B follow-ups for FZ-from-PZ, purchase corrections, line links and number reservation
 - Breaking for error handling: a reserved number is no longer given back when `Zapisz()` throws. `POST
   /api/documents/sales-invoice` and `receipt` (`documentNumber`), `customer-order` and `purchase-invoice`
@@ -19,7 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `POST /api/documents/purchase-invoice/from-receipts`: after the save, an FZ-PZ document link (`DokumentyRealizowane`)
   that misses a requested PZ or names one not requested, or that cannot be read back, is 500 `notKept` with the saved
   id, as a line-level miss is (it was a "Saved, but..." warning with 201). Quantities are the same when they round to the
-  same value at Nexo's 6 decimals (two stored values 0.000001 apart were taken as equal). A PZ line with a positive
+  same value at Nexo's 6 decimals, away from zero. Values 0.000001 apart already differed (`|a - b| < 0.000001`); what
+  changed is values with more decimals: 0.3333335 and 0.333333 were equal, now they differ. A PZ line with a positive
   quantity and a base-unit quantity of 0 or less counts as unknown and refuses. A realization record holding the
   line-unit quantity (2 boxes of 12 instead of 24) is `notKept`: `RealizacjaPozycji.Ilosc` is in the base unit.
   Production confirmed the records keep `Ilosc` 0 after the save (FZ 2023/01/2, `recordQuantity` 0.0, 13.12.2026).
@@ -29,7 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whose delivery (`PozycjaDokumentu.Przyjecie`) or link collections cannot be read refuses; the delivery was silently
   dropped.
 - `GET /api/documents/{id}/line-links`: every reference has `purchaseInvoice`, true for a purchase invoice or its
-  correction by document type (`Konfiguracja.TypDokumentu` in `TypDokumentu.Zakup`), whatever its symbol (a VAT RR
+  correction by document type (`Konfiguracja.TypDokumentu` `DokumentZakupu` or `KorektaDokumentuZakupu`), whatever its symbol (a VAT RR
   invoice counts); a PZ line is invoiced through `sourceLine.purchaseInvoice`, not through the FZ/KFZ symbols. A return
   whose `returnLine` is hidden by branch withholds its `receiptId` too (`deliveriesIn[].receiptId` is now nullable).
   Documented: a link to a cancelled document (`cancelled: true`) is unknown, to be checked by hand (IL: saving a purchase
