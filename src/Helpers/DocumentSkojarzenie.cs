@@ -337,6 +337,22 @@ public static class DocumentSkojarzenie
             .ToList();
 
     /// <summary>
+    /// The 500 of <c>GET /api/documents/{id}/associations</c> when any part of the list cannot be read: nothing is listed.
+    /// </summary>
+    public const string AssociationsUnreadable = "Associations could not be read; nothing reliable to list.";
+
+    /// <summary>
+    /// <paramref name="listed"/> when every document in it was read with its id; else throws, so
+    /// <c>GET /api/documents/{id}/associations</c> answers 500 instead of a list that misses a document. WolfFire
+    /// (<c>SyncOrderLinksFromNexoJob</c>) takes a 200 as the complete list and deletes every link missing from it, and the
+    /// dynamic mapping reads an id it cannot read as 0.
+    /// </summary>
+    public static List<DocumentListItemDto> WholeOrThrow(List<DocumentListItemDto> listed, string what) =>
+        listed.FirstOrDefault(d => d.Id <= 0) is null
+            ? listed
+            : throw new InvalidOperationException($"A document of the {what} could not be read (no id); nothing is listed.");
+
+    /// <summary>
     /// <c>GET /api/documents/{id}/associations</c>: adds the associated documents (<paramref name="associated"/>) to the
     /// documents Nexo links itself (<paramref name="listed"/>: related and realizing documents) with
     /// <c>relationType: related</c>, the relation <c>POST {id}/associate</c> writes. A document listed already keeps its

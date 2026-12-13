@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using InsERT.Moria.Sfera;
 using Microsoft.Data.SqlClient;
 using NexoSferaApi.Filters;
+using NexoSferaApi.Helpers;
 using NexoSferaApi.Models.Responses;
 using NexoSferaApi.Services;
 
@@ -17,6 +18,11 @@ namespace NexoSferaApi.Controllers;
 /// <c>Rozchody</c> row to the receipt it came from (<c>PrzychodZrodlowy_Id</c>). This endpoint lists, per receipt
 /// (<c>Przychody</c>), the document that brought it in and every issue that took from it, with that issue's
 /// document (through <c>Wydania</c>) or reservation document (through <c>Rezerwacje</c>). It only reads.
+/// <para>
+/// A key limited to some branches (<see cref="RequestBranch.Granted"/>) sees the number of a document only when the
+/// document is in one of them; another branch's document keeps its place, type symbol and quantities, not its number
+/// (<see cref="LotTrace.Documents"/>), as <c>GET /api/documents/{id}/line-links</c> answers it.
+/// </para>
 /// </remarks>
 [ApiController]
 [Route("api/inventory")]
@@ -26,11 +32,25 @@ public class InventoryLotTraceController : ControllerBase
 {
     private const string Schema = "ModelDanychContainer";
 
+    /// <summary>
+    /// One document of an aggregated list: full number, type symbol, unit symbol (<c>Dokumenty.MiejsceWprowadzeniaId</c>
+    /// → <c>JednostkiOrganizacyjne.Symbol</c>) and whether it has a unit at all (<see cref="LotTrace.NoUnit"/> when
+    /// <c>MiejsceWprowadzeniaId</c> is null, else "1"; a unit the join misses keeps "1" and an empty symbol, so it stays
+    /// closed), split by <see cref="LotTrace.FieldSeparator"/>. Every document is listed, as before: the number column is
+    /// <c>NOT NULL</c> (default empty, gate-B review of #126), so one without a number gives an empty number field; a NULL
+    /// would leave the entry out, as the old <c>STRING_AGG</c> of the bare number did. <c>nvarchar(max)</c>: no 8000-byte
+    /// limit on the aggregate.
+    /// </summary>
+    private const string DocumentEntry =
+        "CAST(d.NumerWewnetrzny_PelnaSygnatura + @fieldSeparator + ISNULL(d.Symbol, N'') + @fieldSeparator + ISNULL(jo.Symbol, N'')"
+        + " + @fieldSeparator + CASE WHEN d.MiejsceWprowadzeniaId IS NULL THEN N'0' ELSE N'1' END AS nvarchar(max))";
+
     private const string ReceiptsSql = $@"
 SELECT pr.Id, pr.Data, pr.Ilosc, pr.RozchodZrodlowy_Id,
-       (SELECT STRING_AGG(d.NumerWewnetrzny_PelnaSygnatura, ', ')
+       (SELECT STRING_AGG({DocumentEntry}, @recordSeparator)
           FROM {Schema}.PozycjeDokumentu pd
           JOIN {Schema}.Dokumenty d ON d.Id = pd.Dokument_Id
+          LEFT JOIN {Schema}.JednostkiOrganizacyjne jo ON jo.Id = d.MiejsceWprowadzeniaId
          WHERE pa.Przyjecie_Id IS NOT NULL AND pd.Przyjecie_Id = pa.Przyjecie_Id) AS Dokumenty
   FROM {Schema}.Przychody pr
   JOIN {Schema}.Asortymenty a ON a.Id = pr.Asortyment_Id
@@ -41,13 +61,15 @@ SELECT pr.Id, pr.Data, pr.Ilosc, pr.RozchodZrodlowy_Id,
 
     private const string IssuesSql = $@"
 SELECT ro.Id, ro.Data, ro.Ilosc, ro.PrzychodZrodlowy_Id, ro.Wydanie_Id, ro.Rezerwacja_Id,
-       (SELECT STRING_AGG(d.NumerWewnetrzny_PelnaSygnatura, ', ')
+       (SELECT STRING_AGG({DocumentEntry}, @recordSeparator)
           FROM {Schema}.PozycjeDokumentu pd
           JOIN {Schema}.Dokumenty d ON d.Id = pd.Dokument_Id
+          LEFT JOIN {Schema}.JednostkiOrganizacyjne jo ON jo.Id = d.MiejsceWprowadzeniaId
          WHERE ro.Wydanie_Id IS NOT NULL AND pd.Wydanie_Id = ro.Wydanie_Id) AS DokumentyWydania,
-       (SELECT STRING_AGG(d.NumerWewnetrzny_PelnaSygnatura, ', ')
+       (SELECT STRING_AGG({DocumentEntry}, @recordSeparator)
           FROM {Schema}.PozycjeDokumentu pd
           JOIN {Schema}.Dokumenty d ON d.Id = pd.Dokument_Id
+          LEFT JOIN {Schema}.JednostkiOrganizacyjne jo ON jo.Id = d.MiejsceWprowadzeniaId
          WHERE ro.Rezerwacja_Id IS NOT NULL AND pd.Rezerwacja_Id = ro.Rezerwacja_Id) AS DokumentyRezerwacji,
        ro.SesjaRezerwujaca
   FROM {Schema}.Rozchody ro
@@ -89,6 +111,7 @@ SELECT ro.Id, ro.Data, ro.Ilosc, ro.PrzychodZrodlowy_Id, ro.Wydanie_Id, ro.Rezer
             return StatusCode(503, ApiResponse<LotTraceDto>.Error("Not connected to Nexo"));
         }
 
+        var grantedBranches = RequestBranch.Granted(User);
         try
         {
             var receipts = new List<LotTraceReceiptDto>();
@@ -104,6 +127,7 @@ SELECT ro.Id, ro.Data, ro.Ilosc, ro.PrzychodZrodlowy_Id, ro.Wydanie_Id, ro.Rezer
                     cmd.CommandTimeout = 60;
                     cmd.Parameters.Add(new SqlParameter("@symbol", System.Data.SqlDbType.NVarChar, 255) { Value = productSymbol });
                     cmd.Parameters.Add(new SqlParameter("@warehouse", System.Data.SqlDbType.NVarChar, 255) { Value = warehouseSymbol });
+                    AddSeparators(cmd);
                     await using var reader = await cmd.ExecuteReaderAsync();
                     while (await reader.ReadAsync())
                     {
@@ -113,7 +137,7 @@ SELECT ro.Id, ro.Data, ro.Ilosc, ro.PrzychodZrodlowy_Id, ro.Wydanie_Id, ro.Rezer
                             Date = reader.IsDBNull(1) ? null : reader.GetDateTime(1),
                             Quantity = reader.IsDBNull(2) ? 0m : reader.GetDecimal(2),
                             ReturnOfIssueId = reader.IsDBNull(3) ? null : reader.GetInt32(3),
-                            Documents = reader.IsDBNull(4) ? null : reader.GetString(4)
+                            Documents = LotTrace.Documents(reader.IsDBNull(4) ? null : reader.GetString(4), grantedBranches)
                         });
                     }
                 }
@@ -123,6 +147,7 @@ SELECT ro.Id, ro.Data, ro.Ilosc, ro.PrzychodZrodlowy_Id, ro.Wydanie_Id, ro.Rezer
                     cmd.CommandTimeout = 60;
                     cmd.Parameters.Add(new SqlParameter("@symbol", System.Data.SqlDbType.NVarChar, 255) { Value = productSymbol });
                     cmd.Parameters.Add(new SqlParameter("@warehouse", System.Data.SqlDbType.NVarChar, 255) { Value = warehouseSymbol });
+                    AddSeparators(cmd);
                     await using var reader = await cmd.ExecuteReaderAsync();
                     while (await reader.ReadAsync())
                     {
@@ -132,8 +157,8 @@ SELECT ro.Id, ro.Data, ro.Ilosc, ro.PrzychodZrodlowy_Id, ro.Wydanie_Id, ro.Rezer
                             Date = reader.IsDBNull(1) ? null : reader.GetDateTime(1),
                             Quantity = reader.IsDBNull(2) ? 0m : reader.GetDecimal(2),
                             SourceReceiptId = reader.IsDBNull(3) ? null : reader.GetInt32(3),
-                            IssueDocuments = reader.IsDBNull(6) ? null : reader.GetString(6),
-                            ReservationDocuments = reader.IsDBNull(7) ? null : reader.GetString(7),
+                            IssueDocuments = LotTrace.Documents(reader.IsDBNull(6) ? null : reader.GetString(6), grantedBranches),
+                            ReservationDocuments = LotTrace.Documents(reader.IsDBNull(7) ? null : reader.GetString(7), grantedBranches),
                             IsReservation = !reader.IsDBNull(5) && reader.IsDBNull(4),
                             ReservingSession = reader.IsDBNull(8) ? null : Convert.ToString(reader.GetValue(8), System.Globalization.CultureInfo.InvariantCulture)
                         });
@@ -151,6 +176,13 @@ SELECT ro.Id, ro.Data, ro.Ilosc, ro.PrzychodZrodlowy_Id, ro.Wydanie_Id, ro.Rezer
             return StatusCode(500, ApiResponse<LotTraceDto>.Error(
                 "Lot trace could not be read; the bridge log has the details", new List<string>()));
         }
+    }
+
+    /// <summary>The separators of <see cref="DocumentEntry"/>, as parameters: <c>STRING_AGG</c> takes a variable.</summary>
+    private static void AddSeparators(SqlCommand cmd)
+    {
+        cmd.Parameters.Add(new SqlParameter("@recordSeparator", System.Data.SqlDbType.NVarChar, 1) { Value = LotTrace.RecordSeparator.ToString() });
+        cmd.Parameters.Add(new SqlParameter("@fieldSeparator", System.Data.SqlDbType.NVarChar, 1) { Value = LotTrace.FieldSeparator.ToString() });
     }
 }
 
@@ -1369,6 +1401,45 @@ public class LotSwapCostCorrectionDto
 /// <summary>Groups issues under the receipt they took from; no database access, so it is unit-testable.</summary>
 public static class LotTrace
 {
+    /// <summary>Between the documents of an aggregated list (ASCII record separator).</summary>
+    public const char RecordSeparator = '\u001e';
+
+    /// <summary>Between the number, type symbol, unit symbol and unit flag of one document (ASCII unit separator).</summary>
+    public const char FieldSeparator = '\u001f';
+
+    /// <summary>The fourth field of a document without a unit (<c>MiejsceWprowadzeniaId</c> null); "1" otherwise.</summary>
+    public const string NoUnit = "0";
+
+    /// <summary>
+    /// The documents of a receipt, an issue or a reservation as a key granted <paramref name="grantedBranches"/> (empty:
+    /// no limit) sees them: full numbers joined by ", ", as before. A document outside those branches keeps its place and
+    /// type symbol but not its number: "WZ in a branch this API key was not granted"; so does an entry whose fields cannot
+    /// be read, or whose unit has no symbol (fail closed). A document without a unit (<c>MiejsceWprowadzeniaId</c> null,
+    /// the fourth field "0") belongs to no branch: every key reads it (<see cref="DocumentReadScope.Readable"/>). Null when
+    /// the SQL gave none.
+    /// </summary>
+    public static string? Documents(string? aggregated, IReadOnlyCollection<string> grantedBranches)
+    {
+        if (aggregated == null)
+        {
+            return null;
+        }
+
+        return string.Join(", ", aggregated.Split(RecordSeparator).Select(entry =>
+        {
+            var fields = entry.Split(FieldSeparator);
+            if (grantedBranches.Count == 0
+                || (fields.Length > 3
+                    && DocumentReadScope.Readable(grantedBranches, DocumentUnit.Of(fields[3] != NoUnit, fields[2]))))
+            {
+                return fields[0];
+            }
+
+            var symbol = fields.Length > 1 && !string.IsNullOrWhiteSpace(fields[1]) ? fields[1] : "a document";
+            return $"{symbol} in a branch this API key was not granted";
+        }));
+    }
+
     public static LotTraceDto Build(string symbol, string warehouse, IReadOnlyList<LotTraceReceiptDto> receipts,
         IReadOnlyList<LotTraceIssueDto> issues)
     {

@@ -312,4 +312,44 @@ public sealed class LotTraceTests
 
         Assert.NotNull(refusal);
     }
+
+    /// <summary>The SQL aggregate: a null branch is a document without a unit (fourth field "0").</summary>
+    private static string Entries(params (string Number, string Symbol, string? Branch)[] documents) =>
+        string.Join(LotTrace.RecordSeparator, documents.Select(d =>
+            string.Join(LotTrace.FieldSeparator, d.Number, d.Symbol, d.Branch ?? "", d.Branch == null ? LotTrace.NoUnit : "1")));
+
+    [Fact]
+    public void AKeyWithoutBranchesSeesTheNumbersAsBefore()
+    {
+        var aggregated = Entries(("WZ MG/2026/02/19", "WZ", "DMs"), ("RW MG/2026/02/1", "RW", "IT"), ("PZ 1", "PZ", null));
+
+        Assert.Equal("WZ MG/2026/02/19, RW MG/2026/02/1, PZ 1", LotTrace.Documents(aggregated, Array.Empty<string>()));
+        Assert.Null(LotTrace.Documents(null, Array.Empty<string>()));
+    }
+
+    [Fact]
+    public void ALimitedKeySeesAnotherBranchsDocumentOnlyByItsType()
+    {
+        var aggregated = Entries(("WZ MG/2026/02/19", "WZ", "DMs"), ("RW MG/2026/02/1", "RW", "IT"), ("PZ 1", "PZ", null));
+
+        // PZ 1 has no unit: it belongs to no branch, so every key reads it.
+        Assert.Equal(
+            "WZ MG/2026/02/19, RW in a branch this API key was not granted, PZ 1",
+            LotTrace.Documents(aggregated, new[] { "DMs" }));
+    }
+
+    [Fact]
+    public void AnEntryWhoseFieldsCannotBeReadIsHiddenFromALimitedKey()
+    {
+        // A unit without a symbol (or one the join missed): "1" with an empty symbol stays closed.
+        var unitWithoutSymbol = string.Join(LotTrace.FieldSeparator, "WZ 7", "WZ", "", "1");
+        Assert.Equal("WZ in a branch this API key was not granted", LotTrace.Documents(unitWithoutSymbol, new[] { "DMs" }));
+        Assert.Equal("WZ 7", LotTrace.Documents(unitWithoutSymbol, Array.Empty<string>()));
+        // Three fields only (no unit flag): closed.
+        Assert.Equal("WZ in a branch this API key was not granted",
+            LotTrace.Documents(string.Join(LotTrace.FieldSeparator, "WZ 8", "WZ", ""), new[] { "DMs" }));
+
+        Assert.Equal("a document in a branch this API key was not granted", LotTrace.Documents("FS 1/2026", new[] { "DMs" }));
+        Assert.Equal("FS 1/2026", LotTrace.Documents("FS 1/2026", Array.Empty<string>()));
+    }
 }

@@ -876,38 +876,69 @@ public class DocumentsController : ControllerBase
     /// <summary>
     /// Get document by ID
     /// </summary>
+    /// <remarks>
+    /// Scoped to the API key's branches (<see cref="DocumentReadScope"/>): 404, one message for both, when there is no such
+    /// document or it is in a branch the key was not granted. A linked document (<c>relatedDocuments</c>) outside those
+    /// branches is left out, a correction's original outside them loses its id and number (<c>correction</c> stays), and
+    /// <c>message</c> says how many documents were hidden. A document without a unit belongs to no branch: every key reads
+    /// it (<see cref="DocumentReadScope.Readable"/>).
+    /// </remarks>
     [HttpGet("{id}")]
+    [ProducesResponseType(typeof(ApiResponse<DocumentDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<DocumentDto>), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<ApiResponse<DocumentDto>>> GetDocument(int id)
     {
+        var grantedBranches = RequestBranch.Granted(User);
         try
         {
-            var result = await _sferaService.ExecuteWithLockAsync<(bool ManagerMissing, DocumentDto? Dto)>(() =>
+            var result = await _sferaService.ExecuteWithLockAsync<(bool ManagerMissing, DocumentDto? Dto, string? Message)>(() =>
             {
                 var dokumentyManager = _sferaService.GetManager("Dokumenty");
                 if (dokumentyManager == null)
-                    return (true, null);
+                    return (true, null, null);
+
+                // A document outside the key's branches is answered exactly as a missing one, before it is read.
+                var sfera = _sferaService.GetSfera();
+                if (DocumentReadScope.Hidden(sfera, id, grantedBranches))
+                    return (false, null, null);
 
                 dynamic? dokument = DynamicPropertyHelper.FindById(dokumentyManager, id);
 
                 if (dokument == null)
-                    return (false, null);
+                    return (false, null, null);
 
                 DocumentDto dto = MapDocumentToDto(dokument);
+                string? message = null;
                 if (dokument is InsERT.Moria.ModelDanych.Dokument typed)
                 {
-                    dto.RelatedDocuments = DocumentLinks.Read(typed);
+                    // Linked documents and a correction's original outside the key's branches are hidden (DocumentReadScope).
+                    var links = DocumentLinks.Read(typed);
+                    var referenced = links.Select(l => l.Id).ToList();
+                    if (dto.Correction?.OriginalDocumentId is int originalId)
+                    {
+                        referenced.Add(originalId);
+                    }
+
+                    message = DocumentReadScope.ScopeDetail(dto, links,
+                        DocumentReadScope.Branches(sfera, referenced, grantedBranches), grantedBranches);
+                }
+                else if (grantedBranches.Count > 0)
+                {
+                    // Not a typed document: nothing to check the links against, so none is shown (fail closed).
+                    dto.RelatedDocuments = null;
+                    dto.Correction = null;
                 }
 
-                return (false, (DocumentDto?)dto);
+                return (false, (DocumentDto?)dto, message);
             });
 
             if (result.ManagerMissing)
                 return StatusCode(500, ApiResponse<DocumentDto>.Error("Failed to get Dokumenty manager"));
 
             if (result.Dto == null)
-                return NotFound(ApiResponse<DocumentDto>.Error($"Document with ID {id} not found"));
+                return NotFound(ApiResponse<DocumentDto>.Error(RequestBranch.NotAccessible("Document", id)));
 
-            return Ok(ApiResponse<DocumentDto>.Ok(result.Dto));
+            return Ok(ApiResponse<DocumentDto>.Ok(result.Dto, result.Message));
         }
         catch (Exception ex)
         {
@@ -7750,101 +7781,76 @@ public class DocumentsController : ControllerBase
     /// Lists the documents Nexo links to this one (<c>DokumentyPowiazane</c>, <c>relationType</c> null; documents realizing
     /// it, <c>realization</c>) and, once each, the documents associated with it either way round ("dokumenty skojarzone",
     /// <c>Skojarzenie</c>, <c>relationType: related</c>: what <c>POST {id}/associations</c> and <c>POST {id}/associate</c>
-    /// write), so a saved association can be read back here.
+    /// write). Scoped to the API key's branches (<see cref="DocumentReadScope"/>): 404, one message for both, when there is
+    /// no such document or it is in a branch the key was not granted; a listed document outside those branches is left
+    /// out, and <c>message</c> says how many were. A document without a unit belongs to no branch: every key reads it.
+    /// Whole or not at all: a 200 is the complete list (WolfFire's <c>SyncOrderLinksFromNexoJob</c> deletes every link
+    /// missing from it), so a collection that cannot be loaded or a document that cannot be read answers 500
+    /// (<see cref="DocumentSkojarzenie.AssociationsUnreadable"/>), never a shorter list.
     /// </remarks>
     /// <param name="id">Document ID</param>
     /// <returns>List of associated documents</returns>
     [HttpGet("{id}/associations")]
+    [ProducesResponseType(typeof(ApiResponse<List<DocumentListItemDto>>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<List<DocumentListItemDto>>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<List<DocumentListItemDto>>), StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<ApiResponse<List<DocumentListItemDto>>>> GetDocumentAssociations(int id)
     {
+        var grantedBranches = RequestBranch.Granted(User);
         try
         {
-            var result = await _sferaService.ExecuteWithLockAsync<(bool Found, List<DocumentListItemDto> Associations)>(() =>
+            var result = await _sferaService.ExecuteWithLockAsync<(bool Found, List<DocumentListItemDto> Associations, string? Message)>(() =>
             {
-                // Find the document using iteration (same pattern as GetDocument)
-                dynamic? document = null;
-                var dokumentyManager = _sferaService.GetManager("Dokumenty");
-                if (dokumentyManager != null)
-                {
-                    try
-                    {
-                        foreach (var d in DynamicPropertyHelper.SafeGetAll((object)dokumentyManager))
-                        {
-                            if (DynamicPropertyHelper.GetId(d) == id)
-                            {
-                                document = d;
-                                break;
-                            }
-                        }
-                    }
-                    catch { }
-                }
+                var sfera = _sferaService.GetSfera();
 
+                // A document outside the key's branches is answered exactly as a missing one, before it is read.
+                var document = DocumentReadScope.Find(sfera, id, grantedBranches);
                 if (document == null)
                 {
-                    return (false, new List<DocumentListItemDto>());
+                    return (false, new List<DocumentListItemDto>(), null);
                 }
 
-                var associations = new List<DocumentListItemDto>();
-
-                // Get DokumentyPowiazane collection
-                var dokumentyPowiazane = DynamicPropertyHelper.GetProperty(document, "DokumentyPowiazane");
-                if (dokumentyPowiazane != null)
-                {
-                    foreach (var powiazany in dokumentyPowiazane)
-                    {
-                        try
-                        {
-                            associations.Add(MapToListItemDto(powiazany));
-                        }
-                        catch (Exception ex)
-                        {
-                            _logger.LogWarning(ex, "Could not map associated document");
-                        }
-                    }
-                }
-
-                // Also check DokumentyRealizujace (documents that realize this one)
-                var dokumentyRealizujace = DynamicPropertyHelper.GetProperty(document, "DokumentyRealizujace");
-                if (dokumentyRealizujace != null)
-                {
-                    foreach (var realizujacy in dokumentyRealizujace)
-                    {
-                        try
-                        {
-                            var dto = MapToListItemDto(realizujacy);
-                            dto.RelationType = "realization";
-                            associations.Add(dto);
-                        }
-                        catch (Exception ex)
-                        {
-                            _logger.LogWarning(ex, "Could not map realizing document");
-                        }
-                    }
-                }
-
-                // Then the associations ("dokumenty skojarzone"), either way round, in the order they were made, once per
-                // document not listed above.
-                var associated = DocumentSkojarzenie.AssociatedDocuments(_sferaService.GetSfera(), id)
+                // Whole or not at all: WolfFire takes a 200 as the complete list and deletes every link missing from it, so
+                // nothing here is skipped. A collection that cannot be loaded, or a document read without its id, throws and
+                // the request answers 500.
+                // Nexo's own links: related documents (DokumentyPowiazane), then the documents realizing this one.
+                var linked = DocumentSkojarzenie.WholeOrThrow(document.DokumentyPowiazane.ToList()
                     .Select(d => (DocumentListItemDto)MapToListItemDto(d))
-                    .ToList();
-                associations = DocumentSkojarzenie.WithAssociated(associations, associated);
+                    .ToList(), "related documents");
+                var realizing = DocumentSkojarzenie.WholeOrThrow(document.DokumentyRealizujace.ToList()
+                    .Select(d => (DocumentListItemDto)MapToListItemDto(d))
+                    .ToList(), "realizing documents");
+                foreach (var dto in realizing)
+                {
+                    dto.RelationType = "realization";
+                }
 
-                FillBranchSymbols(_sferaService.GetSfera(), associations);
-                return (true, associations);
+                linked.AddRange(realizing);
+
+                // Then the associations ("dokumenty skojarzone"), either way round, in the order they were made.
+                var associated = DocumentSkojarzenie.WholeOrThrow(DocumentSkojarzenie.AssociatedDocuments(sfera, id)
+                    .Select(d => (DocumentListItemDto)MapToListItemDto(d))
+                    .ToList(), "associated documents");
+                var associations = DocumentSkojarzenie.WithAssociated(linked, associated);
+
+                var (visible, hidden) = DocumentReadScope.Visible(associations, a => a.Id,
+                    DocumentReadScope.Branches(sfera, associations.Select(a => a.Id), grantedBranches), grantedBranches);
+                FillBranchSymbols(sfera, visible);
+                return (true, visible, DocumentReadScope.HiddenMessage(hidden));
             });
 
             if (!result.Found)
             {
-                return NotFound(ApiResponse<List<DocumentListItemDto>>.Error($"Document with ID {id} not found"));
+                return NotFound(ApiResponse<List<DocumentListItemDto>>.Error(RequestBranch.NotAccessible("Document", id)));
             }
 
-            return Ok(ApiResponse<List<DocumentListItemDto>>.Ok(result.Associations));
+            return Ok(ApiResponse<List<DocumentListItemDto>>.Ok(result.Associations, result.Message));
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting document associations for {Id}", id);
-            return StatusCode(500, ApiResponse<List<DocumentListItemDto>>.Error("Error getting document associations", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<DocumentListItemDto>>.Error(
+                DocumentSkojarzenie.AssociationsUnreadable, new List<string> { ex.Message }));
         }
     }
 
