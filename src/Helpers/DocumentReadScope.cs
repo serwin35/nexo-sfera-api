@@ -1,5 +1,6 @@
 using InsERT.Moria.ModelDanych;
 using InsERT.Moria.Sfera;
+using NexoSferaApi.Models.Dto;
 
 namespace NexoSferaApi.Helpers;
 
@@ -82,6 +83,41 @@ public static class DocumentReadScope
         var visible = all.Where(item => Granted(documentId(item))).ToList();
         var hidden = all.Select(documentId).Where(id => !Granted(id)).Distinct().Count();
         return (visible, hidden);
+    }
+
+    /// <summary>
+    /// <c>GET /api/documents/{id}</c> as a key granted <paramref name="grantedBranches"/> sees it: the
+    /// <paramref name="links"/> outside those branches are left out of <c>relatedDocuments</c>, and the corrected document
+    /// of a correction outside them keeps <c>correction</c> (it is a correction) but not its id and number, as
+    /// <c>line-links</c> answers such a link. Returns the message counting the distinct documents hidden; null when none
+    /// was. <paramref name="branches"/> must cover the links and <c>correction.originalDocumentId</c>.
+    /// </summary>
+    public static string? ScopeDetail(DocumentDto dto, IReadOnlyList<RelatedDocumentDto> links,
+        IReadOnlyDictionary<int, string?> branches, IReadOnlyCollection<string> grantedBranches)
+    {
+        dto.RelatedDocuments = Visible(links, l => l.Id, branches, grantedBranches).Visible;
+        if (grantedBranches.Count == 0)
+        {
+            return null;
+        }
+
+        bool Granted(int id) => branches.TryGetValue(id, out var branch) && RequestBranch.Grants(grantedBranches, branch);
+
+        var hidden = links.Select(l => l.Id).Where(id => !Granted(id)).ToHashSet();
+        if (dto.Correction is { } correction
+            && (correction.OriginalDocumentId is not int originalId || !Granted(originalId))
+            && (correction.OriginalDocumentId != null || correction.OriginalDocumentNumber != null))
+        {
+            if (correction.OriginalDocumentId is int hiddenId)
+            {
+                hidden.Add(hiddenId);
+            }
+
+            correction.OriginalDocumentId = null;
+            correction.OriginalDocumentNumber = null;
+        }
+
+        return HiddenMessage(hidden.Count);
     }
 
     /// <summary>The response message when linked documents were left out; null when none was.</summary>

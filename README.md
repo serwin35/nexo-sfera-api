@@ -813,7 +813,8 @@ PUT /api/customer-orders/4567   { "deliveryMethodId": 5 }
 
 Ten sam dokument może pojawić się raz w każdej relacji. Pusta lista oznacza dokument bez powiązań. Wcześniej pole
 zawsze było `null`. Klucz z oddziałami nie widzi dokumentów spoza nich: brak dokumentu i dokument z innego oddziału dają
-ten sam `404`, a powiązany dokument z innego oddziału znika z listy (`message` mówi, ile ich pominięto).
+ten sam `404`, a powiązany dokument z innego oddziału znika z listy (`message` mówi, ile ich pominięto). Korekta
+dokumentu z innego oddziału zachowuje `correction`, ale bez `originalDocumentId` i `originalDocumentNumber`.
 
 ### Powiązania pozycji dokumentu (`line-links`)
 

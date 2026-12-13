@@ -30,8 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   too) and `POST /api/warehouse-documents/{id}/associate` see only the API key's branches: a document outside them
   answers 404 with the text of a missing one (`Document {id}: not found, or not in a branch this API key was granted.`,
   now also for a missing document; `POST {id}/associations` answered a missing one with 400). A linked document outside
-  them is left out of `relatedDocuments` and of the associations list, and `message` says how many were. A key without
-  branches sees everything, as before.
+  them is left out of `relatedDocuments` and of the associations list, and `message` says how many were; a correction
+  of a document outside them keeps `correction` without the original's id and number. A key without branches sees
+  everything, as before.
 - `GET /api/inventory/lot-trace`: for a key limited to branches, a document of another branch keeps its place, type and
   quantities but not its number ("WZ in a branch this API key was not granted"), as `line-links` answers it.
 - `GET /api/documents/{id}/associations` lists the documents associated either way round ("dokumenty skojarzone",

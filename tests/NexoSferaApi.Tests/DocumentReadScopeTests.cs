@@ -51,6 +51,46 @@ public sealed class DocumentReadScopeTests
         Assert.Equal(0, hidden);
     }
 
+    [Fact]
+    public void ACorrectionKeepsItsOriginalOnlyInAGrantedBranch()
+    {
+        // KFS 13 corrects FS 12 of another branch, which is also a related document.
+        var dto = new DocumentDto { Correction = new DocumentCorrectionRefDto { OriginalDocumentId = 12, OriginalDocumentNumber = "FS 1/2026/IT" } };
+        var links = new[] { Link(11, "related"), Link(12, "related") };
+
+        var message = DocumentReadScope.ScopeDetail(dto, links, Branches, new[] { "DMs" });
+
+        Assert.Equal(new[] { 11 }, dto.RelatedDocuments!.Select(l => l.Id));
+        Assert.NotNull(dto.Correction);
+        Assert.Null(dto.Correction!.OriginalDocumentId);
+        Assert.Null(dto.Correction.OriginalDocumentNumber);
+        Assert.Equal("1 linked document in a branch this API key was not granted is not listed.", message);
+    }
+
+    [Fact]
+    public void ACorrectionOfAGrantedDocumentAndAKeyWithoutBranchesAreUntouched()
+    {
+        var granted = new DocumentDto { Correction = new DocumentCorrectionRefDto { OriginalDocumentId = 11, OriginalDocumentNumber = "FS 1/2026" } };
+        Assert.Null(DocumentReadScope.ScopeDetail(granted, new[] { Link(11, "related") }, Branches, new[] { "DMs" }));
+        Assert.Equal(11, granted.Correction!.OriginalDocumentId);
+        Assert.Equal("FS 1/2026", granted.Correction.OriginalDocumentNumber);
+
+        var unlimited = new DocumentDto { Correction = new DocumentCorrectionRefDto { OriginalDocumentId = 12, OriginalDocumentNumber = "FS 1/2026/IT" } };
+        Assert.Null(DocumentReadScope.ScopeDetail(unlimited, new[] { Link(12, "related") }, new Dictionary<int, string?>(), Array.Empty<string>()));
+        Assert.Equal(12, unlimited.Correction!.OriginalDocumentId);
+        Assert.Equal(new[] { 12 }, unlimited.RelatedDocuments!.Select(l => l.Id));
+    }
+
+    [Fact]
+    public void ACorrectionsNumberWithoutAnIdIsHiddenFromALimitedKey()
+    {
+        var dto = new DocumentDto { Correction = new DocumentCorrectionRefDto { OriginalDocumentNumber = "FS 1/2026/IT" } };
+
+        DocumentReadScope.ScopeDetail(dto, Array.Empty<RelatedDocumentDto>(), Branches, new[] { "DMs" });
+
+        Assert.Null(dto.Correction!.OriginalDocumentNumber);
+    }
+
     [Theory]
     [InlineData("Controllers/DocumentsController.cs", "GetDocument(int id)")]
     [InlineData("Controllers/DocumentsController.cs", "AssociateDocument(int id, [FromBody] SkojarzenieRequest request)")]

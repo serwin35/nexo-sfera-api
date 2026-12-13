@@ -875,7 +875,8 @@ public class DocumentsController : ControllerBase
     /// <remarks>
     /// Scoped to the API key's branches (<see cref="DocumentReadScope"/>): 404, one message for both, when there is no such
     /// document or it is in a branch the key was not granted. A linked document (<c>relatedDocuments</c>) outside those
-    /// branches is left out, and <c>message</c> says how many were.
+    /// branches is left out, a correction's original outside them loses its id and number (<c>correction</c> stays), and
+    /// <c>message</c> says how many documents were hidden.
     /// </remarks>
     [HttpGet("{id}")]
     [ProducesResponseType(typeof(ApiResponse<DocumentDto>), StatusCodes.Status200OK)]
@@ -905,11 +906,22 @@ public class DocumentsController : ControllerBase
                 string? message = null;
                 if (dokument is InsERT.Moria.ModelDanych.Dokument typed)
                 {
+                    // Linked documents and a correction's original outside the key's branches are hidden (DocumentReadScope).
                     var links = DocumentLinks.Read(typed);
-                    var (visible, hidden) = DocumentReadScope.Visible(links, l => l.Id,
-                        DocumentReadScope.Branches(sfera, links.Select(l => l.Id), grantedBranches), grantedBranches);
-                    dto.RelatedDocuments = visible;
-                    message = DocumentReadScope.HiddenMessage(hidden);
+                    var referenced = links.Select(l => l.Id).ToList();
+                    if (dto.Correction?.OriginalDocumentId is int originalId)
+                    {
+                        referenced.Add(originalId);
+                    }
+
+                    message = DocumentReadScope.ScopeDetail(dto, links,
+                        DocumentReadScope.Branches(sfera, referenced, grantedBranches), grantedBranches);
+                }
+                else if (grantedBranches.Count > 0)
+                {
+                    // Not a typed document: nothing to check the links against, so none is shown (fail closed).
+                    dto.RelatedDocuments = null;
+                    dto.Correction = null;
                 }
 
                 return (false, (DocumentDto?)dto, message);
