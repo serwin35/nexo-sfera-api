@@ -15,8 +15,9 @@ namespace NexoSferaApi.Helpers;
 /// transfers in included, minus the issues taken from them (<c>Rozchody</c> with <c>Wydanie</c>) dated before it.
 /// Reservations and dispositions (<c>Rozchody</c> without <c>Wydanie</c>) never count. That is how Nexo's own "Remanent na
 /// dzień" counts (<c>InsERT.Moria.Asortymenty.RaportRemanentuNaDzien.PobierzDaneWstepneZoptymalizowane</c>, IL, goods shown
-/// in the warehouse, the default). One deliberate difference: movements Nexo still holds for documents whose status cancels
-/// them (<c>StatusDokumentu.Uniewazniony</c>) are left out and listed; the report has no status filter.
+/// in the warehouse, the default). The report has no status filter, so movements Nexo still holds for documents whose status
+/// cancels them (<c>StatusDokumentu.Uniewazniony</c>) count here too, and are listed with their quantities per product as a
+/// warning. Leaving them out would not match Nexo: a cancelled receipt's valid issues would still be subtracted.
 /// </para>
 /// <para>
 /// Values follow the same report: a receipt's unit cost on the day is its delivery's (<c>Partia.Przyjecie</c>) last cost
@@ -28,17 +29,11 @@ namespace NexoSferaApi.Helpers;
 /// </remarks>
 public static class StockHistoryRules
 {
-    /// <summary>Products per page when the request names none.</summary>
-    public const int DefaultPageSize = 1000;
-
     /// <summary>Largest page; every page reads all products again, so a caller wanting everything asks for big pages.</summary>
     public const int MaxPageSize = 20000;
 
-    /// <summary>
-    /// Most movements of cancelled documents left out by id in one read (one SQL <c>NOT IN</c> list each); above it the
-    /// request is refused rather than counted wrong.
-    /// </summary>
-    public const int MaxExcludedMovements = 2000;
+    /// <summary>Products per page when the request names none: the largest page, so one call answers the whole warehouse.</summary>
+    public const int DefaultPageSize = MaxPageSize;
 
     /// <summary>The only <c>groupBy</c>: the breakdown by the type symbol of each movement's document.</summary>
     public const string GroupByDocumentSymbol = "documentSymbol";
@@ -57,8 +52,8 @@ public static class StockHistoryRules
     public const string Rule =
         "Receipts (Przychody) of the warehouse dated before movementsBefore, returns and transfers in included, minus the " +
         "issues taken from them (Rozchody with Wydanie) dated before it; reservations and dispositions (Rozchody without " +
-        "Wydanie) never count; movements of cancelled documents (StatusDokumentu.Uniewazniony) are left out. Nexo's " +
-        "\"Remanent na dzień\" counts the same way, the cancelled documents aside. Values at the delivery's cost on the day.";
+        "Wydanie) never count; movements Nexo still holds for cancelled documents (StatusDokumentu.Uniewazniony) count " +
+        "and are listed. Nexo's \"Remanent na dzień\" counts the same way. Values at the delivery's cost on the day.";
 
     /// <summary>
     /// A checked request. <paramref name="ByDocumentSymbol"/>: <c>groupBy=documentSymbol</c>; <paramref name="From"/>: the
@@ -121,8 +116,9 @@ public static class StockHistoryRules
     }
 
     /// <summary>
-    /// A movement row of the warehouse held for a line of a cancelled document. <paramref name="HasUnit"/>: the document
-    /// has an organization unit (<c>Dokument.MiejsceWprowadzenia</c>); <paramref name="Branch"/> is its symbol.
+    /// A movement row of the warehouse held for a line of a cancelled document, counted in the figures as Nexo counts it.
+    /// <paramref name="Quantity"/> in the product's warehouse unit; <paramref name="HasUnit"/>: the document has an
+    /// organization unit (<c>Dokument.MiejsceWprowadzenia</c>), <paramref name="Branch"/> is its symbol.
     /// </summary>
     public sealed record CancelledMovement(
         MovementKind Kind,
@@ -131,6 +127,9 @@ public static class StockHistoryRules
         string? Symbol,
         string? Number,
         string? Branch,
+        int ProductId,
+        string? ProductSymbol,
+        decimal Quantity,
         bool HasUnit = true);
 
     /// <summary>
@@ -251,23 +250,12 @@ public static class StockHistoryRules
     /// <summary>The 404 for a <c>productSymbol</c> no card has.</summary>
     public static string ProductNotFound(string symbol) => $"Product '{symbol}' not found.";
 
-    /// <summary>The refusal when cancelled documents hold more rows than one read leaves out.</summary>
-    public static string TooManyCancelledMovements(int count) =>
-        $"Cancelled documents still hold {count} movement rows in this warehouse, more than the bridge leaves out in one " +
-        $"read ({MaxExcludedMovements}); the stock is not counted. Nexo's data needs a look.";
-
-    /// <summary>The distinct receipt and issue ids to leave out (<see cref="CancelledMovement"/>).</summary>
-    public static (List<int> Receipts, List<int> Issues) ExcludedIds(IEnumerable<CancelledMovement> cancelled)
-    {
-        var receipts = new SortedSet<int>();
-        var issues = new SortedSet<int>();
-        foreach (var movement in cancelled)
-        {
-            (movement.Kind == MovementKind.Receipt ? receipts : issues).Add(movement.MovementId);
-        }
-
-        return (receipts.ToList(), issues.ToList());
-    }
+    /// <summary>
+    /// Each movement row once: a row reached through two lines of cancelled documents comes back twice from SQL; the first
+    /// one read is kept.
+    /// </summary>
+    public static List<CancelledMovement> DistinctMovements(IEnumerable<CancelledMovement> cancelled) =>
+        cancelled.GroupBy(m => (m.Kind, m.MovementId)).Select(g => g.First()).ToList();
 
     /// <summary>Money as Nexo prints it: 2 decimals, halves away from zero.</summary>
     public static decimal Money(decimal value) => Math.Round(value, 2, MidpointRounding.AwayFromZero);
@@ -446,8 +434,8 @@ public static class StockHistoryRules
         IReadOnlyCollection<CancelledMovement> cancelled,
         IReadOnlyCollection<string> grantedBranches)
     {
-        var (receipts, issues) = ExcludedIds(cancelled);
-        var documents = cancelled
+        var rows = DistinctMovements(cancelled);
+        var documents = rows
             .GroupBy(m => m.DocumentId)
             .Select(g => g.First())
             .OrderBy(m => m.DocumentId)
@@ -457,8 +445,20 @@ public static class StockHistoryRules
             .ToList();
         return new StockHistoryCancelledDto
         {
-            ExcludedReceiptRows = receipts.Count,
-            ExcludedIssueRows = issues.Count,
+            ReceiptRows = rows.Count(m => m.Kind == MovementKind.Receipt),
+            IssueRows = rows.Count(m => m.Kind == MovementKind.Issue),
+            Products = rows
+                .GroupBy(m => m.ProductId)
+                .Select(g => new StockHistoryCancelledProductDto
+                {
+                    ProductId = g.Key,
+                    ProductSymbol = g.First().ProductSymbol,
+                    ReceivedQuantity = g.Where(m => m.Kind == MovementKind.Receipt).Sum(m => m.Quantity),
+                    IssuedQuantity = g.Where(m => m.Kind == MovementKind.Issue).Sum(m => m.Quantity),
+                })
+                .OrderBy(p => p.ProductSymbol ?? string.Empty, StringComparer.Ordinal)
+                .ThenBy(p => p.ProductId)
+                .ToList(),
             Documents = visible
                 .Select(m => new StockHistoryDocumentDto { DocumentId = m.DocumentId, Symbol = m.Symbol, Number = m.Number, Branch = m.Branch })
                 .ToList(),
@@ -469,12 +469,13 @@ public static class StockHistoryRules
     private static List<string> Warnings(StockHistoryTotalsDto totals, StockHistoryCancelledDto cancelled)
     {
         var warnings = new List<string>();
-        if (cancelled.ExcludedReceiptRows + cancelled.ExcludedIssueRows > 0)
+        if (cancelled.ReceiptRows + cancelled.IssueRows > 0)
         {
             warnings.Add(
-                $"{cancelled.ExcludedReceiptRows} receipt and {cancelled.ExcludedIssueRows} issue rows of " +
-                $"{cancelled.Documents.Count + cancelled.DocumentsInOtherBranches} cancelled documents are left out; " +
-                "Nexo's own report counts them, so it differs by them.");
+                $"{cancelled.ReceiptRows} receipt and {cancelled.IssueRows} issue rows of " +
+                $"{cancelled.Documents.Count + cancelled.DocumentsInOtherBranches} cancelled documents are still held by " +
+                $"Nexo and count, as in Nexo's own report; {cancelled.Products.Count} products are affected " +
+                "(cancelledDocumentMovements.products).");
         }
 
         if (totals.ReceiptRowsWithTimeOfDay + totals.IssueRowsWithTimeOfDay > 0)

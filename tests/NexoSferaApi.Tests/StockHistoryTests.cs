@@ -15,7 +15,6 @@ public sealed class StockHistoryTests
 {
     private static readonly DateTime Day = new(2025, 12, 31);
     private static readonly DateTime Before = Day.AddDays(1);
-    private static readonly List<int> None = new();
     private static readonly string[] NoBranches = Array.Empty<string>();
 
     private static readonly Magazyn Mg = new() { Id = 1, Symbol = "MG", Nazwa = "Magazyn główny" };
@@ -89,12 +88,8 @@ public sealed class StockHistoryTests
         }
     }
 
-    private static List<StockHistory.ProductRow> Movements(
-        IEnumerable<Przychod> receipts,
-        string? productSymbol = null,
-        List<int>? excludedReceipts = null,
-        List<int>? excludedIssues = null) =>
-        StockHistory.MovementsByProduct(receipts.AsQueryable(), Mg.Id, Before, productSymbol, excludedReceipts ?? None, excludedIssues ?? None)
+    private static List<StockHistory.ProductRow> Movements(IEnumerable<Przychod> receipts, string? productSymbol = null) =>
+        StockHistory.MovementsByProduct(receipts.AsQueryable(), Mg.Id, Before, productSymbol)
             .OrderBy(p => p.ProductId)
             .ToList();
 
@@ -124,8 +119,9 @@ public sealed class StockHistoryTests
         Assert.Equal(new Rules.Request(Day, "MG", null, 2, 500, true), request);
         Assert.Equal(new DateTime(2026, 1, 1), request!.Before);
 
+        Assert.Equal(Rules.MaxPageSize, Rules.DefaultPageSize);
         Rules.CheckRequest("2024-06-11", " MG2 ", " DMSUDKP03820_10 ", 1, Rules.DefaultPageSize, false, null, null, out request);
-        Assert.Equal(new Rules.Request(new DateTime(2024, 6, 11), "MG2", "DMSUDKP03820_10", 1, 1000, false), request);
+        Assert.Equal(new Rules.Request(new DateTime(2024, 6, 11), "MG2", "DMSUDKP03820_10", 1, 20000, false), request);
     }
 
     [Fact]
@@ -211,22 +207,45 @@ public sealed class StockHistoryTests
     }
 
     [Fact]
-    public void CancelledMovementsAndOtherProductsAreLeftOut()
+    public void MovementsOfCancelledDocumentsCountAsInNexosReportAndOtherProductsAreFiltered()
     {
         var shirt = Product(501, "A");
         var cap = Product(502, "B");
-        var kept = Receipt(shirt, Day.AddDays(-10), 10m, Delivery(10m, 100m));
-        var cancelledReceipt = Receipt(shirt, Day.AddDays(-10), 6m, Delivery(6m, 60m));
-        var cancelledIssue = Taken(kept, Day.AddDays(-5), 4m);
-        Taken(kept, Day.AddDays(-5), 1m);
-        var other = Receipt(cap, Day.AddDays(-10), 2m, Delivery(2m, 20m));
-        var all = new[] { kept, cancelledReceipt, other };
+        var cancelled = new StatusDokumentu { Id = 7, Nazwa = "Anulowany", Uniewazniony = true };
 
-        var rows = Movements(all, excludedReceipts: new List<int> { cancelledReceipt.Id }, excludedIssues: new List<int> { cancelledIssue.Id });
+        // Gate B probe: a cancelled PZ of 10 whose valid WZ took 4, and another receipt of 5. Nexo's report: 11. Leaving
+        // the cancelled receipt out would still subtract its valid issue (5).
+        var cancelledDelivery = Delivery(10m, 100m);
+        var cancelledReceipt = Receipt(shirt, Day.AddDays(-10), 10m, cancelledDelivery);
+        var validIssue = Taken(cancelledReceipt, Day.AddDays(-5), 4m);
+        var other = Receipt(shirt, Day.AddDays(-9), 5m, Delivery(5m, 50m));
+        var capReceipt = Receipt(cap, Day.AddDays(-10), 2m, Delivery(2m, 20m));
+        var pz = Document(31, "PZ", "PZ MG/2025/12/1", cancelled);
+        pz.Pozycje.Add(new PozycjaDokumentu { Id = 9001, Przyjecie = cancelledDelivery });
+        Link(cancelledReceipt.Partia.Przychody, cancelledReceipt);
+        var wz = Document(33, "WZ", "WZ MG/2025/12/2", new StatusDokumentu { Id = 1, Nazwa = "Zwykły" });
+        wz.Pozycje.Add(Line(9003, validIssue));
+        var all = new[] { cancelledReceipt, other, capReceipt };
 
-        Assert.Equal(new[] { (501, 10m, 1m), (502, 2m, 0m) }, rows.Select(r => (r.ProductId, r.ReceivedQuantity, r.IssuedQuantity)));
+        var rows = Movements(all);
+
+        Assert.Equal(new[] { (501, 15m, 4m), (502, 2m, 0m) }, rows.Select(r => (r.ProductId, r.ReceivedQuantity, r.IssuedQuantity)));
+        Assert.Equal(11m, rows[0].ReceivedQuantity - rows[0].IssuedQuantity);
         Assert.Equal(502, Assert.Single(Movements(all, productSymbol: "B")).ProductId);
         Assert.Empty(Movements(all, productSymbol: "C"));
+
+        // Listed as a warning, with the product's quantity; the valid WZ is not.
+        var documents = new Dokument[] { pz, wz }.AsQueryable();
+        var listed = StockHistory.CancelledReceipts(documents, Mg.Id, Before).AsEnumerable()
+            .Select(r => new Rules.CancelledMovement(Rules.MovementKind.Receipt, r.MovementId, r.DocumentId, r.Symbol, r.Number, r.Branch, r.ProductId, r.ProductSymbol, r.Quantity, r.HasUnit))
+            .ToList();
+        Assert.Empty(StockHistory.CancelledIssues(documents, Mg.Id, Before));
+        var products = rows.Select(r => new Rules.ProductMovements(r.ProductId, r.ProductSymbol, r.ProductName, r.Unit, r.ReceivedQuantity, r.ReceivedValue, r.IssuedQuantity, r.IssuedCost, r.ReceiptRows, r.IssueRows)).ToList();
+        var dto = Rules.Build(FirstPage, "MG", null, products, null, listed, NoBranches, DateTimeOffset.UnixEpoch);
+        Assert.Equal((11m, 110m), (dto.Items[0].StockQuantity, dto.Items[0].StockValue));
+        var affected = Assert.Single(dto.CancelledDocumentMovements.Products);
+        Assert.Equal((501, "A", 10m, 0m), (affected.ProductId, affected.ProductSymbol, affected.ReceivedQuantity, affected.IssuedQuantity));
+        Assert.Contains("1 receipt and 0 issue rows of 1 cancelled documents are still held by Nexo and count", Assert.Single(dto.Warnings));
     }
 
     [Fact]
@@ -270,6 +289,11 @@ public sealed class StockHistoryTests
         Assert.Empty(StockHistory.CancelledReceipts(documents, Mg.Id, own.Data));
         var issue = Assert.Single(StockHistory.CancelledIssues(documents, Mg.Id, Before));
         Assert.Equal(("WZ", "WZ MG/2025/12/1", "DMs"), (issue.Symbol, issue.Number, issue.Branch));
+        Assert.Equal((501, "A", 2m), (issue.ProductId, issue.ProductSymbol, issue.Quantity));
+        Assert.Equal((501, 10m), StockHistory.CancelledReceipts(documents, Mg.Id, Before, "A").AsEnumerable().Select(r => (r.ProductId, r.Quantity)).Single());
+        Assert.Empty(StockHistory.CancelledIssues(documents, Mg.Id, Before, "B"));
+        Assert.Empty(StockHistory.CancelledReceipts(documents, Mg.Id, Before, "B"));
+        Assert.Empty(StockHistory.CancelledReturnReceipts(documents, Mg.Id, Before, "B"));
     }
 
     private static DokumentDS Document(int id, string symbol, string number, StatusDokumentu status) => new()
@@ -337,24 +361,28 @@ public sealed class StockHistoryTests
     {
         var cancelled = new[]
         {
-            new Rules.CancelledMovement(Rules.MovementKind.Issue, 80001, 32, "WZ", "WZ MG/2025/12/1", "DMs"),
-            new Rules.CancelledMovement(Rules.MovementKind.Issue, 80002, 32, "WZ", "WZ MG/2025/12/1", "DMs"),
-            new Rules.CancelledMovement(Rules.MovementKind.Receipt, 70001, 31, "PZ", "PZ MG/2025/12/1/IT", "IT"),
-            new Rules.CancelledMovement(Rules.MovementKind.Receipt, 70001, 31, "PZ", "PZ MG/2025/12/1/IT", "IT"),
-            new Rules.CancelledMovement(Rules.MovementKind.Issue, 80003, 35, "WZ", "WZ MG/2025/12/9", null, HasUnit: false),
-            new Rules.CancelledMovement(Rules.MovementKind.Issue, 80004, 36, "WZ", "WZ MG/2025/12/10", null),
+            new Rules.CancelledMovement(Rules.MovementKind.Issue, 80001, 32, "WZ", "WZ MG/2025/12/1", "DMs", 502, "B", 1m),
+            new Rules.CancelledMovement(Rules.MovementKind.Issue, 80002, 32, "WZ", "WZ MG/2025/12/1", "DMs", 501, "A", 2m),
+            new Rules.CancelledMovement(Rules.MovementKind.Receipt, 70001, 31, "PZ", "PZ MG/2025/12/1/IT", "IT", 501, "A", 6m),
+            new Rules.CancelledMovement(Rules.MovementKind.Receipt, 70001, 31, "PZ", "PZ MG/2025/12/1/IT", "IT", 501, "A", 6m),
+            new Rules.CancelledMovement(Rules.MovementKind.Issue, 80003, 35, "WZ", "WZ MG/2025/12/9", null, 501, "A", 3m, HasUnit: false),
+            new Rules.CancelledMovement(Rules.MovementKind.Issue, 80004, 36, "WZ", "WZ MG/2025/12/10", null, 502, "B", 4m),
         };
 
-        var (receipts, issues) = Rules.ExcludedIds(cancelled);
-        Assert.Equal(new[] { 70001 }, receipts);
-        Assert.Equal(new[] { 80001, 80002, 80003, 80004 }, issues);
+        // A row reached through two lines comes back twice from SQL; it counts once.
+        Assert.Equal(5, Rules.DistinctMovements(cancelled).Count);
         var dto = Rules.Build(FirstPage, "MG", null, Array.Empty<Rules.ProductMovements>(), null, cancelled, new[] { "DMs" }, DateTimeOffset.UnixEpoch);
 
         // 35 has no unit (no branch owns it): named. 36 has a unit without a symbol: counted only (fail closed).
         var section = dto.CancelledDocumentMovements;
-        Assert.Equal((1, 4, 2), (section.ExcludedReceiptRows, section.ExcludedIssueRows, section.DocumentsInOtherBranches));
+        Assert.Equal((1, 4, 2), (section.ReceiptRows, section.IssueRows, section.DocumentsInOtherBranches));
         Assert.Equal(new[] { 32, 35 }, section.Documents.Select(d => d.DocumentId));
-        Assert.Contains("1 receipt and 4 issue rows of 4 cancelled documents are left out", Assert.Single(dto.Warnings));
+        Assert.Equal(new[] { (501, "A", 6m, 5m), (502, "B", 0m, 5m) },
+            section.Products.Select(p => (p.ProductId, p.ProductSymbol!, p.ReceivedQuantity, p.IssuedQuantity)));
+        Assert.Equal(
+            "1 receipt and 4 issue rows of 4 cancelled documents are still held by Nexo and count, as in Nexo's own report; " +
+            "2 products are affected (cancelledDocumentMovements.products).",
+            Assert.Single(dto.Warnings));
     }
 
     [Fact]
@@ -458,30 +486,33 @@ public sealed class StockHistoryTests
         var issues = new[] { receipt, movedIn, returned, bare }.SelectMany(p => p.Rozchody).AsQueryable();
         var from = Day.AddDays(-5);
 
-        var received = StockHistory.ReceiptsByDocumentSymbol(receipts, Mg.Id, from, Before, null, None)
+        var received = StockHistory.ReceiptsByDocumentSymbol(receipts, Mg.Id, from, Before, null)
             .AsEnumerable().Select(r => (r.DocumentSymbol, r.Quantity, r.Rows)).OrderBy(r => r.DocumentSymbol ?? "~", StringComparer.Ordinal).ToList();
-        var issued = StockHistory.IssuesByDocumentSymbol(issues, Mg.Id, from, Before, null, None, None)
+        var issued = StockHistory.IssuesByDocumentSymbol(issues, Mg.Id, from, Before, null)
             .AsEnumerable().Select(r => (r.DocumentSymbol, r.Quantity, r.Rows)).OrderBy(r => r.DocumentSymbol ?? "~", StringComparer.Ordinal).ToList();
 
         // A return goes to its own line (KWZ), not to its lot's delivery (PZ); a receipt or an issue no line holds: null.
         Assert.Equal(new (string?, decimal, int)[] { ("KWZ", 1m, 1), ("MMP", 4m, 1), (null, 5m, 1) }, received);
         Assert.Equal(new (string?, decimal, int)[] { ("WZ", 3m, 1), (null, 1m, 1) }, issued);
         Assert.Equal(new string?[] { "MMP", "PZ", "KWZ", null }.OrderBy(s => s ?? "~", StringComparer.Ordinal),
-            StockHistory.ReceiptsByDocumentSymbol(receipts, Mg.Id, null, Before, null, None).AsEnumerable().Select(r => r.DocumentSymbol).OrderBy(s => s ?? "~", StringComparer.Ordinal));
-        Assert.Equal(new[] { "MMW", "WZ" },
-            StockHistory.IssuesByDocumentSymbol(issues, Mg.Id, null, Before, null, None, new List<int> { unlinked.Id }).AsEnumerable().Select(r => r.DocumentSymbol!).OrderBy(s => s, StringComparer.Ordinal));
-        Assert.Empty(StockHistory.IssuesByDocumentSymbol(issues, Mg.Id, null, Before, null, new List<int> { receipt.Id }, None));
+            StockHistory.ReceiptsByDocumentSymbol(receipts, Mg.Id, null, Before, null).AsEnumerable().Select(r => r.DocumentSymbol).OrderBy(s => s ?? "~", StringComparer.Ordinal));
+        Assert.Equal(new string?[] { "MMW", "WZ", null }.OrderBy(s => s ?? "~", StringComparer.Ordinal),
+            StockHistory.IssuesByDocumentSymbol(issues, Mg.Id, null, Before, null).AsEnumerable().Select(r => r.DocumentSymbol).OrderBy(s => s ?? "~", StringComparer.Ordinal));
+        Assert.Empty(StockHistory.IssuesByDocumentSymbol(issues, Mg.Id, null, Before, "B"));
+        Assert.Empty(StockHistory.ReceiptsByDocumentSymbol(receipts, Mg.Id, null, Before, "B"));
 
         // The period sums, counted without the documents, agree with the breakdown.
-        var row = Assert.Single(StockHistory.MovementsByProduct(receipts, Mg.Id, Before, null, None, None, from));
-        Assert.Equal((10m, 4m, 20m, 6m), (row.PeriodReceivedQuantity, row.PeriodIssuedQuantity, row.ReceivedQuantity, row.IssuedQuantity));
-        var whole = Assert.Single(Movements(new[] { receipt, movedIn, returned, bare }));
-        Assert.Equal((whole.ReceivedQuantity, whole.IssuedQuantity), (whole.PeriodReceivedQuantity, whole.PeriodIssuedQuantity));
+        var row = Assert.Single(Movements(new[] { receipt, movedIn, returned, bare }));
+        var period = Assert.Single(StockHistory.PeriodMovementsByProduct(receipts, Mg.Id, from, Before, null));
+        Assert.Equal((501, 10m, 4m, 20m, 6m), (period.ProductId, period.ReceivedQuantity, period.IssuedQuantity, row.ReceivedQuantity, row.IssuedQuantity));
+        Assert.Empty(StockHistory.PeriodMovementsByProduct(receipts, Mg.Id, from, Before, "B"));
+        var all = Assert.Single(StockHistory.PeriodMovementsByProduct(receipts, Mg.Id, DateTime.MinValue, Before, null));
+        Assert.Equal((row.ReceivedQuantity, row.IssuedQuantity), (all.ReceivedQuantity, all.IssuedQuantity));
 
         var products = new[]
         {
             new Rules.ProductMovements(501, "A", "Card A", "szt.", row.ReceivedQuantity, 0m, row.IssuedQuantity, 0m, 4, 4,
-                PeriodReceivedQuantity: row.PeriodReceivedQuantity, PeriodIssuedQuantity: row.PeriodIssuedQuantity),
+                PeriodReceivedQuantity: period.ReceivedQuantity, PeriodIssuedQuantity: period.IssuedQuantity),
         };
         var breakdown = received.Select(r => new Rules.DocumentMovements(501, r.DocumentSymbol, r.Quantity, 0m, r.Rows, 0))
             .Concat(issued.Select(r => new Rules.DocumentMovements(501, r.DocumentSymbol, 0m, r.Quantity, 0, r.Rows)))

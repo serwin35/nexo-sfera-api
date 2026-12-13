@@ -15,11 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   original cost, plus additional costs per unit), `unit` (warehouse unit), `receiptRows`, `issueRows`. Header:
   `movementsBefore` (D + 1 day, 00:00), `dateField`, `rule`, `totals` over all pages, `warnings`, `readAt`.
 - The rule is Nexo's "Remanent na dzień" (`RaportRemanentuNaDzien.PobierzDaneWstepneZoptymalizowane`, read in IL):
-  reservations and dispositions (`Rozchody` without `Wydanie`) never count. One difference: movements Nexo still holds
-  for cancelled documents (`StatusDokumentu.Uniewazniony`) are left out by id and listed in
-  `cancelledDocumentMovements` (expected empty; above 2000 rows the request is refused).
-- `productSymbol` (one card, zeros when it has no movement), `page`/`pageSize` (default 1000, at most 20000; products by
-  symbol), `onlyNonZero`. A key limited by `AllowedBranches` reads a warehouse when one of the units using it
+  reservations and dispositions (`Rozchody` without `Wydanie`) never count. Like the report, movements Nexo still
+  holds for cancelled documents (`StatusDokumentu.Uniewazniony`) count; they are listed as a warning in
+  `cancelledDocumentMovements` with the rows, the documents and the quantities per product (expected empty).
+- `productSymbol` (one card, zeros when it has no movement), `page`/`pageSize` (default and at most 20000: the whole
+  warehouse in one call; products by symbol), `onlyNonZero`. A key limited by `AllowedBranches` reads a warehouse when one of the units using it
   (`Magazyn.JednostkiOrganizacyjne`) was granted, or when no unit uses it (it belongs to no branch: the read rule of
   #126); otherwise 404 with the text of a missing warehouse. Cancelled documents outside the key's branches are counted,
   not named; one without a unit is named.
@@ -28,10 +28,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   return receipt, the delivery's line for other receipts, the issue's line for issues; `unknown` when none),
   `periodReceivedQuantity`, `periodIssuedQuantity` and `breakdownAddsUp` (false when the breakdown does not add up to
   the period's movements counted without documents, e.g. a delivery held by two lines); totals and warnings likewise.
-  The stock figures always count from the first movement.
-- Typed LINQ over `IMagazynier.Dane.Przychody()`/`Rozchody()` and `sfera.Dokumenty()`, at most 6 SQL queries (8 with
-  the breakdown), sums in `GROUP BY`; no `dynamic`, nothing opened or saved. Background, first-use protocol (compare today's answer with
-  `stock/product/{id}` before using past dates) and the [unverified] list: `docs/stock-history.md`.
+  The stock figures always count from the first movement; without `groupBy` neither the breakdown nor the period
+  sums are read.
+- Typed LINQ over `IMagazynier.Dane.Przychody()`/`Rozchody()` and `sfera.Dokumenty()`, at most 6 SQL queries (9 with
+  the breakdown), sums in `GROUP BY`; no `dynamic`, nothing opened or saved. One call holds the SDK thread and each
+  query runs under the SDK's SQL command timeout (ADO.NET's 30 s when unset, [unverified]); over it, a 500.
+  Background, first-use protocol (off-hours, one call at a time; today's full list against `GET /api/inventory/stock`,
+  then one year-end's full list against Nexo's "Remanent na dzień" export) and the [unverified] list:
+  `docs/stock-history.md`.
 
 ### Fixed (2026-12-13) - gate-B follow-ups for FZ-from-PZ, purchase corrections, line links and number reservation
 - Breaking for error handling: a reserved number is no longer given back when `Zapisz()` throws. `POST

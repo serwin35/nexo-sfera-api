@@ -55,7 +55,7 @@ public class StockHistoryDto
     /// <summary>Sums over all <see cref="TotalCount"/> products, not only this page.</summary>
     public StockHistoryTotalsDto Totals { get; set; } = new();
 
-    /// <summary>Movements of cancelled documents Nexo still holds; left out of every figure.</summary>
+    /// <summary>Movements of cancelled documents Nexo still holds; counted in every figure, listed as a warning.</summary>
     public StockHistoryCancelledDto CancelledDocumentMovements { get; set; } = new();
 
     /// <summary>Things to look at before trusting the figures (empty when there are none).</summary>
@@ -204,21 +204,34 @@ public class StockHistoryTotalsDto
 /// <summary>
 /// Movements Nexo still holds for documents whose status cancels them (<c>StatusDokumentu.Uniewazniony</c>). Setting
 /// such a status gives the document the status's stock effect, normally none, and Nexo withdraws the movements, so these
-/// lists are expected to be empty; what they hold is left out of the figures and differs from Nexo's own report.
+/// lists are expected to be empty. What they hold counts in every figure, as in Nexo's own report (which has no status
+/// filter); it is listed here as a warning.
 /// </summary>
 public class StockHistoryCancelledDto
 {
-    /// <summary>Receipt rows left out (the cancelled line's own delivery or its returns).</summary>
-    public int ExcludedReceiptRows { get; set; }
+    /// <summary>Receipt rows counted (the cancelled line's own delivery or its returns).</summary>
+    public int ReceiptRows { get; set; }
 
-    /// <summary>Issue rows left out (the cancelled line's <c>Wydanie.Rozchody</c>).</summary>
-    public int ExcludedIssueRows { get; set; }
+    /// <summary>Issue rows counted (the cancelled line's <c>Wydanie.Rozchody</c>).</summary>
+    public int IssueRows { get; set; }
 
-    /// <summary>The cancelled documents, in branches the API key was granted.</summary>
+    /// <summary>The products those rows belong to, with their quantities, by symbol (ordinal).</summary>
+    public List<StockHistoryCancelledProductDto> Products { get; set; } = new();
+
+    /// <summary>The cancelled documents, in branches the API key was granted, or without a unit.</summary>
     public List<StockHistoryDocumentDto> Documents { get; set; } = new();
 
     /// <summary>Cancelled documents in branches the key was not granted: counted, not named.</summary>
     public int DocumentsInOtherBranches { get; set; }
+}
+
+/// <summary>One product's quantities held for cancelled documents; in its warehouse unit, counted in its figures.</summary>
+public class StockHistoryCancelledProductDto
+{
+    public int ProductId { get; set; }
+    public string? ProductSymbol { get; set; }
+    public decimal ReceivedQuantity { get; set; }
+    public decimal IssuedQuantity { get; set; }
 }
 
 /// <summary>A document named in a stock answer.</summary>

@@ -29,8 +29,8 @@ namespace NexoSferaApi.Helpers;
 /// <c>Przyjecie.KosztyDodatkowe</c> (<c>KosztyDodatkowe.Przyjecie_Id</c>) [doc, meta].</item>
 /// <item><c>Magazyn.JednostkiOrganizacyjne</c>: the units that use the warehouse [meta, doc]; a warehouse no unit uses is
 /// read by every key (<see cref="Rules.WarehouseVisible"/>); <c>StatusDokumentu.Uniewazniony</c> [meta].</item>
-/// <item>An empty <c>Contains</c> list is the constant false in the SDK's Entity Framework
-/// (<c>ContainsTranslator.TranslateContains</c>), so <c>!ids.Contains(id)</c> with no ids filters nothing [IL].</item>
+/// <item>The report has no document status filter [IL], so movements Nexo still holds for cancelled documents count here
+/// too; they are read only to be listed (<see cref="CancelledIssues"/>).</item>
 /// </list>
 /// <para>
 /// The breakdown by document (<c>groupBy=documentSymbol</c>) takes a movement's document from the line that holds it:
@@ -44,8 +44,15 @@ namespace NexoSferaApi.Helpers;
 /// </para>
 /// <para>
 /// Round trips: the warehouse, the product when <c>productSymbol</c> is given, three for the movements of cancelled
-/// documents, one for the sums per product, and with the breakdown two more (receipts and issues by document): at
-/// most 8. Each sum is one SQL <c>GROUP BY</c>; no entity is materialized. The reads are not one snapshot.
+/// documents, one for the sums per product; with the breakdown two more (receipts and issues by document) and, when
+/// <c>from</c> is given, one for the period's movements counted without documents: at most 9. Each sum is one SQL
+/// <c>GROUP BY</c>; no entity is materialized. The reads are not one snapshot.
+/// </para>
+/// <para>
+/// One call holds the SDK thread for all of them, and each query runs under the command timeout of the SDK's Entity
+/// Framework context (<c>SecureObjectContext.SetCommandTimeout</c> takes <c>ITimeoutSettings.CommandTimeout</c>, nullable
+/// [IL]; with none set, ADO.NET's 30 s [unverified]). A query over the timeout fails the call with a 500. If the first
+/// real reads take more than about 20 s, the sums move to raw SQL with an explicit timeout, as lot-trace does.
 /// </para>
 /// </remarks>
 public static class StockHistory
@@ -58,9 +65,6 @@ public static class StockHistory
 
         /// <summary>No such warehouse, or one outside the key's branches; or no such product (404).</summary>
         NotFound,
-
-        /// <summary>More movements of cancelled documents than one read leaves out (500, the message says so).</summary>
-        TooManyCancelled,
     }
 
     /// <summary>Result of <see cref="Read"/>.</summary>
@@ -80,8 +84,6 @@ public static class StockHistory
         public decimal IssuedQuantity { get; set; }
         public int IssueRows { get; set; }
         public int IssueRowsWithTimeOfDay { get; set; }
-        public bool InPeriod { get; set; }
-        public decimal PeriodIssuedQuantity { get; set; }
     }
 
     /// <summary>The sums of one product (one SQL row).</summary>
@@ -100,8 +102,14 @@ public static class StockHistory
         public int ReceiptRowsWithoutDelivery { get; set; }
         public int ReceiptRowsWithTimeOfDay { get; set; }
         public int IssueRowsWithTimeOfDay { get; set; }
-        public decimal PeriodReceivedQuantity { get; set; }
-        public decimal PeriodIssuedQuantity { get; set; }
+    }
+
+    /// <summary>One product's movements in the breakdown period, counted without the documents (one SQL row).</summary>
+    public sealed class PeriodRow
+    {
+        public int ProductId { get; set; }
+        public decimal ReceivedQuantity { get; set; }
+        public decimal IssuedQuantity { get; set; }
     }
 
     /// <summary>One product's movements of one document type symbol (one SQL row of a breakdown).</summary>
@@ -122,6 +130,9 @@ public static class StockHistory
         public string? Number { get; set; }
         public string? Branch { get; set; }
         public bool HasUnit { get; set; }
+        public int ProductId { get; set; }
+        public string? ProductSymbol { get; set; }
+        public decimal Quantity { get; set; }
     }
 
     /// <summary>
@@ -169,21 +180,16 @@ public static class StockHistory
 
         var documents = sfera.Dokumenty().Dane.Wszystkie();
         var before = request.Before;
-        var cancelled = CancelledIssues(documents, warehouse.Id, before).ToList()
-            .Select(r => new Rules.CancelledMovement(Rules.MovementKind.Issue, r.MovementId, r.DocumentId, r.Symbol, r.Number, r.Branch, r.HasUnit))
-            .Concat(CancelledReceipts(documents, warehouse.Id, before).ToList()
-                .Concat(CancelledReturnReceipts(documents, warehouse.Id, before).ToList())
-                .Select(r => new Rules.CancelledMovement(Rules.MovementKind.Receipt, r.MovementId, r.DocumentId, r.Symbol, r.Number, r.Branch, r.HasUnit)))
+        var productFilter = request.ProductSymbol;
+        var cancelled = CancelledIssues(documents, warehouse.Id, before, productFilter).ToList()
+            .Select(r => Cancelled(Rules.MovementKind.Issue, r))
+            .Concat(CancelledReceipts(documents, warehouse.Id, before, productFilter).ToList()
+                .Concat(CancelledReturnReceipts(documents, warehouse.Id, before, productFilter).ToList())
+                .Select(r => Cancelled(Rules.MovementKind.Receipt, r)))
             .ToList();
-        var (excludedReceipts, excludedIssues) = Rules.ExcludedIds(cancelled);
-        if (excludedReceipts.Count > Rules.MaxExcludedMovements || excludedIssues.Count > Rules.MaxExcludedMovements)
-        {
-            return new Outcome(Status.TooManyCancelled, Rules.TooManyCancelledMovements(excludedReceipts.Count + excludedIssues.Count), null);
-        }
 
         var stock = sfera.PodajObiektTypu<IMagazynier>().Dane;
-        var periodFrom = request.ByDocumentSymbol ? request.From : null;
-        var products = MovementsByProduct(stock.Przychody(), warehouse.Id, before, request.ProductSymbol, excludedReceipts, excludedIssues, periodFrom)
+        var products = MovementsByProduct(stock.Przychody(), warehouse.Id, before, productFilter)
             .ToList()
             .Select(p => new Rules.ProductMovements(
                 p.ProductId,
@@ -198,18 +204,31 @@ public static class StockHistory
                 p.IssueRows,
                 p.ReceiptRowsWithoutDelivery,
                 p.ReceiptRowsWithTimeOfDay,
-                p.IssueRowsWithTimeOfDay,
-                p.PeriodReceivedQuantity,
-                p.PeriodIssuedQuantity))
+                p.IssueRowsWithTimeOfDay))
             .ToList();
 
+        // The breakdown and its period sums only with groupBy; without from the period is everything, already summed.
         List<Rules.DocumentMovements>? breakdown = null;
         if (request.ByDocumentSymbol)
         {
-            breakdown = ReceiptsByDocumentSymbol(stock.Przychody(), warehouse.Id, request.From, before, request.ProductSymbol, excludedReceipts)
+            if (request.From is DateTime from)
+            {
+                var period = PeriodMovementsByProduct(stock.Przychody(), warehouse.Id, from, before, productFilter)
+                    .ToList()
+                    .ToDictionary(p => p.ProductId);
+                products = products
+                    .Select(p => p with
+                    {
+                        PeriodReceivedQuantity = period.TryGetValue(p.ProductId, out var r) ? r.ReceivedQuantity : 0m,
+                        PeriodIssuedQuantity = period.TryGetValue(p.ProductId, out var i) ? i.IssuedQuantity : 0m,
+                    })
+                    .ToList();
+            }
+
+            breakdown = ReceiptsByDocumentSymbol(stock.Przychody(), warehouse.Id, request.From, before, productFilter)
                 .ToList()
                 .Select(r => new Rules.DocumentMovements(r.ProductId, r.DocumentSymbol, r.Quantity, 0m, r.Rows, 0))
-                .Concat(IssuesByDocumentSymbol(stock.Rozchody(), warehouse.Id, request.From, before, request.ProductSymbol, excludedReceipts, excludedIssues)
+                .Concat(IssuesByDocumentSymbol(stock.Rozchody(), warehouse.Id, request.From, before, productFilter)
                     .ToList()
                     .Select(r => new Rules.DocumentMovements(r.ProductId, r.DocumentSymbol, 0m, r.Quantity, 0, r.Rows)))
                 .ToList();
@@ -221,23 +240,21 @@ public static class StockHistory
             Rules.Build(request, warehouse.Symbol, warehouse.Nazwa, products, product, cancelled, grantedBranches, DateTimeOffset.Now, breakdown));
     }
 
+    private static Rules.CancelledMovement Cancelled(Rules.MovementKind kind, CancelledRow r) =>
+        new(kind, r.MovementId, r.DocumentId, r.Symbol, r.Number, r.Branch, r.ProductId, r.ProductSymbol, r.Quantity, r.HasUnit);
+
     /// <summary>
     /// The sums per product of the receipts of warehouse <paramref name="warehouseId"/> dated before
     /// <paramref name="before"/> and of the issues taken from them dated before it (one SQL query with a <c>GROUP BY</c>).
-    /// Receipts in <paramref name="excludedReceiptIds"/> and issue rows in <paramref name="excludedIssueIds"/> are left out.
-    /// Values unrounded; see <see cref="Rules"/> for the cost. The period sums count only movements dated from
-    /// <paramref name="periodFrom"/> (null: all). Pure LINQ: the tests run it on in-memory entities.
+    /// Values unrounded; see <see cref="Rules"/> for the cost. Pure LINQ: the tests run it on in-memory entities.
     /// </summary>
     public static IQueryable<ProductRow> MovementsByProduct(
         IQueryable<Przychod> receipts,
         int warehouseId,
         DateTime before,
-        string? productSymbol,
-        List<int> excludedReceiptIds,
-        List<int> excludedIssueIds,
-        DateTime? periodFrom = null)
+        string? productSymbol)
     {
-        var counted = receipts.Where(p => p.Magazyn.Id == warehouseId && p.Data < before && !excludedReceiptIds.Contains(p.Id));
+        var counted = receipts.Where(p => p.Magazyn.Id == warehouseId && p.Data < before);
         if (productSymbol != null)
         {
             counted = counted.Where(p => p.Asortyment.Symbol == productSymbol);
@@ -280,18 +297,13 @@ public static class StockHistory
 
                 // Issues only: rows without Wydanie are reservations or dispositions.
                 IssuedQuantity = p.Rozchody
-                    .Where(r => r.Wydanie != null && r.Data < before && !excludedIssueIds.Contains(r.Id))
+                    .Where(r => r.Wydanie != null && r.Data < before)
                     .Sum(r => (decimal?)r.Ilosc) ?? 0m,
                 IssueRows = p.Rozchody
-                    .Count(r => r.Wydanie != null && r.Data < before && !excludedIssueIds.Contains(r.Id)),
+                    .Count(r => r.Wydanie != null && r.Data < before),
                 IssueRowsWithTimeOfDay = p.Rozchody
-                    .Count(r => r.Wydanie != null && r.Data < before && !excludedIssueIds.Contains(r.Id)
+                    .Count(r => r.Wydanie != null && r.Data < before
                         && (r.Data.Hour != 0 || r.Data.Minute != 0 || r.Data.Second != 0)),
-                InPeriod = periodFrom == null || p.Data >= periodFrom,
-                PeriodIssuedQuantity = p.Rozchody
-                    .Where(r => r.Wydanie != null && r.Data < before && !excludedIssueIds.Contains(r.Id)
-                        && (periodFrom == null || r.Data >= periodFrom))
-                    .Sum(r => (decimal?)r.Ilosc) ?? 0m,
             })
             .GroupBy(x => new { x.ProductId, x.ProductSymbol, x.ProductName, x.Unit })
             .Select(g => new ProductRow
@@ -309,8 +321,42 @@ public static class StockHistory
                 ReceiptRowsWithoutDelivery = g.Count(x => !x.HasDelivery),
                 ReceiptRowsWithTimeOfDay = g.Count(x => x.HasTimeOfDay),
                 IssueRowsWithTimeOfDay = g.Sum(x => x.IssueRowsWithTimeOfDay),
-                PeriodReceivedQuantity = g.Sum(x => x.InPeriod ? x.Quantity : 0m),
-                PeriodIssuedQuantity = g.Sum(x => x.PeriodIssuedQuantity),
+            });
+    }
+
+    /// <summary>
+    /// The movements that <see cref="MovementsByProduct"/> counts, only those dated from <paramref name="from"/>, summed
+    /// per product without the documents: the check of the breakdown (one SQL <c>GROUP BY</c>). Run only with
+    /// <c>groupBy</c> and <c>from</c>.
+    /// </summary>
+    public static IQueryable<PeriodRow> PeriodMovementsByProduct(
+        IQueryable<Przychod> receipts,
+        int warehouseId,
+        DateTime from,
+        DateTime before,
+        string? productSymbol)
+    {
+        var counted = receipts.Where(p => p.Magazyn.Id == warehouseId && p.Data < before);
+        if (productSymbol != null)
+        {
+            counted = counted.Where(p => p.Asortyment.Symbol == productSymbol);
+        }
+
+        return counted
+            .Select(p => new
+            {
+                ProductId = p.Asortyment.Id,
+                Received = p.Data >= from ? p.Ilosc : 0m,
+                Issued = p.Rozchody
+                    .Where(r => r.Wydanie != null && r.Data < before && r.Data >= from)
+                    .Sum(r => (decimal?)r.Ilosc) ?? 0m,
+            })
+            .GroupBy(x => x.ProductId)
+            .Select(g => new PeriodRow
+            {
+                ProductId = g.Key,
+                ReceivedQuantity = g.Sum(x => x.Received),
+                IssuedQuantity = g.Sum(x => x.Issued),
             });
     }
 
@@ -324,10 +370,9 @@ public static class StockHistory
         int warehouseId,
         DateTime? from,
         DateTime before,
-        string? productSymbol,
-        List<int> excludedReceiptIds)
+        string? productSymbol)
     {
-        var counted = receipts.Where(p => p.Magazyn.Id == warehouseId && p.Data < before && !excludedReceiptIds.Contains(p.Id));
+        var counted = receipts.Where(p => p.Magazyn.Id == warehouseId && p.Data < before);
         if (from != null)
         {
             var first = from.Value;
@@ -370,17 +415,13 @@ public static class StockHistory
         int warehouseId,
         DateTime? from,
         DateTime before,
-        string? productSymbol,
-        List<int> excludedReceiptIds,
-        List<int> excludedIssueIds)
+        string? productSymbol)
     {
         var counted = issues.Where(r => r.Wydanie != null
             && r.Data < before
             && r.PrzychodZrodlowy != null
             && r.PrzychodZrodlowy.Magazyn.Id == warehouseId
-            && r.PrzychodZrodlowy.Data < before
-            && !excludedIssueIds.Contains(r.Id)
-            && !excludedReceiptIds.Contains(r.PrzychodZrodlowy.Id));
+            && r.PrzychodZrodlowy.Data < before);
         if (from != null)
         {
             var first = from.Value;
@@ -410,10 +451,14 @@ public static class StockHistory
     }
 
     /// <summary>
-    /// Issue rows (<c>Wydanie.Rozchody</c>) of lines of cancelled documents that would count: taken from receipts of the
-    /// warehouse, both dated before <paramref name="before"/>.
+    /// Issue rows (<c>Wydanie.Rozchody</c>) of lines of cancelled documents that count: taken from receipts of the
+    /// warehouse, both dated before <paramref name="before"/>; of <paramref name="productSymbol"/> only, when given.
     /// </summary>
-    public static IQueryable<CancelledRow> CancelledIssues(IQueryable<Dokument> documents, int warehouseId, DateTime before) =>
+    public static IQueryable<CancelledRow> CancelledIssues(
+        IQueryable<Dokument> documents,
+        int warehouseId,
+        DateTime before,
+        string? productSymbol = null) =>
         from d in documents
         where d.StatusDokumentu != null && d.StatusDokumentu.Uniewazniony
         from line in d.Pozycje
@@ -423,6 +468,7 @@ public static class StockHistory
             && r.PrzychodZrodlowy.Magazyn.Id == warehouseId
             && r.Data < before
             && r.PrzychodZrodlowy.Data < before
+            && (productSymbol == null || r.PrzychodZrodlowy.Asortyment.Symbol == productSymbol)
         select new CancelledRow
         {
             MovementId = r.Id,
@@ -431,6 +477,9 @@ public static class StockHistory
             Number = d.NumerWewnetrzny.PelnaSygnatura,
             Branch = d.MiejsceWprowadzenia == null ? null : d.MiejsceWprowadzenia.Symbol,
             HasUnit = d.MiejsceWprowadzenia != null,
+            ProductId = r.PrzychodZrodlowy.Asortyment.Id,
+            ProductSymbol = r.PrzychodZrodlowy.Asortyment.Symbol,
+            Quantity = r.Ilosc,
         };
 
     /// <summary>
@@ -438,7 +487,11 @@ public static class StockHistory
     /// warehouse dated before <paramref name="before"/>; returns (<c>Zwrot</c>) and rows coming from an issue
     /// (<c>RozchodZrodlowy</c>) belong to other documents and are not taken.
     /// </summary>
-    public static IQueryable<CancelledRow> CancelledReceipts(IQueryable<Dokument> documents, int warehouseId, DateTime before) =>
+    public static IQueryable<CancelledRow> CancelledReceipts(
+        IQueryable<Dokument> documents,
+        int warehouseId,
+        DateTime before,
+        string? productSymbol = null) =>
         from d in documents
         where d.StatusDokumentu != null && d.StatusDokumentu.Uniewazniony
         from line in d.Pozycje
@@ -446,6 +499,7 @@ public static class StockHistory
         from lot in line.Przyjecie.Partie
         from p in lot.Przychody
         where p.Zwrot == null && p.RozchodZrodlowy == null && p.Magazyn.Id == warehouseId && p.Data < before
+            && (productSymbol == null || p.Asortyment.Symbol == productSymbol)
         select new CancelledRow
         {
             MovementId = p.Id,
@@ -454,19 +508,27 @@ public static class StockHistory
             Number = d.NumerWewnetrzny.PelnaSygnatura,
             Branch = d.MiejsceWprowadzenia == null ? null : d.MiejsceWprowadzenia.Symbol,
             HasUnit = d.MiejsceWprowadzenia != null,
+            ProductId = p.Asortyment.Id,
+            ProductSymbol = p.Asortyment.Symbol,
+            Quantity = p.Ilosc,
         };
 
     /// <summary>
     /// Receipt rows of the returns of lines of cancelled documents (<c>PozycjaDokumentu.Zwroty[].Przychody</c>) in the
     /// warehouse dated before <paramref name="before"/>.
     /// </summary>
-    public static IQueryable<CancelledRow> CancelledReturnReceipts(IQueryable<Dokument> documents, int warehouseId, DateTime before) =>
+    public static IQueryable<CancelledRow> CancelledReturnReceipts(
+        IQueryable<Dokument> documents,
+        int warehouseId,
+        DateTime before,
+        string? productSymbol = null) =>
         from d in documents
         where d.StatusDokumentu != null && d.StatusDokumentu.Uniewazniony
         from line in d.Pozycje
         from z in line.Zwroty
         from p in z.Przychody
         where p.Magazyn.Id == warehouseId && p.Data < before
+            && (productSymbol == null || p.Asortyment.Symbol == productSymbol)
         select new CancelledRow
         {
             MovementId = p.Id,
@@ -475,5 +537,8 @@ public static class StockHistory
             Number = d.NumerWewnetrzny.PelnaSygnatura,
             Branch = d.MiejsceWprowadzenia == null ? null : d.MiejsceWprowadzenia.Symbol,
             HasUnit = d.MiejsceWprowadzenia != null,
+            ProductId = p.Asortyment.Id,
+            ProductSymbol = p.Asortyment.Symbol,
+            Quantity = p.Ilosc,
         };
 }
