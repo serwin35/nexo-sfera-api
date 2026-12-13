@@ -230,6 +230,15 @@ w oddziale IT:
 - `branchSymbol` przyjmują: faktura sprzedaży, paragon (zwykły, imienny, fiskalny), faktura zaliczkowa, faktura VAT marża,
   faktura zakupu i zamówienie od klienta (`/api/documents/...`) oraz WZ, PZ, RW i PW (`/api/warehouse-documents/...`).
   Pełna lista: `GET /api/documents/capabilities` → `requestBranch`. Każdy inny endpoint odrzuca to pole (400).
+- Klucz z oddziałami (`DefaultBranch` lub `AllowedBranches`) czyta i wiąże tylko dokumenty swoich oddziałów.
+  `GET /api/documents/{id}`, `GET /api/documents/{id}/associations`, `POST /api/documents/{id}/associations`,
+  `POST /api/documents/{id}/associate` i `POST /api/warehouse-documents/{id}/associate` odpowiadają na dokument spoza
+  nich `404` z tym samym komunikatem co brak dokumentu. Powiązany dokument spoza nich znika z `relatedDocuments` i z listy
+  `associations`, a `message` mówi, ile ich pominięto. `lot-trace` pokazuje taki dokument tylko z typem („WZ in a branch
+  this API key was not granted”), bez numeru. Klucz bez oddziałów widzi wszystko jak dotąd. Dokument bez jednostki
+  (`MiejsceWprowadzeniaId` puste) nie należy do żadnego oddziału: te trzy odczyty pokazują go każdemu kluczowi, a zapisy
+  (`POST …/associations`, `…/associate`) odpowiadają na niego kluczowi z oddziałami `404`, jak dotąd. Dokument z jednostką
+  bez symbolu (albo z jednostką, której nie da się odczytać) jest dla klucza z oddziałami ukryty.
 - Korekty (korekta faktury sprzedaży, zwrot do paragonu, korekta faktury zakupu, korekta PZ) nie przyjmują `branchSymbol`: Nexo
   zakłada je w oddziale korygowanego dokumentu. Most sprawdza to przed zapisem i odrzuca korektę, którą Nexo umieściłby
   gdzie indziej.
@@ -813,7 +822,9 @@ PUT /api/customer-orders/4567   { "deliveryMethodId": 5 }
 - `associated-by` — „Dokumenty skojarzone”, w których ten dokument jest skojarzony.
 
 Ten sam dokument może pojawić się raz w każdej relacji. Pusta lista oznacza dokument bez powiązań. Wcześniej pole
-zawsze było `null`.
+zawsze było `null`. Klucz z oddziałami nie widzi dokumentów spoza nich: brak dokumentu i dokument z innego oddziału dają
+ten sam `404`, a powiązany dokument z innego oddziału znika z listy (`message` mówi, ile ich pominięto). Korekta
+dokumentu z innego oddziału zachowuje `correction`, ale bez `originalDocumentId` i `originalDocumentNumber`.
 
 ### Powiązania pozycji dokumentu (`line-links`)
 
@@ -903,7 +914,9 @@ curl -H "Authorization: Bearer your-api-key" "http://localhost:5000/api/document
   i `lineBaseQuantity`; znikają też id magazynowe, które do niego prowadzą (`receiptId`, `receiptDate`, `lotId`,
   `lotNumber` wydania, gdy ukryta jest `sourceLine`; `receiptId` i `returnOfIssueId` zwrotu, gdy ukryta jest
   `returnLine`, bo dostawa zwrotu prowadzi przez `lot-trace` do dokumentu zwrotu). Pominięcie powiązania odpowiadałoby
-  „niezafakturowana” dla PZ zafakturowanej w innym oddziale.
+  „niezafakturowana” dla PZ zafakturowanej w innym oddziale. Dokument bez jednostki (`MiejsceWprowadzeniaId` puste) nie
+  należy do żadnego oddziału i każdy klucz widzi go w całości, jak w `GET /api/documents/{id}`; dokument z jednostką bez
+  symbolu zostaje ukryty.
 - Gdy Nexo ma dwa wiersze tam, gdzie model SDK ma jedno odwołanie (dwie pozycje automatyczne jednej pozycji, dwie
   poprzednie postacie korekty, dwie pozycje jednego przyjęcia partii), odpowiedź to `500` z komunikatem, który je
   wymienia. Most nie wybiera jednego.
@@ -933,7 +946,9 @@ tylko skojarzenie. Żaden z dokumentów nie jest otwierany do edycji, więc pozy
 - `applied` jest odczytywane z bazy po zapisie.
 - `GET /api/documents/{id}/associations` pokazuje dokumenty powiązane (`relationType: null`), realizujące
   (`realization`) i teraz także skojarzone w którąkolwiek stronę (`related`, raz na dokument, po tamtych). Wcześniej
-  skojarzenia zapisanego tym endpointem nie było na tej liście.
+  skojarzenia zapisanego tym endpointem nie było na tej liście. Lista jest cała albo wcale: gdy któregoś dokumentu albo
+  kolekcji nie da się odczytać, odpowiedź to `500` „Associations could not be read; nothing reliable to list.”, nigdy
+  krótsza lista z `200` (WolfFire usuwa powiązania, których nie ma w odpowiedzi `200`).
 - Starsza ścieżka `POST /api/documents/{id}/associate` z `{"targetDocumentId": 123}` zapisuje to samo skojarzenie
   (jak `apply: true`) i też odczytuje je z bazy; wcześniej dopisywała dokument do `DokumentyPowiazane` i zwracała sukces bez
   zapisu. Przyjmuje tylko `relationType: related` (domyślnie); `realization` i `correction` → `400`, bo te powiązania nexo
@@ -1713,7 +1728,8 @@ każdej karty magazynu stan na **koniec** dnia `date`, policzony z ruchu magazyn
   przychód karty (`Przychody`) z dokumentem, który go przyjął, i każdym rozchodem (`Rozchody.PrzychodZrodlowy_Id`),
   który z niego wziął, z dokumentem wydania (przez `Wydania`) albo rezerwacji (przez `Rezerwacje`) i ilością, która
   została (`remaining`). Mówi, czemu dokument z datą wsteczną nie ma wolnego stanu: starą dostawę zabrał późniejszy
-  rozchód albo rezerwacja.
+  rozchód albo rezerwacja. Klucz z oddziałami widzi numer dokumentu tylko ze swoich oddziałów; inny dokument zostaje na
+  swoim miejscu z typem i ilościami, bez numeru („WZ in a branch this API key was not granted”), jak w `line-links`.
 - `POST /api/inventory/lot-swap` `{ "issueId": <Rozchody.Id>, "toReceiptId": <Przychody.Id>, "quantity": 2,
   "apply": false }`: przenosi część wydania na inną dostawę tej samej karty i magazynu przez egzekutor Nexo
   (`IMagazynier.Znajdz(Wydanie)`, `IWydanie.Wycofaj` z obecnej dostawy, `IWydanie.Zadysponuj` z nowej,

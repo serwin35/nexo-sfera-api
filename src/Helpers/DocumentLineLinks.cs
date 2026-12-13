@@ -87,13 +87,15 @@ public static class DocumentLineLinks
                 d.Symbol,
                 Number = d.NumerWewnetrzny.PelnaSygnatura,
                 Branch = d.MiejsceWprowadzenia == null ? null : d.MiejsceWprowadzenia.Symbol,
+                HasUnit = d.MiejsceWprowadzeniaId != null,
                 Cancelled = (bool?)d.StatusDokumentu.Uniewazniony,
                 LineCount = d.Pozycje.Count(p => lineId == null || p.Id == lineId),
             })
             .FirstOrDefault();
 
-        // A document outside the key's branches is answered exactly as a missing one, before anything else is said of it.
-        if (header == null || !RequestBranch.Grants(grantedBranches, OrganizationUnits.Symbol(header.Branch)))
+        // A document outside the key's branches is answered exactly as a missing one, before anything else is said of it;
+        // one without a unit belongs to no branch and is read by every key (DocumentReadScope.Readable).
+        if (header == null || !DocumentReadScope.Readable(grantedBranches, DocumentUnit.Of(header.HasUnit, header.Branch)))
         {
             return new Outcome(Status.NotFound, RequestBranch.NotAccessible("documentId", documentId), null);
         }
@@ -185,6 +187,7 @@ public static class DocumentLineLinks
                 SourceSymbol = p.PozycjaZrodlowa.Dokument.Symbol,
                 SourceNumber = p.PozycjaZrodlowa.Dokument.NumerWewnetrzny.PelnaSygnatura,
                 SourceBranch = p.PozycjaZrodlowa.Dokument.MiejsceWprowadzenia.Symbol,
+                SourceHasUnit = p.PozycjaZrodlowa.Dokument.MiejsceWprowadzeniaId != null,
                 SourceCancelled = (bool?)p.PozycjaZrodlowa.Dokument.StatusDokumentu.Uniewazniony,
                 SourceDocumentType = (int?)p.PozycjaZrodlowa.Dokument.Konfiguracja.TypDokumentu,
                 AutomaticLineId = (int?)p.PozycjaAutomatyczna.Id,
@@ -192,6 +195,7 @@ public static class DocumentLineLinks
                 AutomaticSymbol = p.PozycjaAutomatyczna.Dokument.Symbol,
                 AutomaticNumber = p.PozycjaAutomatyczna.Dokument.NumerWewnetrzny.PelnaSygnatura,
                 AutomaticBranch = p.PozycjaAutomatyczna.Dokument.MiejsceWprowadzenia.Symbol,
+                AutomaticHasUnit = p.PozycjaAutomatyczna.Dokument.MiejsceWprowadzeniaId != null,
                 AutomaticCancelled = (bool?)p.PozycjaAutomatyczna.Dokument.StatusDokumentu.Uniewazniony,
                 AutomaticDocumentType = (int?)p.PozycjaAutomatyczna.Dokument.Konfiguracja.TypDokumentu,
                 Receives = p.Przyjecie != null,
@@ -208,8 +212,8 @@ public static class DocumentLineLinks
                 p.Ilosc,
                 p.IloscWJednostceBazowej,
                 p.Unit,
-                Rules.Ref(p.SourceLineId, p.SourceDocumentId, p.SourceSymbol, p.SourceNumber, p.SourceBranch, p.SourceCancelled, p.SourceDocumentType),
-                Rules.Ref(p.AutomaticLineId, p.AutomaticDocumentId, p.AutomaticSymbol, p.AutomaticNumber, p.AutomaticBranch, p.AutomaticCancelled, p.AutomaticDocumentType),
+                Rules.Ref(p.SourceLineId, p.SourceDocumentId, p.SourceSymbol, p.SourceNumber, p.SourceBranch, p.SourceCancelled, p.SourceDocumentType, p.SourceHasUnit),
+                Rules.Ref(p.AutomaticLineId, p.AutomaticDocumentId, p.AutomaticSymbol, p.AutomaticNumber, p.AutomaticBranch, p.AutomaticCancelled, p.AutomaticDocumentType, p.AutomaticHasUnit),
                 p.Receives,
                 p.Issues,
                 p.Returns))
@@ -227,6 +231,7 @@ public static class DocumentLineLinks
                 OtherSymbol = r.PozycjaRealizowana.Dokument.Symbol,
                 OtherNumber = r.PozycjaRealizowana.Dokument.NumerWewnetrzny.PelnaSygnatura,
                 OtherBranch = r.PozycjaRealizowana.Dokument.MiejsceWprowadzenia.Symbol,
+                OtherHasUnit = r.PozycjaRealizowana.Dokument.MiejsceWprowadzeniaId != null,
                 OtherCancelled = (bool?)r.PozycjaRealizowana.Dokument.StatusDokumentu.Uniewazniony,
                 OtherDocumentType = (int?)r.PozycjaRealizowana.Dokument.Konfiguracja.TypDokumentu,
                 OtherBaseQuantity = (decimal?)r.PozycjaRealizowana.IloscWJednostceBazowej,
@@ -237,7 +242,7 @@ public static class DocumentLineLinks
             .ToList()
             .Select(r => new Rules.RealizationFacts(
                 r.LineId,
-                Rules.Link(r.OtherLineId, r.OtherDocumentId, r.OtherSymbol, r.OtherNumber, r.OtherBranch, r.OtherCancelled, r.OtherDocumentType),
+                Rules.Link(r.OtherLineId, r.OtherDocumentId, r.OtherSymbol, r.OtherNumber, r.OtherBranch, r.OtherCancelled, r.OtherDocumentType, r.OtherHasUnit),
                 r.Ilosc,
                 r.Istnieje,
                 r.TypRealizacjiPozycji,
@@ -255,6 +260,7 @@ public static class DocumentLineLinks
                 OtherSymbol = r.PozycjaRealizujaca.Dokument.Symbol,
                 OtherNumber = r.PozycjaRealizujaca.Dokument.NumerWewnetrzny.PelnaSygnatura,
                 OtherBranch = r.PozycjaRealizujaca.Dokument.MiejsceWprowadzenia.Symbol,
+                OtherHasUnit = r.PozycjaRealizujaca.Dokument.MiejsceWprowadzeniaId != null,
                 OtherCancelled = (bool?)r.PozycjaRealizujaca.Dokument.StatusDokumentu.Uniewazniony,
                 OtherDocumentType = (int?)r.PozycjaRealizujaca.Dokument.Konfiguracja.TypDokumentu,
                 OtherBaseQuantity = (decimal?)r.PozycjaRealizujaca.IloscWJednostceBazowej,
@@ -265,7 +271,7 @@ public static class DocumentLineLinks
             .ToList()
             .Select(r => new Rules.RealizationFacts(
                 r.LineId,
-                Rules.Link(r.OtherLineId, r.OtherDocumentId, r.OtherSymbol, r.OtherNumber, r.OtherBranch, r.OtherCancelled, r.OtherDocumentType),
+                Rules.Link(r.OtherLineId, r.OtherDocumentId, r.OtherSymbol, r.OtherNumber, r.OtherBranch, r.OtherCancelled, r.OtherDocumentType, r.OtherHasUnit),
                 r.Ilosc,
                 r.Istnieje,
                 r.TypRealizacjiPozycji,
@@ -283,6 +289,7 @@ public static class DocumentLineLinks
                 k.Dokument.Symbol,
                 Number = k.Dokument.NumerWewnetrzny.PelnaSygnatura,
                 Branch = k.Dokument.MiejsceWprowadzenia.Symbol,
+                HasUnit = k.Dokument.MiejsceWprowadzeniaId != null,
                 Cancelled = (bool?)k.Dokument.StatusDokumentu.Uniewazniony,
                 DocumentType = (int?)k.Dokument.Konfiguracja.TypDokumentu,
                 k.IloscRoznicaWJednostceBazowej,
@@ -290,7 +297,7 @@ public static class DocumentLineLinks
             .ToList()
             .Select(k => new Rules.CorrectionFacts(
                 k.LineId,
-                Rules.Link(k.CorrectionLineId, k.CorrectionDocumentId, k.Symbol, k.Number, k.Branch, k.Cancelled, k.DocumentType),
+                Rules.Link(k.CorrectionLineId, k.CorrectionDocumentId, k.Symbol, k.Number, k.Branch, k.Cancelled, k.DocumentType, k.HasUnit),
                 k.IloscRoznicaWJednostceBazowej))
             .ToList();
 
@@ -309,6 +316,7 @@ public static class DocumentLineLinks
                 OriginalSymbol = k.PozycjaOryginalna.Dokument.Symbol,
                 OriginalNumber = k.PozycjaOryginalna.Dokument.NumerWewnetrzny.PelnaSygnatura,
                 OriginalBranch = k.PozycjaOryginalna.Dokument.MiejsceWprowadzenia.Symbol,
+                OriginalHasUnit = k.PozycjaOryginalna.Dokument.MiejsceWprowadzeniaId != null,
                 OriginalCancelled = (bool?)k.PozycjaOryginalna.Dokument.StatusDokumentu.Uniewazniony,
                 OriginalDocumentType = (int?)k.PozycjaOryginalna.Dokument.Konfiguracja.TypDokumentu,
                 PreviousLineId = (int?)k.PozycjaKorygowana.Id,
@@ -316,6 +324,7 @@ public static class DocumentLineLinks
                 PreviousSymbol = k.PozycjaKorygowana.Dokument.Symbol,
                 PreviousNumber = k.PozycjaKorygowana.Dokument.NumerWewnetrzny.PelnaSygnatura,
                 PreviousBranch = k.PozycjaKorygowana.Dokument.MiejsceWprowadzenia.Symbol,
+                PreviousHasUnit = k.PozycjaKorygowana.Dokument.MiejsceWprowadzeniaId != null,
                 PreviousCancelled = (bool?)k.PozycjaKorygowana.Dokument.StatusDokumentu.Uniewazniony,
                 PreviousDocumentType = (int?)k.PozycjaKorygowana.Dokument.Konfiguracja.TypDokumentu,
                 k.IloscOryginalnaWJednostceBazowej,
@@ -324,8 +333,8 @@ public static class DocumentLineLinks
             .ToList()
             .Select(k => new Rules.CorrectedFacts(
                 k.Id,
-                Rules.Ref(k.OriginalLineId, k.OriginalDocumentId, k.OriginalSymbol, k.OriginalNumber, k.OriginalBranch, k.OriginalCancelled, k.OriginalDocumentType),
-                Rules.Ref(k.PreviousLineId, k.PreviousDocumentId, k.PreviousSymbol, k.PreviousNumber, k.PreviousBranch, k.PreviousCancelled, k.PreviousDocumentType),
+                Rules.Ref(k.OriginalLineId, k.OriginalDocumentId, k.OriginalSymbol, k.OriginalNumber, k.OriginalBranch, k.OriginalCancelled, k.OriginalDocumentType, k.OriginalHasUnit),
+                Rules.Ref(k.PreviousLineId, k.PreviousDocumentId, k.PreviousSymbol, k.PreviousNumber, k.PreviousBranch, k.PreviousCancelled, k.PreviousDocumentType, k.PreviousHasUnit),
                 k.IloscOryginalnaWJednostceBazowej,
                 k.IloscRoznicaWJednostceBazowej))
             .ToList();
@@ -355,6 +364,7 @@ public static class DocumentLineLinks
                     ReturnSymbol = r.Zwrot.PozycjaDokumentu.Dokument.Symbol,
                     ReturnNumber = r.Zwrot.PozycjaDokumentu.Dokument.NumerWewnetrzny.PelnaSygnatura,
                     ReturnBranch = r.Zwrot.PozycjaDokumentu.Dokument.MiejsceWprowadzenia.Symbol,
+                    ReturnHasUnit = r.Zwrot.PozycjaDokumentu.Dokument.MiejsceWprowadzeniaId != null,
                     ReturnCancelled = (bool?)r.Zwrot.PozycjaDokumentu.Dokument.StatusDokumentu.Uniewazniony,
                     ReturnDocumentType = (int?)r.Zwrot.PozycjaDokumentu.Dokument.Konfiguracja.TypDokumentu,
                 })))
@@ -370,7 +380,7 @@ public static class DocumentLineLinks
                     r.Taken ?? 0m,
                     r.ReturnId != null,
                     r.ReturnOfIssueId,
-                    Rules.Ref(r.ReturnLineId, r.ReturnDocumentId, r.ReturnSymbol, r.ReturnNumber, r.ReturnBranch, r.ReturnCancelled, r.ReturnDocumentType)))
+                    Rules.Ref(r.ReturnLineId, r.ReturnDocumentId, r.ReturnSymbol, r.ReturnNumber, r.ReturnBranch, r.ReturnCancelled, r.ReturnDocumentType, r.ReturnHasUnit)))
                 .ToList();
 
     /// <summary>The deliveries the page's returning lines created (<c>Zwroty[].Przychody</c>).</summary>
@@ -419,6 +429,7 @@ public static class DocumentLineLinks
                     SourceSymbol = r.Partia.Przyjecie.PozycjaDokumentu.Dokument.Symbol,
                     SourceNumber = r.Partia.Przyjecie.PozycjaDokumentu.Dokument.NumerWewnetrzny.PelnaSygnatura,
                     SourceBranch = r.Partia.Przyjecie.PozycjaDokumentu.Dokument.MiejsceWprowadzenia.Symbol,
+                    SourceHasUnit = r.Partia.Przyjecie.PozycjaDokumentu.Dokument.MiejsceWprowadzeniaId != null,
                     SourceCancelled = (bool?)r.Partia.Przyjecie.PozycjaDokumentu.Dokument.StatusDokumentu.Uniewazniony,
                     SourceDocumentType = (int?)r.Partia.Przyjecie.PozycjaDokumentu.Dokument.Konfiguracja.TypDokumentu,
                 }))
@@ -433,6 +444,6 @@ public static class DocumentLineLinks
                     r.LotId,
                     r.LotNumber,
                     r.FromReturn,
-                    Rules.Ref(r.SourceLineId, r.SourceDocumentId, r.SourceSymbol, r.SourceNumber, r.SourceBranch, r.SourceCancelled, r.SourceDocumentType)))
+                    Rules.Ref(r.SourceLineId, r.SourceDocumentId, r.SourceSymbol, r.SourceNumber, r.SourceBranch, r.SourceCancelled, r.SourceDocumentType, r.SourceHasUnit)))
                 .ToList();
 }

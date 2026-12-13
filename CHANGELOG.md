@@ -41,6 +41,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   then one year-end's full list against Nexo's "Remanent na dzień" export, quantity exact and value within 0.01 zł
   per product) and the [unverified] list:
   `docs/stock-history.md`.
+### Security (2026-12-13) - branch scope of document reads
+- Deploy precondition met: the owner confirmed that WolfFire's API key is granted DMs and IT. WolfFire
+  (`SyncDocumentDetailsFromNexoJob`) takes a 404 on `GET /api/documents/{id}` for a deleted document and cancels its
+  copy of the document when a 404 comes again 20 h or more later (COD-950/COD-965), so a key limited to fewer branches
+  than WolfFire's documents would cancel them in WolfFire. Shipped in #122, taken out by #124 before this confirmation.
+- `GET /api/documents/{id}` and `GET /api/documents/{id}/associations` see only the API key's branches: a document outside
+  them answers 404 with the text of a missing one (`Document {id}: not found, or not in a branch this API key was
+  granted.`, now also for a missing document; it was `Document with ID {id} not found`). A linked document outside them
+  is left out of `relatedDocuments` and of the associations list, and `message` says how many were; a correction of a
+  document outside them keeps `correction` without the original's id and number.
+- `GET /api/inventory/lot-trace`: for a key limited to branches, a document of another branch keeps its place, type and
+  quantities but not its number ("WZ in a branch this API key was not granted"), as `line-links` answers it.
+- A document without a unit (`MiejsceWprowadzeniaId` null) belongs to no branch: these reads show it to every key. A
+  document whose unit has no symbol, or whose unit cannot be read, stays hidden from a limited key. The writes still
+  answer a document without a unit 404 for a key limited to branches. A key without branches sees everything, as before,
+  with no extra query.
+- `GET /api/documents/{id}/line-links` follows the same rule: the document asked for and every linked document without a
+  unit are read whole by a limited key (they were hidden, `accessible: false`, and the document asked for answered 404);
+  a unit without a symbol stays closed.
+- `GET /api/documents/{id}/associations` is whole or not answered: a related or realizing document that cannot be
+  mapped, or one read without its id, answers 500 "Associations could not be read; nothing reliable to list." with the
+  cause in `errors` (it was logged and left out of a 200). WolfFire (`SyncOrderLinksFromNexoJob`) takes a 200 as the
+  complete list and deletes every link missing from it; after a 5xx it keeps the links and retries. A failure to read
+  the associations (`Skojarzenie`) answers the same 500, and a 500 now carries that message instead of "Error getting
+  document associations".
 
 ### Fixed (2026-12-13) - gate-B follow-ups for FZ-from-PZ, purchase corrections, line links and number reservation
 - Breaking for error handling: a reserved number is no longer given back when `Zapisz()` throws. `POST
