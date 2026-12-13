@@ -1181,6 +1181,59 @@ curl -X PUT http://localhost:5000/api/documents/120001/party \
   (`docs/BRIDGE-EDIT-CAPABILITIES.md`, 3.2).
 - Klient sprawdza `GET /api/documents/capabilities` → `documentPartyRoles`, `documentPartyFields`.
 
+### Unieważnienie i usunięcie dokumentu (`cancel`, `DELETE`)
+
+`POST /api/documents/{id}/cancel` unieważnia zapisany dokument: nexo nadaje mu status unieważniający jego typu
+(`StatusDokumentu.Uniewazniony`), cofa skutek magazynowy i rezerwacje tak, jak mówi ten status, a dokument **zachowuje
+numer**. `DELETE /api/documents/{id}` usuwa dokument razem ze skutkiem magazynowym, a nexo oddaje numer do licznika.
+Zawsze jeden dokument: dokument powiązany z czymkolwiek (FS↔WZ, FZ↔PZ, korekty, skojarzenia) jest odrzucany, nic nie jest
+unieważniane ani usuwane „przy okazji”.
+
+| Dokument | `cancel` | `DELETE` |
+|---|---|---|
+| FS | tak (tylko przed KSeF) | **nie**: wystawiona faktura zostaje jako zapis VAT/JPK; unieważnij albo skoryguj |
+| FZ | tak | tak |
+| PZ | tak | tak, gdy z jej dostaw nic nie wydano ani nie zarezerwowano |
+| WZ | tak | tak (towar wraca do partii) |
+| korekty, PA, ZW, inne | nie | nie |
+
+```bash
+# próba: nic nie zapisuje, pokazuje skutek magazynowy i los numeru
+curl -X DELETE http://localhost:5000/api/documents/130001 \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer your-api-key" \
+  -d '{ "expectedNumber": "PZ 12/12/2026", "validateOnly": true }'
+
+# zapis
+curl -X POST http://localhost:5000/api/documents/130001/cancel \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer your-api-key" \
+  -d '{ "expectedNumber": "PZ 12/12/2026", "expectedGrossTotal": 1230.00, "reason": "zdublowane przyjęcie" }'
+```
+
+- Body (JSON, także przy `DELETE`): `expectedNumber` i `expectedGrossTotal` (brutto po rabacie, do grosza) są wymagane do
+  zapisu; inny numer albo inna kwota → `409` (numer sprawdzany najpierw). `reason` (3–500 znaków, jedna linia) wymagany do
+  zapisu, trafia do logu i odpowiedzi. `statusId` tylko przy `cancel`, gdy nexo ma kilka statusów unieważniających dla
+  typu (lista w odmowie). Nieznane pola → `400`.
+- Odmowa `400`, nic nie jest zapisane, wszystkie powody naraz: inny symbol; dokument już unieważniony; numer KSeF, status
+  KSeF inny niż `DoWyslaniaNieWygenerowano`, `NieDotyczy`, `NiePodlegaWysylce`, e-Faktura (także usunięta lub powiązana),
+  forma offline; rozrachunek rozliczony (całkiem lub częściowo) albo powiązany z czymkolwiek; płatność nieodroczona albo
+  z dokumentem finansowym; dokument w księgowaniu lub zaksięgowany (`StatusKsiegowy` 3–5) albo wysłany do biura
+  rachunkowego; którakolwiek data w okresie zablokowanym (Subiekt **lub** księgowość); wyeksportowany JPK_V7 obejmujący
+  FS/FZ; korekty, korekty kosztów; dokumenty powiązane w którąkolwiek stronę (lista w `linkedDocuments`); wydania lub
+  rezerwacje z dostaw dokumentu; brak statusu unieważniającego dla typu; każda odmowa nexo (`MoznaUsunac`,
+  `MoznaZapisac`). Nieczytelny którykolwiek z tych faktów → odmowa.
+- `validateOnly: true` → `200`: nexo unieważnia albo usuwa dokument we własnej kopii, waliduje, a kopia jest porzucana.
+  Odpowiedź: `numberEffect` (numer zostaje albo wraca do licznika), `stockEffects`, `stockEffectBefore`/`stockEffectAfter`,
+  `statusAfter` (przy `cancel`), `settlements`, `nexoMessages`, `warnings`.
+- Po zapisie odczyt z bazy: `cancel` → status unieważniający, ten sam numer, skutek magazynowy jak zaplanował nexo;
+  `DELETE` → dokumentu nie ma. Coś innego → `500` z `notKept` i id dokumentu. Rozrachunek, który został po zapisie, daje
+  ostrzeżenie.
+- Pierwsze użycie: dokument testowy, najpierw `validateOnly`, człowiek czyta odpowiedź i sprawdza w Subiekcie, potem jeden
+  zapis i `GET` (`docs/BRIDGE-EDIT-CAPABILITIES.md`, 3.4).
+- Klient sprawdza `GET /api/documents/capabilities` → `documentRemoval`, `documentRemovalFields`. `PATCH` ze statusem
+  unieważniającym dalej odmawia i wskazuje ten endpoint.
+
 ### Faktura zakupu do PZ (`purchase-invoice/from-receipts`)
 
 `POST /api/documents/purchase-invoice/from-receipts` tworzy fakturę zakupu (FZ), która realizuje zapisane PZ jednego

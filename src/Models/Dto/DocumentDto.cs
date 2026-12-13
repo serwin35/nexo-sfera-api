@@ -497,6 +497,17 @@ public class DocumentCapabilitiesDto
     public IReadOnlyList<string> DocumentPartyFields { get; set; } = Array.Empty<string>();
 
     /// <summary>
+    /// The document symbols <c>POST /api/documents/{id}/cancel</c> (<c>cancel</c>) and <c>DELETE /api/documents/{id}</c>
+    /// (<c>delete</c>) take, e.g. <c>cancel: [FS, FZ, PZ, WZ]</c>. A bridge without the entry has neither endpoint (404 or
+    /// 405).
+    /// </summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<string>> DocumentRemoval { get; set; } =
+        new Dictionary<string, IReadOnlyList<string>>();
+
+    /// <summary>The body fields both endpoints apply (<c>statusId</c> only on cancel).</summary>
+    public IReadOnlyList<string> DocumentRemovalFields { get; set; } = Array.Empty<string>();
+
+    /// <summary>
     /// Endpoints, relative to <c>/api/documents</c>, that apply <c>invoiceForm</c> (paper / KSeF form of an invoice).
     /// </summary>
     public IReadOnlyList<string> InvoiceForm { get; set; } = Array.Empty<string>();
