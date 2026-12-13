@@ -71,6 +71,10 @@ public sealed class SaveThrewException : Exception
     private const string Logged = "Zapisz() threw; the details are in the bridge log.";
     private const string ReadmeSection = "README: \"Numer, gdy Zapisz() rzuci wyjątek\"";
 
+    // The manual way to free a reservation nothing confirmed: the session-delete trigger drops it (IL/SQL).
+    private const string FreeByReconnect =
+        "POST /api/health/reconnect with this key or a graceful restart (never a kill), then send the same request again";
+
     /// <summary>What the database says about the document after the throw.</summary>
     public enum Outcome
     {
@@ -157,17 +161,18 @@ public sealed class SaveThrewException : Exception
                     number, null, Prepend($"number: {number} (given back)", rest), inner)
                 : new SaveThrewException(Outcome.NotSaved,
                     $"Saving {what} threw and Nexo holds no document numbered {number}: not saved. Giving the number back " +
-                    $"failed, so Nexo refuses it as taken until it is freed ({ReadmeSection}).",
+                    $"failed, so Nexo refuses it as taken until the bridge's session ends: {FreeByReconnect} ({ReadmeSection}).",
                     number, null, Prepend($"number: {number} (still reserved)", rest), inner);
         }
 
-        var why = matches == null
-            ? "the database could not be read afterwards"
-            : $"documents {string.Join(", ", matches.OrderBy(i => i))} hold {number}";
-        return new SaveThrewException(Outcome.Unknown,
-            $"Saving {what} threw and {why}: the outcome is unknown, it may be saved as {number}. Check GET " +
-            $"/api/documents/by-number/{Uri.EscapeDataString(number)} before retrying; the number is kept ({ReadmeSection}).",
-            number, null, Prepend($"number: {number} (kept)", rest), inner);
+        var byNumber = $"GET /api/documents/by-number/{Uri.EscapeDataString(number)}";
+        var message = matches == null
+            ? $"Saving {what} threw and the database did not show for sure whether it was saved: the outcome is unknown, " +
+              $"it may be saved as {number}, and the number is kept. Check {byNumber}: found, it is saved; not found, free " +
+              $"the number with {FreeByReconnect} ({ReadmeSection})."
+            : $"Saving {what} threw and documents {string.Join(", ", matches.OrderBy(i => i))} hold {number}: the outcome " +
+              $"is unknown. Check them ({byNumber}) before retrying; the number is kept.";
+        return new SaveThrewException(Outcome.Unknown, message, number, null, Prepend($"number: {number} (kept)", rest), inner);
     }
 
     private static List<string> Prepend(string first, IEnumerable<string> rest)

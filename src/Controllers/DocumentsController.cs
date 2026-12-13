@@ -2590,7 +2590,7 @@ public class DocumentsController : ControllerBase
                     // Zapisz() returns false: a throw leaves the outcome unknown.
                     object? saveResult = null;
                     Exception? saveException = null;
-                    var saveTarget = SavedNumberLookup.Of((object)dane);
+                    var saveTarget = SavedNumberLookup.Of((object)dane, (object)faktura);
                     explicitNumber.MarkSaveAttempted();
                     try
                     {
@@ -2894,7 +2894,7 @@ public class DocumentsController : ControllerBase
                             // A fresh read for the stated number decides: saved (its id), not saved (number given back) or unknown.
                             throw SaveThrewException.Resolve("the sales invoice", explicitNumber.NumberBeforeSave,
                                 SavedNumberLookup.Find(_sferaService.GetSfera(), SavedNumberLookup.Set.Documents,
-                                    explicitNumber.NumberBeforeSave, saveTarget, _logger),
+                                    explicitNumber.NumberBeforeSave, saveTarget.After((object)dane), _logger),
                                 explicitNumber.ReleaseAfterFailedSave, errors ?? new List<string>(), saveException);
                         }
 
@@ -3086,7 +3086,7 @@ public class DocumentsController : ControllerBase
                     }
 
                     bool isSaved;
-                    var saveTarget = SavedNumberLookup.Of((object)zamowienie.Dokument);
+                    var saveTarget = SavedNumberLookup.Of((object)zamowienie.Dokument, (object)zamowienie);
                     reservation.SaveAttempted();
                     try
                     {
@@ -3097,7 +3097,7 @@ public class DocumentsController : ControllerBase
                         // The commit may have happened: a fresh read for the reserved number decides (500 either way).
                         _logger.LogError(saveEx, "Saving the customer order threw; resolving the outcome for number {Number}", reservedNumber ?? "none reserved");
                         throw SaveThrewException.Resolve("the customer order", reservedNumber,
-                            SavedNumberLookup.Find(_sferaService.GetSfera(), SavedNumberLookup.Set.CustomerOrders, reservedNumber, saveTarget, _logger),
+                            SavedNumberLookup.Find(_sferaService.GetSfera(), SavedNumberLookup.Set.CustomerOrders, reservedNumber, saveTarget.After((object)zamowienie.Dokument), _logger),
                             reservation.ReleaseAfterFailedSave, Array.Empty<string>(), saveEx);
                     }
 
@@ -3300,7 +3300,7 @@ public class DocumentsController : ControllerBase
                     }
 
                     bool isSaved;
-                    var saveTarget = SavedNumberLookup.Of((object)faktura.Dokument);
+                    var saveTarget = SavedNumberLookup.Of((object)faktura.Dokument, (object)faktura);
                     reservation.SaveAttempted();
                     try
                     {
@@ -3311,7 +3311,7 @@ public class DocumentsController : ControllerBase
                         // The commit may have happened: a fresh read for the reserved number decides (500 either way).
                         _logger.LogError(saveEx, "Saving the purchase invoice threw; resolving the outcome for number {Number}", reservedNumber ?? "none reserved");
                         throw SaveThrewException.Resolve("the purchase invoice", reservedNumber,
-                            SavedNumberLookup.Find(_sferaService.GetSfera(), SavedNumberLookup.Set.Documents, reservedNumber, saveTarget, _logger),
+                            SavedNumberLookup.Find(_sferaService.GetSfera(), SavedNumberLookup.Set.Documents, reservedNumber, saveTarget.After((object)faktura.Dokument), _logger),
                             reservation.ReleaseAfterFailedSave, Array.Empty<string>(), saveEx);
                     }
 
@@ -4171,7 +4171,7 @@ public class DocumentsController : ControllerBase
                 bool saveResult = false;
                 Exception? saveException = null;
                 // From here a stated number is kept unless Zapisz() returns false: a throw is resolved from the database.
-                var saveTarget = SavedNumberLookup.Of((object)dane);
+                var saveTarget = SavedNumberLookup.Of((object)dane, (object)paragon);
                 explicitNumber.MarkSaveAttempted();
                 try
                 {
@@ -4254,7 +4254,7 @@ public class DocumentsController : ControllerBase
                     // A fresh read for the stated number decides: saved (its id), not saved (number given back) or unknown.
                     throw SaveThrewException.Resolve("the receipt", explicitNumber.NumberBeforeSave,
                         SavedNumberLookup.Find(_sferaService.GetSfera(), SavedNumberLookup.Set.Documents,
-                            explicitNumber.NumberBeforeSave, saveTarget, _logger),
+                            explicitNumber.NumberBeforeSave, saveTarget.After((object)dane), _logger),
                         explicitNumber.ReleaseAfterFailedSave, saveErrors, saveException);
                 }
 

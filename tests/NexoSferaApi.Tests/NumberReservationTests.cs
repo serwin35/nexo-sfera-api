@@ -182,7 +182,9 @@ public sealed class NumberReservationTests
         Assert.False(threw.Saved);
         Assert.Equal(
             "Saving the receipt threw and Nexo holds no document numbered PA 2024/06/7: not saved. Giving the number back " +
-            "failed, so Nexo refuses it as taken until it is freed (README: \"Numer, gdy Zapisz() rzuci wyjątek\").",
+            "failed, so Nexo refuses it as taken until the bridge's session ends: POST /api/health/reconnect with this key " +
+            "or a graceful restart (never a kill), then send the same request again (README: \"Numer, gdy Zapisz() rzuci " +
+            "wyjątek\").",
             threw.Message);
         Assert.Equal("number: PA 2024/06/7 (still reserved)", threw.Errors[0]);
     }
@@ -198,9 +200,10 @@ public sealed class NumberReservationTests
         Assert.Null(threw.Saved);
         Assert.Equal(0, released);
         Assert.Equal(
-            "Saving the sales invoice threw and the database could not be read afterwards: the outcome is unknown, it may " +
-            "be saved as FS 2024/06/24. Check GET /api/documents/by-number/FS%202024%2F06%2F24 before retrying; the number " +
-            "is kept (README: \"Numer, gdy Zapisz() rzuci wyjątek\").",
+            "Saving the sales invoice threw and the database did not show for sure whether it was saved: the outcome is unknown, it may " +
+            "be saved as FS 2024/06/24, and the number is kept. Check GET /api/documents/by-number/FS%202024%2F06%2F24: " +
+            "found, it is saved; not found, free the number with POST /api/health/reconnect with this key or a graceful " +
+            "restart (never a kill), then send the same request again (README: \"Numer, gdy Zapisz() rzuci wyjątek\").",
             threw.Message);
         Assert.Equal(new[] { "number: FS 2024/06/24 (kept)", "Zapisz() threw; the details are in the bridge log." }, threw.Errors);
     }
@@ -215,7 +218,10 @@ public sealed class NumberReservationTests
         Assert.Equal(SaveThrewException.Outcome.Unknown, threw.Result);
         Assert.Null(threw.Saved);
         Assert.Equal(0, released);
-        Assert.Contains("documents 7, 9 hold ZK 2024/06/5", threw.Message);
+        Assert.Equal(
+            "Saving the customer order threw and documents 7, 9 hold ZK 2024/06/5: the outcome is unknown. Check them " +
+            "(GET /api/documents/by-number/ZK%202024%2F06%2F5) before retrying; the number is kept.",
+            threw.Message);
     }
 
     [Fact]

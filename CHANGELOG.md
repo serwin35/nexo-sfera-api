@@ -9,18 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (2026-12-13) - resolve the outcome of a throwing `Zapisz()` instead of keeping the number
 - `POST /api/documents/sales-invoice` and `receipt` (`documentNumber`), `customer-order` and `purchase-invoice`
-  (`reserveNumber`): when `Zapisz()` throws, the bridge now reads the database afresh for a document with the reserved
-  full number (`NumerWewnetrzny.PelnaSygnatura`, the same symbol and branch). One found: 500 with `saved: true`, "Saving
+  (`reserveNumber`): when `Zapisz()` throws, the bridge now reads the database afresh for a document holding the reserved
+  number: by full number (`NumerWewnetrzny.PelnaSygnatura`, the same symbol and branch), by the document's in-memory id,
+  and by numbering counter and sequence number (`IdLicznika`, `Numer`, the extension). One found: 500 with `saved: true`, "Saving
   the ... threw, but Nexo holds it as FS 2024/06/24 (id 120731): saved, not as confirmed. Check it with GET
-  /api/documents/120731; do not send it again.", `documentId: 120731 (FS 2024/06/24)` first in `errors`. None found: the
-  number is given back through the same reservation (`ZwolnijNumer`) and the answer is 500 with `saved: false`, "...
+  /api/documents/120731; do not send it again.", `documentId: 120731 (FS 2024/06/24)` first in `errors`. None found by
+  all three reads: the number is given back through the same reservation (`ZwolnijNumer`) and the answer is 500 with `saved: false`, "...
   not saved. The number was given back; sending the request again is safe." (`number: ... (given back)`); when giving it
-  back fails, `saved: false` and the number stays taken (`number: ... (still reserved)`). Only when the read fails, finds
-  more than one document, or no number was reserved is the outcome unknown: 500 without `saved`, the number kept (as
-  before). A reservation is its own committed row in Nexo (`ZrodloNumerow.Zarezerwuj`, IL), so a number kept after a
+  back fails, `saved: false` and the number stays taken (`number: ... (still reserved)`). When a read fails or cannot
+  run (unknown branch, counter or sequence), more than one document holds the number, or no number was reserved, the
+  outcome is unknown: 500 without `saved`, the number kept (as before). A reservation is its own committed row in Nexo (`ZrodloNumerow.Zarezerwuj`, IL), so a number kept after a
   throw before the commit refused every retry with "Żądany numer N jest już zajęty" until the bridge's session closed.
-  README: "Numer, gdy Zapisz() rzuci wyjątek" says how to free a number that stays reserved (`POST /api/health/reconnect`
-  or a graceful restart; that this frees it is read from IL/SQL, not observed on a database).
+  The unknown and "still reserved" answers name the manual recovery: by-number found = saved; absent → `POST
+  /api/health/reconnect` with that key or a graceful restart (never a kill), then the same request again. Ending the
+  bridge's session deletes its unconfirmed reservations (`mox.tr_InsteadOfDeleteApplicationSession`) and never a saved
+  document's number (`ZatwierdzRezerwacje` confirms it in the document's transaction); read from IL/SQL, not observed on
+  a database. README: "Numer, gdy Zapisz() rzuci wyjątek".
 - `POST /api/documents/purchase-invoice/from-receipts`: an extra document in the saved FZ's `DokumentyRealizowane` is
   `notKept` only when it is a receipt by type (PZ `TypDokumentu.PrzyjecieZewnetrzne` or KPZ) or its type cannot be read;
   another type (the ZD behind a PZ) is a warning with 201, naming its id and symbol.
