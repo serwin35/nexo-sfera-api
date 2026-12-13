@@ -1202,7 +1202,7 @@ public static class DocumentPartyRules
 
     private static string Card(int? id) => id is int value ? $"contractor {value}" : "empty";
 
-    private static string Describe(LinkedDocument document) =>
+    internal static string Describe(LinkedDocument document) =>
         $"{document.Number ?? document.Symbol ?? "document"} (id {document.Id}, {document.Relation})";
 
     private static string Describe(Line line) =>

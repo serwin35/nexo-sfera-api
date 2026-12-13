@@ -203,7 +203,7 @@ public static class DocumentHeaderRules
     /// Whether the document may take status <paramref name="requestedId"/>, from its current status
     /// (<paramref name="current"/>, read on the opened copy). Empty when allowed, including when it already has it. Refused:
     /// an unknown status, a status of other document types (<c>TypyDokumentow</c> without the document's
-    /// <c>TypDokumentu</c>), a cancel status (<c>Uniewazniony</c>: cancelling gets its own guarded endpoint), a status change
+    /// <c>TypDokumentu</c>), a cancel status (<c>Uniewazniony</c>: cancelling has its own guarded endpoint, <c>POST {id}/cancel</c>), a status change
     /// on a cancelled document, and a status that differs from the current one in anything but its name, symbol,
     /// description or order (<see cref="BehaviourDifferences"/>): stock effect, reservations, automatic documents, closing,
     /// editing, acceptance and the statuses it gives linked documents each change what Nexo does with the document.
@@ -236,7 +236,7 @@ public static class DocumentHeaderRules
 
         if (target.Cancels)
         {
-            errors.Add($"{label} cancels the document (StatusDokumentu.Uniewazniony); PATCH does not cancel documents.");
+            errors.Add($"{label} cancels the document (StatusDokumentu.Uniewazniony); PATCH does not cancel documents; use POST /api/documents/{{id}}/cancel.");
         }
 
         if (current == null)

@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-13) - cancel and delete a document (`POST /api/documents/{id}/cancel`, `DELETE /api/documents/{id}`)
+- Typed (`DocumentRemovalWriter`, `DocumentRemovalRules`), one document per request, no cascades. Cancel: FS, FZ, PZ, WZ,
+  with the cancel status of the document's type (`StatusDokumentu.Uniewazniony` whose `TypyDokumentow` holds its
+  `Konfiguracja.TypDokumentu`; `statusId` when Nexo has several), set on Nexo's copy so Nexo's own status handlers run;
+  the number stays. Delete: FZ, PZ, WZ (an issued FS is cancelled, not deleted), through Nexo's `MoznaUsunac` and
+  `Delete()` on the copy (`IPrzyjecieZewnetrzne.Usun(UsuwaniePlatnosci)`, `IWydanieZewnetrzne.Usun(UsuwaniePlatnosci)`,
+  `IBusinessObject.Delete()` for an FZ), then one `Zapisz()`; Nexo gives the number back to its counter.
+- Body (both): `expectedNumber`, `expectedGrossTotal` and `reason` required to save (409 on a different number or total,
+  the number first), `statusId` (cancel only), `validateOnly` (Nexo cancels or deletes its copy, nothing saved); unknown
+  fields refused.
+- Refused (400, every reason at once): KSeF (number, status outside the #120 allowlist, e-invoices, offline form),
+  settled or tied settlements, payments not deferred or with a finance document, booked (`StatusKsiegowy` 3–5) or sent
+  to the accounting office, any date in a locked period (Subiekt or accounting), an exported JPK_V7 covering an FS/FZ,
+  corrections, cost corrections, linked documents either way (also on Nexo's copy), issues or reservations from the
+  document's lots, already cancelled, other symbols; anything unreadable refuses. Branch scope: 404 as for a missing
+  document.
+- Read back in SQL after the save: cancel → cancel status, same number, the stock effect Nexo planned; delete → gone;
+  otherwise 500 with `notKept` and the id. Settlements left after the save are reported as warnings.
+- Capabilities: `documentRemoval` (`cancel`/`delete` → symbols), `documentRemovalFields`.
+- `PATCH /api/documents/{id}` still refuses a cancel status; its message now names `POST /api/documents/{id}/cancel`.
+
 ### Fixed (2026-12-10) - product model, group, kind and linked cards through typed members (COD-1261)
 - `GET /api/products/{id}`, `/by-symbol`, `/by-ean`, `POST /api/products` and `PUT /api/products/{id}` read the model,
   group, kind, custom flag, fund and linked cards only through the typed navigations (`Asortyment.Model`, `Grupa`,
