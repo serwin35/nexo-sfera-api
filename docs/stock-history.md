@@ -27,6 +27,8 @@ GET /api/inventory/stock-history?date=2025-12-31&warehouse=MG&productSymbol=DMSU
 - `page`, `pageSize` (domyślnie 1, 1000; najwyżej 20000): karty po symbolu (porządek porządkowy, bez kultury), potem
   po id.
 - `onlyNonZero=true`: bez kart ze stanem 0.
+- `groupBy=documentSymbol` i opcjonalnie `from=yyyy-MM-dd`: rozbicie ruchu na rodzaje dokumentów (niżej). `from` bez
+  `groupBy` to 400, bo `from` ogranicza tylko rozbicie.
 
 Każda pozycja (`items[]`): `productId`, `productSymbol`, `productName`, `unit`, `receivedQuantity`, `issuedQuantity`,
 `stockQuantity` = przyjęte − wydane, `receivedValue`, `issuedCost`, `stockValue` = wartość przyjęć − koszt wydań,
@@ -92,6 +94,40 @@ Różnice mostu wobec raportu:
 | „Uwzględnij rezerwacje dostaw” | opcja | nie (rezerwacja to nie ruch) |
 | Towary w drodze (MM) | opcja | nie (towar na magazynie, jak domyślnie) |
 
+## Rozbicie na dokumenty (`groupBy=documentSymbol`)
+
+```
+GET /api/inventory/stock-history?date=2025-12-31&warehouse=MG&groupBy=documentSymbol&from=2025-01-01&onlyNonZero=true&pageSize=20000
+```
+
+Po co: wyjaśnić różnicę z ILUO rodzajem dokumentu (PZ, WZ, MM, korekty…) bez pobierania tysięcy dokumentów.
+
+- Stan (`stockQuantity`, wartości) liczy się zawsze od pierwszego ruchu. Rozbicie obejmuje ruch z datą od `from`
+  (domyślnie od pierwszego ruchu) do końca `date`, z tymi samymi regułami (tylko wydania, bez anulowanych dokumentów).
+- Każda pozycja dostaje `periodReceivedQuantity`, `periodIssuedQuantity` (ruch w okresie liczony bez dokumentów),
+  `byDocumentSymbol[]` = `{documentSymbol, receivedQuantity, issuedQuantity, receiptRows, issueRows}` i
+  `breakdownAddsUp`. `totals` dostają to samo zsumowane po wszystkich kartach (`totals.byDocumentSymbol`,
+  `productsWithUnreliableBreakdown`). Nagłówek: `groupBy`, `breakdownFrom`.
+- `documentSymbol` to `Dokument.Symbol`, „symbol pobrany z wbudowanej konfiguracji dokumentu” [doc]; dokument z
+  własnej konfiguracji ma swój symbol w `SymbolRzeczywisty`, którego most tu nie używa.
+- Dokument ruchu to dokument pozycji, która go trzyma:
+  - przychód ze zwrotu (`Przychod.Zwrot` ustawione): pozycja zwrotu, `Zwrot.PozycjaDokumentu`
+    (`Zwroty.PozycjaDokumentuId`, wiele do jednego, bez duplikatów) [doc, meta]; zwrot idzie więc do swojej korekty
+    (np. KWZ), a nie do PZ swojej partii;
+  - inny przychód: pozycja jego dostawy, `Partia.Przyjecie.PozycjaDokumentu` (`PozycjeDokumentu.Przyjecie_Id`) [doc];
+  - rozchód: pozycja wydania, `Rozchod.Wydanie.PozycjaDokumentu` (`PozycjeDokumentu.Wydanie_Id`) [doc]. Tak samo czyta
+    wydania raport Nexo (`Pozycje[].Wydanie.Rozchody`) [IL].
+  - Przesunięcie to para dokumentów `DokumentMMW` (pozycje z wydaniem) i `DokumentMMP` [IL raportu], więc MM
+    pokaże się jako dwa symbole (jakie dokładnie: [unverified], przypuszczalnie MMW i MMP).
+- `unknown`: ruch, którego żadna pozycja dokumentu nie trzyma. Przypuszczalnie: przychody bez dostawy, wydania
+  „ruchu wewnętrznego” przy przenoszeniu rezerwacji (`Wydanie.RuchWewnetrzny`), udziały produkcyjne
+  (`UdzialyProdukcyjne.Wydanie_Id` / `Przyjecie_Id`) [unverified]. Liczba takich wierszy idzie do `warnings`.
+- Kontrola: `PozycjeDokumentu.Przyjecie_Id` i `Wydanie_Id` nie mają w dokumentacji bazy ograniczenia unikalności. Gdyby
+  dwie pozycje (np. PZ i FZ) wskazywały tę samą dostawę albo to samo wydanie, SQL zwróci ruch dwa razy. Dlatego rozbicie
+  każdej karty jest porównane z jej ruchem w okresie liczonym bez dokumentów: niezgodność daje `breakdownAddsUp: false`,
+  licznik w `totals` i ostrzeżenie z symbolami kart (do 20). Takiego rozbicia nie używać.
+- Dwa dodatkowe zapytania SQL (przychody i rozchody, każde jedno `GROUP BY` po karcie i symbolu), razem najwyżej 8.
+
 ## Wartość
 
 Jak w raporcie: koszt jednostkowy przychodu na dzień D to koszt dostawy jego partii (`Partia.Przyjecie`):
@@ -119,7 +155,7 @@ magazynu obejmuje ruch wszystkich oddziałów (to jeden stan); anulowane dokumen
 ## Zapytania, wydajność, spójność
 
 - Najwyżej 6 zapytań SQL: magazyn, karta (z `productSymbol`), trzy na ruch anulowanych dokumentów, jedno z sumami po
-  kartach (`GROUP BY`, podzapytania na rozchody i koszt dostawy). Żadna encja nie jest materializowana, nic nie jest
+  kartach (`GROUP BY`, podzapytania na rozchody i koszt dostawy); z rozbiciem na dokumenty dwa więcej. Żadna encja nie jest materializowana, nic nie jest
   zapisywane ani rezerwowane.
 - Każda strona liczy wszystko od nowa (sumy i porządek wymagają wszystkich kart), więc do porównania: `onlyNonZero=true`
   i duże `pageSize`.
@@ -145,8 +181,12 @@ Zanim użyjesz dat historycznych:
    dokumentów z nagłówka. Każda inna różnica: stop, nie używać dat historycznych, zgłosić.
 3. **Raport Nexo** „Remanent na dzień” (magazyn MG, towary na magazynie, bez rezerwacji dostaw) na jeden koniec roku dla
    2–3 tych kart: ilość i wartość mają się zgadzać (wartość do groszy).
-4. Dopiero potem 2021-12-31 … 2025-12-31. Przy każdym roku czytaj `warnings` (godzina w datach, anulowane dokumenty,
-   ujemne stany, przychody bez dostawy).
+4. Rozbicie: `groupBy=documentSymbol&from=<1 stycznia>` dla dzisiejszej daty. `totals.productsWithUnreliableBreakdown`
+   ma być 0; sprawdź, jakie symbole wyszły (zwłaszcza MM i korekty) i ile wierszy jest w `unknown`. Dla jednej karty z
+   MM porównaj z listą jej dokumentów w Subiekcie.
+5. Dopiero potem 2021-12-31 … 2025-12-31 (rozbicie z `from` = 1 stycznia danego roku). Przy każdym roku czytaj
+   `warnings` (godzina w datach, anulowane dokumenty, ujemne stany, przychody bez dostawy, `unknown`, rozbicie, które
+   się nie sumuje).
 
 ## Niezweryfikowane
 
@@ -161,3 +201,5 @@ Zanim użyjesz dat historycznych:
 - Skala dzielenia `decimal` w SQL wobec raportu (różnice rzędu groszy na wartości).
 - Czy `StanyMagazynowe.IloscDostepna` pomniejsza rezerwacje dostaw.
 - Teza z briefu, że `IloscDostepna(D)` ogranicza datą tylko przychody.
+- Rozbicie: czy któraś dostawa albo wydanie ma dwie pozycje dokumentu (kontrola `breakdownAddsUp` to wychwyci), jakie
+  symbole mają dokumenty MM i co trafia do `unknown`.

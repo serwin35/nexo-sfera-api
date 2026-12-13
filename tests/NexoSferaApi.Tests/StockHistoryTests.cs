@@ -101,7 +101,7 @@ public sealed class StockHistoryTests
     [Fact]
     public void ARequestNamesEveryProblemAtOnce()
     {
-        var errors = Rules.CheckRequest("2025-12-32", "MG", null, 0, 0, false, out var request);
+        var errors = Rules.CheckRequest("2025-12-32", "MG", null, 0, 0, false, null, null, out var request);
 
         Assert.Null(request);
         Assert.Equal(new[]
@@ -110,21 +110,21 @@ public sealed class StockHistoryTests
             "page must be at least 1",
             $"pageSize must be between 1 and {Rules.MaxPageSize}",
         }, errors);
-        Assert.Equal("date is required as yyyy-MM-dd", Assert.Single(Rules.CheckRequest(null, null, null, 1, 10, false, out _)));
-        Assert.Equal("page is past any warehouse's last product", Assert.Single(Rules.CheckRequest("2025-12-31", null, null, int.MaxValue, 20000, false, out _)));
-        Assert.Equal("date must be before 9999-12-31", Assert.Single(Rules.CheckRequest("9999-12-31", null, null, 1, 10, false, out _)));
-        Assert.Single(Rules.CheckRequest("2025-12-31", null, null, 1, Rules.MaxPageSize + 1, false, out _));
+        Assert.Equal("date is required as yyyy-MM-dd", Assert.Single(Rules.CheckRequest(null, null, null, 1, 10, false, null, null, out _)));
+        Assert.Equal("page is past any warehouse's last product", Assert.Single(Rules.CheckRequest("2025-12-31", null, null, int.MaxValue, 20000, false, null, null, out _)));
+        Assert.Equal("date must be before 9999-12-31", Assert.Single(Rules.CheckRequest("9999-12-31", null, null, 1, 10, false, null, null, out _)));
+        Assert.Single(Rules.CheckRequest("2025-12-31", null, null, 1, Rules.MaxPageSize + 1, false, null, null, out _));
     }
 
     [Fact]
     public void AValidRequestDefaultsTheWarehouseAndTrims()
     {
-        Assert.Empty(Rules.CheckRequest("2025-12-31", "  ", "   ", 2, 500, true, out var request));
+        Assert.Empty(Rules.CheckRequest("2025-12-31", "  ", "   ", 2, 500, true, null, null, out var request));
 
         Assert.Equal(new Rules.Request(Day, "MG", null, 2, 500, true), request);
         Assert.Equal(new DateTime(2026, 1, 1), request!.Before);
 
-        Rules.CheckRequest("2024-06-11", " MG2 ", " DMSUDKP03820_10 ", 1, Rules.DefaultPageSize, false, out request);
+        Rules.CheckRequest("2024-06-11", " MG2 ", " DMSUDKP03820_10 ", 1, Rules.DefaultPageSize, false, null, null, out request);
         Assert.Equal(new Rules.Request(new DateTime(2024, 6, 11), "MG2", "DMSUDKP03820_10", 1, 1000, false), request);
     }
 
@@ -374,6 +374,152 @@ public sealed class StockHistoryTests
         Assert.False(Rules.WarehouseVisible(new[] { "IT" }, new[] { "DMs" }));
         Assert.False(Rules.WarehouseVisible(new[] { "IT" }, new string?[] { null, "" }));
         Assert.Equal("Warehouse 'MG': not found, or not in a branch this API key was granted.", Rules.WarehouseNotAccessible("MG"));
+    }
+
+    [Fact]
+    public void TheBreakdownNeedsAKnownGroupByAndAFromInsideTheRange()
+    {
+        Assert.Equal(new[] { "groupBy must be documentSymbol", "from must be a day as yyyy-MM-dd" },
+            Rules.CheckRequest("2025-12-31", null, null, 1, 10, false, "2025-13-01", "type", out _));
+        Assert.Equal("from must not be after date",
+            Assert.Single(Rules.CheckRequest("2025-12-31", null, null, 1, 10, false, "2026-01-01", "documentSymbol", out _)));
+        Assert.Equal("from bounds the breakdown only; it needs groupBy=documentSymbol",
+            Assert.Single(Rules.CheckRequest("2025-12-31", null, null, 1, 10, false, "2025-01-01", null, out _)));
+
+        Assert.Empty(Rules.CheckRequest("2025-12-31", null, null, 1, 10, false, " 2025-01-01 ", "DocumentSymbol", out var request));
+        Assert.Equal((new DateTime(2025, 1, 1), true), (request!.From, request.ByDocumentSymbol));
+        Assert.Empty(Rules.CheckRequest("2025-12-31", null, null, 1, 10, false, null, "documentSymbol", out request));
+        Assert.Equal(((DateTime?)null, true), (request!.From, request.ByDocumentSymbol));
+    }
+
+    /// <summary>Points a single reference Nexo fills itself (the far end of a key) when it is still empty.</summary>
+    private static void Point(object entity, string property, object target)
+    {
+        var info = entity.GetType().GetProperty(property)!;
+        if (info.GetValue(entity) == null)
+        {
+            info.GetSetMethod(nonPublic: true)!.Invoke(entity, new[] { target });
+        }
+    }
+
+    private static PozycjaDokumentu LineOf(string symbol, int id)
+    {
+        var document = Document(id, symbol, $"{symbol} MG/2025/12/{id}", new StatusDokumentu { Id = 1, Nazwa = "Zwykły" });
+        var line = new PozycjaDokumentu { Id = 9000 + id };
+        Link(document.Pozycje, line);
+        Point(line, nameof(PozycjaDokumentu.Dokument), document);
+        return line;
+    }
+
+    private static void Receives(PozycjaDokumentu line, Przyjecie delivery)
+    {
+        line.Przyjecie = delivery;
+        Point(delivery, nameof(Przyjecie.PozycjaDokumentu), line);
+    }
+
+    private static void Issues(PozycjaDokumentu line, Rozchod issue)
+    {
+        line.Wydanie = issue.Wydanie;
+        Point(issue.Wydanie, nameof(Wydanie.PozycjaDokumentu), line);
+    }
+
+    [Fact]
+    public void MovementsAreBrokenDownByTheDocumentLineThatHoldsThem()
+    {
+        var shirt = Product(501, "A");
+        var bought = Delivery(10m, 100m);
+        Receives(LineOf("PZ", 1), bought);
+        var receipt = Receipt(shirt, Day.AddDays(-10), 10m, bought);
+        var moved = Delivery(4m, 40m);
+        Receives(LineOf("MMP", 2), moved);
+        var movedIn = Receipt(shirt, Day.AddDays(-3), 4m, moved);
+        var sold = Taken(receipt, Day.AddDays(-4), 3m);
+        Issues(LineOf("WZ", 3), sold);
+        var movedOut = Taken(receipt, Day.AddDays(-6), 2m);
+        Issues(LineOf("MMW", 4), movedOut);
+        var returned = Receipt(shirt, Day.AddDays(-2), 1m, bought);
+        returned.Zwrot = new Zwrot { Id = ++_nextId, Ilosc = 1m };
+        returned.RozchodZrodlowy = sold;
+        var correctionLine = LineOf("KWZ", 5);
+        Link(correctionLine.Zwroty, returned.Zwrot);
+        Point(returned.Zwrot, nameof(Zwrot.PozycjaDokumentu), correctionLine);
+        var bare = Receipt(shirt, Day.AddDays(-1), 5m, null);
+        var unlinked = Taken(receipt, Day.AddDays(-1), 1m);
+        Taken(receipt, Day.AddDays(-1), 2m, "reservation");
+        var receipts = new[] { receipt, movedIn, returned, bare }.AsQueryable();
+        var issues = new[] { receipt, movedIn, returned, bare }.SelectMany(p => p.Rozchody).AsQueryable();
+        var from = Day.AddDays(-5);
+
+        var received = StockHistory.ReceiptsByDocumentSymbol(receipts, Mg.Id, from, Before, null, None)
+            .AsEnumerable().Select(r => (r.DocumentSymbol, r.Quantity, r.Rows)).OrderBy(r => r.DocumentSymbol ?? "~", StringComparer.Ordinal).ToList();
+        var issued = StockHistory.IssuesByDocumentSymbol(issues, Mg.Id, from, Before, null, None, None)
+            .AsEnumerable().Select(r => (r.DocumentSymbol, r.Quantity, r.Rows)).OrderBy(r => r.DocumentSymbol ?? "~", StringComparer.Ordinal).ToList();
+
+        // A return goes to its own line (KWZ), not to its lot's delivery (PZ); a receipt or an issue no line holds: null.
+        Assert.Equal(new (string?, decimal, int)[] { ("KWZ", 1m, 1), ("MMP", 4m, 1), (null, 5m, 1) }, received);
+        Assert.Equal(new (string?, decimal, int)[] { ("WZ", 3m, 1), (null, 1m, 1) }, issued);
+        Assert.Equal(new string?[] { "MMP", "PZ", "KWZ", null }.OrderBy(s => s ?? "~", StringComparer.Ordinal),
+            StockHistory.ReceiptsByDocumentSymbol(receipts, Mg.Id, null, Before, null, None).AsEnumerable().Select(r => r.DocumentSymbol).OrderBy(s => s ?? "~", StringComparer.Ordinal));
+        Assert.Equal(new[] { "MMW", "WZ" },
+            StockHistory.IssuesByDocumentSymbol(issues, Mg.Id, null, Before, null, None, new List<int> { unlinked.Id }).AsEnumerable().Select(r => r.DocumentSymbol!).OrderBy(s => s, StringComparer.Ordinal));
+        Assert.Empty(StockHistory.IssuesByDocumentSymbol(issues, Mg.Id, null, Before, null, new List<int> { receipt.Id }, None));
+
+        // The period sums, counted without the documents, agree with the breakdown.
+        var row = Assert.Single(StockHistory.MovementsByProduct(receipts, Mg.Id, Before, null, None, None, from));
+        Assert.Equal((10m, 4m, 20m, 6m), (row.PeriodReceivedQuantity, row.PeriodIssuedQuantity, row.ReceivedQuantity, row.IssuedQuantity));
+        var whole = Assert.Single(Movements(new[] { receipt, movedIn, returned, bare }));
+        Assert.Equal((whole.ReceivedQuantity, whole.IssuedQuantity), (whole.PeriodReceivedQuantity, whole.PeriodIssuedQuantity));
+
+        var products = new[]
+        {
+            new Rules.ProductMovements(501, "A", "Card A", "szt.", row.ReceivedQuantity, 0m, row.IssuedQuantity, 0m, 4, 4,
+                PeriodReceivedQuantity: row.PeriodReceivedQuantity, PeriodIssuedQuantity: row.PeriodIssuedQuantity),
+        };
+        var breakdown = received.Select(r => new Rules.DocumentMovements(501, r.DocumentSymbol, r.Quantity, 0m, r.Rows, 0))
+            .Concat(issued.Select(r => new Rules.DocumentMovements(501, r.DocumentSymbol, 0m, r.Quantity, 0, r.Rows)))
+            .ToList();
+        var dto = Rules.Build(FirstPage with { From = from, ByDocumentSymbol = true }, "MG", null, products, null, Array.Empty<Rules.CancelledMovement>(), NoBranches, DateTimeOffset.UnixEpoch, breakdown);
+
+        var item = Assert.Single(dto.Items);
+        Assert.Equal(("documentSymbol", "2025-12-26"), (dto.GroupBy, dto.BreakdownFrom));
+        Assert.Equal(new[] { ("KWZ", 1m, 0m), ("MMP", 4m, 0m), ("WZ", 0m, 3m), ("unknown", 5m, 1m) },
+            item.ByDocumentSymbol!.Select(s => (s.DocumentSymbol, s.ReceivedQuantity, s.IssuedQuantity)));
+        Assert.Equal((true, 10m, 4m), (item.BreakdownAddsUp, item.PeriodReceivedQuantity, item.PeriodIssuedQuantity));
+        Assert.Equal((0, 10m), (dto.Totals.ProductsWithUnreliableBreakdown, dto.Totals.PeriodReceivedQuantity));
+        Assert.Equal("1 receipt and 1 issue rows of the period belong to no document line Nexo links (documentSymbol unknown).", Assert.Single(dto.Warnings));
+    }
+
+    [Fact]
+    public void ABreakdownThatDoesNotAddUpIsFlaggedAndNamed()
+    {
+        var products = new[]
+        {
+            new Rules.ProductMovements(1, "A", null, null, 10m, 0m, 2m, 0m, 1, 1, PeriodReceivedQuantity: 10m, PeriodIssuedQuantity: 2m),
+            new Rules.ProductMovements(2, "B", null, null, 7m, 0m, 0m, 0m, 1, 0, PeriodReceivedQuantity: 7m, PeriodIssuedQuantity: 0m),
+        };
+
+        // Product A's delivery came back with two lines (PZ and FZ): its receipt counts twice in the breakdown.
+        var breakdown = new[]
+        {
+            new Rules.DocumentMovements(1, "PZ", 10m, 0m, 1, 0),
+            new Rules.DocumentMovements(1, "FZ", 10m, 0m, 1, 0),
+            new Rules.DocumentMovements(1, "WZ", 0m, 2m, 0, 1),
+            new Rules.DocumentMovements(2, "PZ", 7m, 0m, 1, 0),
+            new Rules.DocumentMovements(3, "PZ", 99m, 0m, 1, 0),
+        };
+        var dto = Rules.Build(FirstPage with { ByDocumentSymbol = true }, "MG", null, products, null, Array.Empty<Rules.CancelledMovement>(), NoBranches, DateTimeOffset.UnixEpoch, breakdown);
+
+        Assert.Equal(new bool?[] { false, true }, dto.Items.Select(i => i.BreakdownAddsUp));
+        Assert.Null(dto.BreakdownFrom);
+        Assert.Equal(1, dto.Totals.ProductsWithUnreliableBreakdown);
+        Assert.Equal(new[] { ("FZ", 10m), ("PZ", 17m), ("WZ", 0m) }, dto.Totals.ByDocumentSymbol!.Select(s => (s.DocumentSymbol, s.ReceivedQuantity)));
+        Assert.StartsWith("1 products have a breakdown by document that does not add up", Assert.Single(dto.Warnings));
+        Assert.EndsWith("not reliable: A.", dto.Warnings[0]);
+
+        var plain = Rules.Build(FirstPage, "MG", null, products, null, Array.Empty<Rules.CancelledMovement>(), NoBranches, DateTimeOffset.UnixEpoch, breakdown);
+        Assert.Null(plain.GroupBy);
+        Assert.All(plain.Items, i => Assert.Null(i.ByDocumentSymbol));
+        Assert.Null(plain.Totals.ByDocumentSymbol);
     }
 
     [Fact]

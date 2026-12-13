@@ -40,8 +40,13 @@ public class InventoryStockHistoryController : ControllerBase
     /// (default 1000, at most 20000); <c>totals</c> and <c>warnings</c> cover every page. <c>onlyNonZero</c> drops products
     /// with stock 0. 404, one message for both: no such warehouse, or one no branch of the API key uses
     /// (<c>Magazyn.JednostkiOrganizacyjne</c>); 404 for an unknown <c>productSymbol</c>. Every page reads all products
-    /// again (at most 6 SQL queries), so ask for big pages. Before trusting a past date, compare today's answer with
-    /// <c>GET /api/inventory/stock/product/{id}</c> (README, docs/stock-history.md).
+    /// again (at most 6 SQL queries, 8 with the breakdown), so ask for big pages. Before trusting a past date, compare
+    /// today's answer with <c>GET /api/inventory/stock/product/{id}</c> (README, docs/stock-history.md).
+    /// With <c>groupBy=documentSymbol</c> each item also carries <c>byDocumentSymbol</c>: its movements dated from
+    /// <c>from</c> (default: the first movement) to the end of <c>date</c>, received and issued per type symbol of the
+    /// document line that holds each movement (<c>Dokument.Symbol</c>: PZ, WZ, MMW, MMP, KWZ…), <c>unknown</c> when Nexo
+    /// links a movement to no line; <c>breakdownAddsUp</c> false marks a product whose breakdown does not add up to its
+    /// period movements. The stock figures always count from the first movement.
     /// </remarks>
     /// <param name="date">The day, yyyy-MM-dd; the stock at its end.</param>
     /// <param name="warehouse">Warehouse symbol; MG when absent.</param>
@@ -49,6 +54,8 @@ public class InventoryStockHistoryController : ControllerBase
     /// <param name="page">1-based page of products.</param>
     /// <param name="pageSize">Products per page, 1–20000.</param>
     /// <param name="onlyNonZero">Leave out products whose stock on the day is 0.</param>
+    /// <param name="from">First day of the breakdown, yyyy-MM-dd (needs <c>groupBy</c>); the first movement when absent.</param>
+    /// <param name="groupBy"><c>documentSymbol</c>: break the period's movements down by document type symbol.</param>
     [HttpGet("stock-history")]
     [ProducesResponseType(typeof(ApiResponse<StockHistoryDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<StockHistoryDto>), StatusCodes.Status400BadRequest)]
@@ -60,9 +67,11 @@ public class InventoryStockHistoryController : ControllerBase
         [FromQuery] string? productSymbol,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = Rules.DefaultPageSize,
-        [FromQuery] bool onlyNonZero = false)
+        [FromQuery] bool onlyNonZero = false,
+        [FromQuery] string? from = null,
+        [FromQuery] string? groupBy = null)
     {
-        var invalid = Rules.CheckRequest(date, warehouse, productSymbol, page, pageSize, onlyNonZero, out var request);
+        var invalid = Rules.CheckRequest(date, warehouse, productSymbol, page, pageSize, onlyNonZero, from, groupBy, out var request);
         if (invalid.Count > 0 || request == null)
         {
             return BadRequest(ApiResponse<StockHistoryDto>.Error("Invalid stock-history request", invalid));

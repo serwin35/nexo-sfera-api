@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace NexoSferaApi.Models.Dto;
 
 /// <summary>
@@ -23,6 +25,18 @@ public class StockHistoryDto
 
     /// <summary>The rule in one sentence (what counts, what does not); the README and docs/stock-history.md detail it.</summary>
     public string Rule { get; set; } = string.Empty;
+
+    /// <summary><c>documentSymbol</c> when the items carry a breakdown by document type; absent otherwise.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? GroupBy { get; set; }
+
+    /// <summary>
+    /// With <see cref="GroupBy"/>: the first day of the breakdown, yyyy-MM-dd; null = from the first movement. The
+    /// breakdown covers movements dated from this day to the end of <see cref="Date"/>; the stock figures always count
+    /// from the first movement.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? BreakdownFrom { get; set; }
 
     /// <summary>
     /// When the figures were read from Nexo. Every page reads them again, so pages of one listing taken while documents
@@ -93,6 +107,44 @@ public class StockHistoryItemDto
 
     /// <summary>Issue rows (<c>Rozchody</c>) counted.</summary>
     public int IssueRows { get; set; }
+
+    /// <summary>With <c>groupBy</c>: quantity received in the breakdown period (receipts dated in it).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? PeriodReceivedQuantity { get; set; }
+
+    /// <summary>With <c>groupBy</c>: quantity issued in the breakdown period (issues dated in it).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? PeriodIssuedQuantity { get; set; }
+
+    /// <summary>
+    /// With <c>groupBy</c>: the period's movements by the type symbol of the document each belongs to
+    /// (<c>Dokument.Symbol</c>), <c>unknown</c> when Nexo links the movement to no document line.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<StockHistoryDocumentSymbolDto>? ByDocumentSymbol { get; set; }
+
+    /// <summary>
+    /// With <c>groupBy</c>: whether <see cref="ByDocumentSymbol"/> adds up to <see cref="PeriodReceivedQuantity"/> and
+    /// <see cref="PeriodIssuedQuantity"/>, which are counted without the documents. False: a movement came back linked to
+    /// more than one document line; that breakdown is not reliable (see the warnings).
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? BreakdownAddsUp { get; set; }
+}
+
+/// <summary>Movements of one product (or of all, in the totals) in the breakdown period, of one document type.</summary>
+public class StockHistoryDocumentSymbolDto
+{
+    /// <summary>
+    /// <c>Dokument.Symbol</c> (the symbol of Nexo's built-in configuration, e.g. PZ, WZ, MMW, MMP, KWZ) of the document
+    /// line that holds the movement; <c>unknown</c> when there is none.
+    /// </summary>
+    public string DocumentSymbol { get; set; } = string.Empty;
+
+    public decimal ReceivedQuantity { get; set; }
+    public decimal IssuedQuantity { get; set; }
+    public int ReceiptRows { get; set; }
+    public int IssueRows { get; set; }
 }
 
 /// <summary>Sums over every product of the answer.</summary>
@@ -131,6 +183,22 @@ public class StockHistoryTotalsDto
 
     /// <summary>Products whose stock on the day is below zero.</summary>
     public int ProductsWithNegativeStock { get; set; }
+
+    /// <summary>With <c>groupBy</c>: quantity received in the breakdown period, all products.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? PeriodReceivedQuantity { get; set; }
+
+    /// <summary>With <c>groupBy</c>: quantity issued in the breakdown period, all products.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? PeriodIssuedQuantity { get; set; }
+
+    /// <summary>With <c>groupBy</c>: the breakdown summed over all products (quantities of different units added up).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<StockHistoryDocumentSymbolDto>? ByDocumentSymbol { get; set; }
+
+    /// <summary>With <c>groupBy</c>: products whose breakdown does not add up (<see cref="StockHistoryItemDto.BreakdownAddsUp"/>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? ProductsWithUnreliableBreakdown { get; set; }
 }
 
 /// <summary>

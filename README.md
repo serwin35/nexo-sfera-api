@@ -1577,6 +1577,11 @@ każdej karty magazynu stan na **koniec** dnia `date`, policzony z ruchu magazyn
   `warnings` (godzina w datach ruchu, anulowane dokumenty, ujemne stany, przychody bez dostawy), `readAt`.
 - `productSymbol` zawęża do jednej karty (karta bez ruchu: zera), `page`/`pageSize` (domyślnie 1000, najwyżej 20000;
   każda strona liczy wszystko od nowa), `onlyNonZero`.
+- `groupBy=documentSymbol` (opcjonalnie `from=yyyy-MM-dd`, domyślnie od pierwszego ruchu): każda karta dostaje
+  `byDocumentSymbol[]` = przyjęte i wydane w okresie od `from` do końca `date` według symbolu dokumentu, którego pozycja
+  trzyma ruch (`Dokument.Symbol`: PZ, WZ, MMW/MMP, KWZ…; `unknown`, gdy żadna), oraz `periodReceivedQuantity`,
+  `periodIssuedQuantity` i `breakdownAddsUp` (false: rozbicie nie sumuje się do ruchu w okresie, nie używać). Stan
+  liczy się zawsze od pierwszego ruchu.
 - Klucz z `AllowedBranches` widzi magazyn, gdy ma oddział, który go używa (`Magazyn.JednostkiOrganizacyjne`); inaczej
   404 jak dla nieistniejącego magazynu.
 - **Pierwsze użycie**: odpytaj dzisiejszą datę i porównaj `stockQuantity` pięciu kart z

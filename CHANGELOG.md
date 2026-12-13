@@ -21,8 +21,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `productSymbol` (one card, zeros when it has no movement), `page`/`pageSize` (default 1000, at most 20000; products by
   symbol), `onlyNonZero`. A key limited by `AllowedBranches` reads a warehouse only when one of the units using it
   (`Magazyn.JednostkiOrganizacyjne`) was granted; otherwise 404 with the text of a missing warehouse.
-- Typed LINQ over `IMagazynier.Dane.Przychody()` and `sfera.Dokumenty()`, at most 6 SQL queries, sums in one
-  `GROUP BY`; no `dynamic`, nothing opened or saved. Background, first-use protocol (compare today's answer with
+- `groupBy=documentSymbol` (with optional `from`, default the first movement): each item carries `byDocumentSymbol`
+  (received and issued in [from, date] per `Dokument.Symbol` of the line holding the movement: the return's line for a
+  return receipt, the delivery's line for other receipts, the issue's line for issues; `unknown` when none),
+  `periodReceivedQuantity`, `periodIssuedQuantity` and `breakdownAddsUp` (false when the breakdown does not add up to
+  the period's movements counted without documents, e.g. a delivery held by two lines); totals and warnings likewise.
+  The stock figures always count from the first movement.
+- Typed LINQ over `IMagazynier.Dane.Przychody()`/`Rozchody()` and `sfera.Dokumenty()`, at most 6 SQL queries (8 with
+  the breakdown), sums in `GROUP BY`; no `dynamic`, nothing opened or saved. Background, first-use protocol (compare today's answer with
   `stock/product/{id}` before using past dates) and the [unverified] list: `docs/stock-history.md`.
 
 ### Fixed (2026-12-10) - product model, group, kind and linked cards through typed members (COD-1261)

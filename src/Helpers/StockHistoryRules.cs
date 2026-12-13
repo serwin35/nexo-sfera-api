@@ -40,6 +40,15 @@ public static class StockHistoryRules
     /// </summary>
     public const int MaxExcludedMovements = 2000;
 
+    /// <summary>The only <c>groupBy</c>: the breakdown by the type symbol of each movement's document.</summary>
+    public const string GroupByDocumentSymbol = "documentSymbol";
+
+    /// <summary>The breakdown's symbol for a movement Nexo links to no document line.</summary>
+    public const string UnknownDocument = "unknown";
+
+    /// <summary>Most product symbols a warning names.</summary>
+    public const int MaxNamedProducts = 20;
+
     /// <summary>The date fields that decide whether a movement or a cost counts.</summary>
     public const string DateField =
         "Przychody.Data (receipt), Rozchody.Data (issue); costs: KosztyZakupu.Data (cost corrections), KosztyDodatkowe.Data";
@@ -51,14 +60,19 @@ public static class StockHistoryRules
         "Wydanie) never count; movements of cancelled documents (StatusDokumentu.Uniewazniony) are left out. Nexo's " +
         "\"Remanent na dzień\" counts the same way, the cancelled documents aside. Values at the delivery's cost on the day.";
 
-    /// <summary>A checked request.</summary>
+    /// <summary>
+    /// A checked request. <paramref name="ByDocumentSymbol"/>: <c>groupBy=documentSymbol</c>; <paramref name="From"/>: the
+    /// first day of that breakdown (null: from the first movement).
+    /// </summary>
     public sealed record Request(
         DateTime Day,
         string WarehouseSymbol,
         string? ProductSymbol,
         int Page,
         int PageSize,
-        bool OnlyNonZero)
+        bool OnlyNonZero,
+        DateTime? From = null,
+        bool ByDocumentSymbol = false)
     {
         /// <summary>Movements and costs dated before this moment count: the whole <see cref="Day"/>, any time of day.</summary>
         public DateTime Before => Day.AddDays(1);
@@ -80,7 +94,21 @@ public static class StockHistoryRules
         int IssueRows,
         int ReceiptRowsWithoutDelivery = 0,
         int ReceiptRowsWithTimeOfDay = 0,
-        int IssueRowsWithTimeOfDay = 0);
+        int IssueRowsWithTimeOfDay = 0,
+        decimal? PeriodReceivedQuantity = null,
+        decimal? PeriodIssuedQuantity = null);
+
+    /// <summary>
+    /// One product's movements in the breakdown period that belong to documents of one type symbol (null: no document
+    /// line), read in SQL (<see cref="StockHistory.ReceiptsByDocumentSymbol"/>, <see cref="StockHistory.IssuesByDocumentSymbol"/>).
+    /// </summary>
+    public sealed record DocumentMovements(
+        int ProductId,
+        string? DocumentSymbol,
+        decimal ReceivedQuantity,
+        decimal IssuedQuantity,
+        int ReceiptRows,
+        int IssueRows);
 
     /// <summary>The product <c>productSymbol</c> names, answered with zeros when it has no movement up to the day.</summary>
     public sealed record ProductFacts(int ProductId, string? Symbol, string? Name, string? Unit);
@@ -112,17 +140,55 @@ public static class StockHistoryRules
         int page,
         int pageSize,
         bool onlyNonZero,
+        string? from,
+        string? groupBy,
         out Request? request)
     {
         request = null;
         var errors = new List<string>();
-        if (!StockAtDate.TryParseDay(date, out var day))
+        var dateValid = StockAtDate.TryParseDay(date, out var day);
+        if (!dateValid)
         {
             errors.Add($"date is required as {StockAtDate.DateFormat}");
         }
         else if (day >= DateTime.MaxValue.Date)
         {
             errors.Add("date must be before 9999-12-31");
+        }
+
+        var byDocumentSymbol = false;
+        if (!string.IsNullOrWhiteSpace(groupBy))
+        {
+            if (string.Equals(groupBy.Trim(), GroupByDocumentSymbol, StringComparison.OrdinalIgnoreCase))
+            {
+                byDocumentSymbol = true;
+            }
+            else
+            {
+                errors.Add($"groupBy must be {GroupByDocumentSymbol}");
+            }
+        }
+
+        DateTime? fromDay = null;
+        if (!string.IsNullOrWhiteSpace(from))
+        {
+            if (!StockAtDate.TryParseDay(from.Trim(), out var parsedFrom))
+            {
+                errors.Add($"from must be a day as {StockAtDate.DateFormat}");
+            }
+            else if (dateValid && parsedFrom > day)
+            {
+                errors.Add("from must not be after date");
+            }
+            else
+            {
+                fromDay = parsedFrom;
+            }
+
+            if (!byDocumentSymbol && string.IsNullOrWhiteSpace(groupBy))
+            {
+                errors.Add($"from bounds the breakdown only; it needs groupBy={GroupByDocumentSymbol}");
+            }
         }
 
         if (page < 1)
@@ -147,7 +213,9 @@ public static class StockHistoryRules
                 string.IsNullOrWhiteSpace(productSymbol) ? null : productSymbol.Trim(),
                 page,
                 pageSize,
-                onlyNonZero);
+                onlyNonZero,
+                fromDay,
+                byDocumentSymbol);
         }
 
         return errors;
@@ -198,7 +266,8 @@ public static class StockHistoryRules
         ProductFacts? requestedProduct,
         IReadOnlyCollection<CancelledMovement> cancelled,
         IReadOnlyCollection<string> grantedBranches,
-        DateTimeOffset readAt)
+        DateTimeOffset readAt,
+        IReadOnlyCollection<DocumentMovements>? breakdown = null)
     {
         var all = products.ToList();
         if (requestedProduct != null && all.All(p => p.ProductId != requestedProduct.ProductId))
@@ -235,8 +304,88 @@ public static class StockHistoryRules
                 .ToList(),
         };
         dto.Warnings = Warnings(dto.Totals, dto.CancelledDocumentMovements);
+        if (request.ByDocumentSymbol)
+        {
+            AddBreakdown(dto, request, listed, breakdown ?? Array.Empty<DocumentMovements>());
+        }
+
         return dto;
     }
+
+    /// <summary>
+    /// The breakdown by document type symbol, per item of the page and over all listed products, checked against each
+    /// product's period movements counted without the documents.
+    /// </summary>
+    private static void AddBreakdown(
+        StockHistoryDto dto,
+        Request request,
+        IReadOnlyCollection<ProductMovements> listed,
+        IReadOnlyCollection<DocumentMovements> breakdown)
+    {
+        var byProduct = breakdown.GroupBy(b => b.ProductId).ToDictionary(g => g.Key, g => g.ToList());
+        IReadOnlyList<DocumentMovements> Of(int productId) =>
+            byProduct.TryGetValue(productId, out var rows) ? rows : Array.Empty<DocumentMovements>();
+
+        dto.GroupBy = GroupByDocumentSymbol;
+        dto.BreakdownFrom = request.From?.ToString(StockAtDate.DateFormat, CultureInfo.InvariantCulture);
+
+        var unreliable = listed.Where(p => !AddsUp(p, Of(p.ProductId))).ToList();
+        foreach (var item in dto.Items)
+        {
+            var product = listed.First(p => p.ProductId == item.ProductId);
+            item.PeriodReceivedQuantity = PeriodReceived(product);
+            item.PeriodIssuedQuantity = PeriodIssued(product);
+            item.ByDocumentSymbol = BySymbol(Of(item.ProductId));
+            item.BreakdownAddsUp = AddsUp(product, Of(item.ProductId));
+        }
+
+        var listedIds = listed.Select(p => p.ProductId).ToHashSet();
+        var all = breakdown.Where(b => listedIds.Contains(b.ProductId)).ToList();
+        dto.Totals.PeriodReceivedQuantity = listed.Sum(PeriodReceived);
+        dto.Totals.PeriodIssuedQuantity = listed.Sum(PeriodIssued);
+        dto.Totals.ByDocumentSymbol = BySymbol(all);
+        dto.Totals.ProductsWithUnreliableBreakdown = unreliable.Count;
+
+        var unknown = dto.Totals.ByDocumentSymbol.FirstOrDefault(s => s.DocumentSymbol == UnknownDocument);
+        if (unknown != null)
+        {
+            dto.Warnings.Add(
+                $"{unknown.ReceiptRows} receipt and {unknown.IssueRows} issue rows of the period belong to no document " +
+                $"line Nexo links (documentSymbol {UnknownDocument}).");
+        }
+
+        if (unreliable.Count > 0)
+        {
+            var named = unreliable.Take(MaxNamedProducts).Select(p => p.Symbol ?? p.ProductId.ToString(CultureInfo.InvariantCulture));
+            dto.Warnings.Add(
+                $"{unreliable.Count} products have a breakdown by document that does not add up to their movements in the " +
+                "period (a movement came back linked to more than one document line); their breakdown is not reliable: " +
+                string.Join(", ", named) + (unreliable.Count > MaxNamedProducts ? ", …" : string.Empty) + ".");
+        }
+    }
+
+    private static decimal PeriodReceived(ProductMovements p) => p.PeriodReceivedQuantity ?? p.ReceivedQuantity;
+
+    private static decimal PeriodIssued(ProductMovements p) => p.PeriodIssuedQuantity ?? p.IssuedQuantity;
+
+    private static bool AddsUp(ProductMovements p, IReadOnlyCollection<DocumentMovements> rows) =>
+        rows.Sum(r => r.ReceivedQuantity) == PeriodReceived(p) && rows.Sum(r => r.IssuedQuantity) == PeriodIssued(p);
+
+    /// <summary>Rows merged per symbol (no symbol: <see cref="UnknownDocument"/>), by symbol, <c>unknown</c> last.</summary>
+    private static List<StockHistoryDocumentSymbolDto> BySymbol(IEnumerable<DocumentMovements> rows) =>
+        rows
+            .GroupBy(r => string.IsNullOrWhiteSpace(r.DocumentSymbol) ? UnknownDocument : r.DocumentSymbol.Trim(), StringComparer.Ordinal)
+            .Select(g => new StockHistoryDocumentSymbolDto
+            {
+                DocumentSymbol = g.Key,
+                ReceivedQuantity = g.Sum(r => r.ReceivedQuantity),
+                IssuedQuantity = g.Sum(r => r.IssuedQuantity),
+                ReceiptRows = g.Sum(r => r.ReceiptRows),
+                IssueRows = g.Sum(r => r.IssueRows),
+            })
+            .OrderBy(s => s.DocumentSymbol == UnknownDocument)
+            .ThenBy(s => s.DocumentSymbol, StringComparer.Ordinal)
+            .ToList();
 
     private static StockHistoryItemDto Item(ProductMovements p) => new()
     {
