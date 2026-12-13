@@ -1,0 +1,163 @@
+namespace NexoSferaApi.Models.Dto;
+
+/// <summary>
+/// Stock of every product of one warehouse at the end of a day (<c>GET /api/inventory/stock-history</c>), counted from
+/// Nexo's stock movements as Nexo's own "Remanent na dzień" report counts them. Read only.
+/// </summary>
+public class StockHistoryDto
+{
+    /// <summary>The day asked for, yyyy-MM-dd; the stock is the one at the end of that day.</summary>
+    public string Date { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Exclusive bound: movements (and delivery costs) dated before this moment count, i.e. the whole <see cref="Date"/>
+    /// whatever time of day Nexo stored (ISO 8601, no zone, as Nexo stores dates).
+    /// </summary>
+    public string MovementsBefore { get; set; } = string.Empty;
+
+    public string WarehouseSymbol { get; set; } = string.Empty;
+    public string? WarehouseName { get; set; }
+
+    /// <summary>The date fields that decide whether a movement counts.</summary>
+    public string DateField { get; set; } = string.Empty;
+
+    /// <summary>The rule in one sentence (what counts, what does not); the README and docs/stock-history.md detail it.</summary>
+    public string Rule { get; set; } = string.Empty;
+
+    /// <summary>
+    /// When the figures were read from Nexo. Every page reads them again, so pages of one listing taken while documents
+    /// dated up to the day are saved (a backdated migration) may not add up.
+    /// </summary>
+    public DateTimeOffset ReadAt { get; set; }
+
+    public int Page { get; set; }
+    public int PageSize { get; set; }
+
+    /// <summary>Products in the answer (after <c>onlyNonZero</c>), over all pages.</summary>
+    public int TotalCount { get; set; }
+
+    public int TotalPages { get; set; }
+
+    /// <summary>Sums over all <see cref="TotalCount"/> products, not only this page.</summary>
+    public StockHistoryTotalsDto Totals { get; set; } = new();
+
+    /// <summary>Movements of cancelled documents Nexo still holds; left out of every figure.</summary>
+    public StockHistoryCancelledDto CancelledDocumentMovements { get; set; } = new();
+
+    /// <summary>Things to look at before trusting the figures (empty when there are none).</summary>
+    public List<string> Warnings { get; set; } = new();
+
+    /// <summary>The page of products, by symbol (ordinal), then id.</summary>
+    public List<StockHistoryItemDto> Items { get; set; } = new();
+}
+
+/// <summary>One product's movements up to the end of the day; quantities in its warehouse (base) unit.</summary>
+public class StockHistoryItemDto
+{
+    public int ProductId { get; set; }
+    public string? ProductSymbol { get; set; }
+    public string? ProductName { get; set; }
+
+    /// <summary>
+    /// Symbol of the unit stock is kept in (<c>Asortyment.JednostkaMagazynowa</c>, else the base unit); null when Nexo
+    /// has neither.
+    /// </summary>
+    public string? Unit { get; set; }
+
+    /// <summary>Σ <c>Przychody.Ilosc</c> dated up to the day: deliveries, returns and transfers in.</summary>
+    public decimal ReceivedQuantity { get; set; }
+
+    /// <summary>Σ <c>Rozchody.Ilosc</c> of real issues (<c>Wydanie</c> set) dated up to the day, taken from those receipts.</summary>
+    public decimal IssuedQuantity { get; set; }
+
+    /// <summary><see cref="ReceivedQuantity"/> − <see cref="IssuedQuantity"/>.</summary>
+    public decimal StockQuantity { get; set; }
+
+    /// <summary>
+    /// Receipts at their delivery's unit cost on the day (PLN, 2 decimals): the delivery's last cost correction dated up
+    /// to the day, else its original cost, plus its additional costs dated up to the day per unit.
+    /// </summary>
+    public decimal ReceivedValue { get; set; }
+
+    /// <summary>Issues at the unit cost of the delivery each one took, on the day (PLN, 2 decimals).</summary>
+    public decimal IssuedCost { get; set; }
+
+    /// <summary>
+    /// <see cref="ReceivedValue"/> − <see cref="IssuedCost"/> before rounding: the stock at Nexo's warehouse cost on the
+    /// day, as "Remanent na dzień" values it (PLN, 2 decimals).
+    /// </summary>
+    public decimal StockValue { get; set; }
+
+    /// <summary>Receipt rows (<c>Przychody</c>) counted.</summary>
+    public int ReceiptRows { get; set; }
+
+    /// <summary>Issue rows (<c>Rozchody</c>) counted.</summary>
+    public int IssueRows { get; set; }
+}
+
+/// <summary>Sums over every product of the answer.</summary>
+public class StockHistoryTotalsDto
+{
+    public int ProductCount { get; set; }
+
+    /// <summary>Quantities of different units added up: a sanity figure only.</summary>
+    public decimal ReceivedQuantity { get; set; }
+
+    /// <summary>Quantities of different units added up: a sanity figure only.</summary>
+    public decimal IssuedQuantity { get; set; }
+
+    /// <summary>Quantities of different units added up: a sanity figure only.</summary>
+    public decimal StockQuantity { get; set; }
+
+    /// <summary>Rounded once from the exact sum; the items' rounded values may add up to a few grosze more or less.</summary>
+    public decimal ReceivedValue { get; set; }
+
+    public decimal IssuedCost { get; set; }
+    public decimal StockValue { get; set; }
+    public int ReceiptRows { get; set; }
+    public int IssueRows { get; set; }
+
+    /// <summary>
+    /// Receipt rows without a delivery (<c>Przychody.Partia</c> or its <c>Przyjecie</c> missing): counted in quantities,
+    /// valued at 0, as Nexo's report does.
+    /// </summary>
+    public int ReceiptRowsWithoutDelivery { get; set; }
+
+    /// <summary>Receipt rows whose date carries a time of day (not 00:00:00); see the warnings.</summary>
+    public int ReceiptRowsWithTimeOfDay { get; set; }
+
+    /// <summary>Issue rows counted whose date carries a time of day (not 00:00:00); see the warnings.</summary>
+    public int IssueRowsWithTimeOfDay { get; set; }
+
+    /// <summary>Products whose stock on the day is below zero.</summary>
+    public int ProductsWithNegativeStock { get; set; }
+}
+
+/// <summary>
+/// Movements Nexo still holds for documents whose status cancels them (<c>StatusDokumentu.Uniewazniony</c>). Setting
+/// such a status gives the document the status's stock effect, normally none, and Nexo withdraws the movements, so these
+/// lists are expected to be empty; what they hold is left out of the figures and differs from Nexo's own report.
+/// </summary>
+public class StockHistoryCancelledDto
+{
+    /// <summary>Receipt rows left out (the cancelled line's own delivery or its returns).</summary>
+    public int ExcludedReceiptRows { get; set; }
+
+    /// <summary>Issue rows left out (the cancelled line's <c>Wydanie.Rozchody</c>).</summary>
+    public int ExcludedIssueRows { get; set; }
+
+    /// <summary>The cancelled documents, in branches the API key was granted.</summary>
+    public List<StockHistoryDocumentDto> Documents { get; set; } = new();
+
+    /// <summary>Cancelled documents in branches the key was not granted: counted, not named.</summary>
+    public int DocumentsInOtherBranches { get; set; }
+}
+
+/// <summary>A document named in a stock answer.</summary>
+public class StockHistoryDocumentDto
+{
+    public int DocumentId { get; set; }
+    public string? Symbol { get; set; }
+    public string? Number { get; set; }
+    public string? Branch { get; set; }
+}

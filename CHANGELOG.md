@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-13) - stock of every product at the end of a day (`GET /api/inventory/stock-history`)
+- Read only. Per product of a warehouse (`warehouse`, default MG), at the end of `date`: `receivedQuantity`
+  (Σ `Przychody.Ilosc` dated up to the day, returns and transfers in included), `issuedQuantity` (Σ `Rozchody.Ilosc`
+  of real issues, `Wydanie` set, dated up to the day, taken from those receipts), `stockQuantity`, `receivedValue`,
+  `issuedCost`, `stockValue` (PLN at the delivery's cost on the day: last cost correction dated up to it, else the
+  original cost, plus additional costs per unit), `unit` (warehouse unit), `receiptRows`, `issueRows`. Header:
+  `movementsBefore` (D + 1 day, 00:00), `dateField`, `rule`, `totals` over all pages, `warnings`, `readAt`.
+- The rule is Nexo's "Remanent na dzień" (`RaportRemanentuNaDzien.PobierzDaneWstepneZoptymalizowane`, read in IL):
+  reservations and dispositions (`Rozchody` without `Wydanie`) never count. One difference: movements Nexo still holds
+  for cancelled documents (`StatusDokumentu.Uniewazniony`) are left out by id and listed in
+  `cancelledDocumentMovements` (expected empty; above 2000 rows the request is refused).
+- `productSymbol` (one card, zeros when it has no movement), `page`/`pageSize` (default 1000, at most 20000; products by
+  symbol), `onlyNonZero`. A key limited by `AllowedBranches` reads a warehouse only when one of the units using it
+  (`Magazyn.JednostkiOrganizacyjne`) was granted; otherwise 404 with the text of a missing warehouse.
+- Typed LINQ over `IMagazynier.Dane.Przychody()` and `sfera.Dokumenty()`, at most 6 SQL queries, sums in one
+  `GROUP BY`; no `dynamic`, nothing opened or saved. Background, first-use protocol (compare today's answer with
+  `stock/product/{id}` before using past dates) and the [unverified] list: `docs/stock-history.md`.
+
 ### Fixed (2026-12-10) - product model, group, kind and linked cards through typed members (COD-1261)
 - `GET /api/products/{id}`, `/by-symbol`, `/by-ean`, `POST /api/products` and `PUT /api/products/{id}` read the model,
   group, kind, custom flag, fund and linked cards only through the typed navigations (`Asortyment.Model`, `Grupa`,
