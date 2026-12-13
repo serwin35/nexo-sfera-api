@@ -100,6 +100,21 @@ public sealed class DocumentLineLinksRulesTests
         }
     }
 
+    [Fact]
+    public void ALinkToADocumentWithoutAUnitIsNamedForEveryKey()
+    {
+        // No unit (MiejsceWprowadzeniaId null): no branch owns it, so a limited key reads it whole, as GET /api/documents/{id}.
+        var named = Rules.Redact(new DocumentLineRefDto(), InvoiceLine with { Branch = null, HasUnit = false }, OnlyDms);
+
+        Assert.True(named.Accessible);
+        Assert.Equal(InvoiceLine.DocumentId, named.DocumentId);
+        Assert.Equal(InvoiceLine.Number, named.Number);
+        Assert.True(Rules.Readable(Rules.Link(1, 2, "FZ", "FZ 1", null, hasUnit: false), OnlyDms));
+        // A unit without a symbol is not "no unit": closed.
+        Assert.False(Rules.Readable(Rules.Link(1, 2, "FZ", "FZ 1", "", hasUnit: true), OnlyDms));
+        Assert.False(Rules.Readable(Rules.Link(1, 2, "FZ", "FZ 1", null), OnlyDms));
+    }
+
     [Theory]
     [InlineData("IT")]
     [InlineData(null)]
