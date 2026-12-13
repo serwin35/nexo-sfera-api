@@ -131,6 +131,32 @@ public sealed class DocumentReadScopeTests
         Assert.Null(dto.Correction!.OriginalDocumentNumber);
     }
 
+    [Fact]
+    public void TheAssociationsListSaysWhenItsAssociationsCouldNotBeRead()
+    {
+        Assert.Null(DocumentSkojarzenie.ListMessage(null, false));
+        Assert.Equal(DocumentSkojarzenie.AssociationsUnreadable, DocumentSkojarzenie.ListMessage(null, true));
+        Assert.Equal("1 linked document in a branch this API key was not granted is not listed. " + DocumentSkojarzenie.AssociationsUnreadable,
+            DocumentSkojarzenie.ListMessage(DocumentReadScope.HiddenMessage(1), true));
+
+        // The append is guarded: a failure to read the associations does not turn the whole list into a 500.
+        var body = ActionBody("Controllers/DocumentsController.cs", "GetDocumentAssociations(int id)");
+        var read = body.IndexOf("DocumentSkojarzenie.AssociatedDocuments(", StringComparison.Ordinal);
+        Assert.True(read > body.LastIndexOf("try", read, StringComparison.Ordinal) && body.LastIndexOf("try", read, StringComparison.Ordinal) > 0);
+        Assert.Contains("associationsUnreadable = true;", body);
+    }
+
+    [Fact]
+    public void LineLinksReadADocumentWithoutAUnitAsTheOtherReadsDo()
+    {
+        var reader = Code("Helpers/DocumentLineLinks.cs");
+        Assert.Contains("DocumentReadScope.Readable(grantedBranches, DocumentUnit.Of(header.HasUnit, header.Branch))", reader);
+        Assert.DoesNotContain("RequestBranch.Grants(", reader);
+        // Every linked document carries whether it has a unit, next to its unit symbol.
+        Assert.Equal(Occurrences(reader, "MiejsceWprowadzenia.Symbol,"), Occurrences(reader, "MiejsceWprowadzeniaId != null,"));
+        Assert.DoesNotContain("RequestBranch.Grants(", Code("Helpers/DocumentLineLinksRules.cs"));
+    }
+
     [Theory]
     [InlineData("Controllers/DocumentsController.cs", "GetDocument(int id)", "DocumentReadScope.Hidden(")]
     [InlineData("Controllers/DocumentsController.cs", "GetDocumentAssociations(int id)", "DocumentReadScope.Find(")]
@@ -152,6 +178,17 @@ public sealed class DocumentReadScopeTests
         var end = code.IndexOf("\n    }\n", start, StringComparison.Ordinal);
         Assert.True(end > start, $"the end of {signature} not found in {file}");
         return code[start..end];
+    }
+
+    private static int Occurrences(string code, string text)
+    {
+        var count = 0;
+        for (var at = code.IndexOf(text, StringComparison.Ordinal); at >= 0; at = code.IndexOf(text, at + text.Length, StringComparison.Ordinal))
+        {
+            count++;
+        }
+
+        return count;
     }
 
     private static string Code(string file) =>

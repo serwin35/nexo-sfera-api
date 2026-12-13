@@ -914,7 +914,9 @@ curl -H "Authorization: Bearer your-api-key" "http://localhost:5000/api/document
   i `lineBaseQuantity`; znikają też id magazynowe, które do niego prowadzą (`receiptId`, `receiptDate`, `lotId`,
   `lotNumber` wydania, gdy ukryta jest `sourceLine`; `receiptId` i `returnOfIssueId` zwrotu, gdy ukryta jest
   `returnLine`, bo dostawa zwrotu prowadzi przez `lot-trace` do dokumentu zwrotu). Pominięcie powiązania odpowiadałoby
-  „niezafakturowana” dla PZ zafakturowanej w innym oddziale.
+  „niezafakturowana” dla PZ zafakturowanej w innym oddziale. Dokument bez jednostki (`MiejsceWprowadzeniaId` puste) nie
+  należy do żadnego oddziału i każdy klucz widzi go w całości, jak w `GET /api/documents/{id}`; dokument z jednostką bez
+  symbolu zostaje ukryty.
 - Gdy Nexo ma dwa wiersze tam, gdzie model SDK ma jedno odwołanie (dwie pozycje automatyczne jednej pozycji, dwie
   poprzednie postacie korekty, dwie pozycje jednego przyjęcia partii), odpowiedź to `500` z komunikatem, który je
   wymienia. Most nie wybiera jednego.

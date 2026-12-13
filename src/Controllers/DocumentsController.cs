@@ -7751,7 +7751,8 @@ public class DocumentsController : ControllerBase
     /// <c>Skojarzenie</c>, <c>relationType: related</c>: what <c>POST {id}/associations</c> and <c>POST {id}/associate</c>
     /// write). Scoped to the API key's branches (<see cref="DocumentReadScope"/>): 404, one message for both, when there is
     /// no such document or it is in a branch the key was not granted; a listed document outside those branches is left
-    /// out, and <c>message</c> says how many were. A document without a unit belongs to no branch: every key reads it.
+    /// out, and <c>message</c> says how many were. A document without a unit belongs to no branch: every key reads it. When
+    /// the associations cannot be read, Nexo's own links are still listed and <c>message</c> says the list may miss them.
     /// </remarks>
     /// <param name="id">Document ID</param>
     /// <returns>List of associated documents</returns>
@@ -7804,16 +7805,27 @@ public class DocumentsController : ControllerBase
                     }
                 }
 
-                // Then the associations ("dokumenty skojarzone"), either way round, in the order they were made.
-                var associated = DocumentSkojarzenie.AssociatedDocuments(sfera, id)
-                    .Select(d => (DocumentListItemDto)MapToListItemDto(d))
-                    .ToList();
-                var associations = DocumentSkojarzenie.WithAssociated(linked, associated);
+                // Then the associations ("dokumenty skojarzone"), either way round, in the order they were made. If they cannot
+                // be read, Nexo's own links are still answered and the message says the list may miss them.
+                var associations = linked;
+                var associationsUnreadable = false;
+                try
+                {
+                    var associated = DocumentSkojarzenie.AssociatedDocuments(sfera, id)
+                        .Select(d => (DocumentListItemDto)MapToListItemDto(d))
+                        .ToList();
+                    associations = DocumentSkojarzenie.WithAssociated(linked, associated);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Could not read the associations (Skojarzenie) of document {Id}", id);
+                    associationsUnreadable = true;
+                }
 
                 var (visible, hidden) = DocumentReadScope.Visible(associations, a => a.Id,
                     DocumentReadScope.Branches(sfera, associations.Select(a => a.Id), grantedBranches), grantedBranches);
                 FillBranchSymbols(sfera, visible);
-                return (true, visible, DocumentReadScope.HiddenMessage(hidden));
+                return (true, visible, DocumentSkojarzenie.ListMessage(DocumentReadScope.HiddenMessage(hidden), associationsUnreadable));
             });
 
             if (!result.Found)

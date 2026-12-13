@@ -337,6 +337,24 @@ public static class DocumentSkojarzenie
             .ToList();
 
     /// <summary>
+    /// The <c>message</c> of <c>GET /api/documents/{id}/associations</c> when the associations could not be read: Nexo's own
+    /// links are still listed, the associated documents may be missing.
+    /// </summary>
+    public const string AssociationsUnreadable =
+        "The associated documents (dokumenty skojarzone) could not be read; the list may miss them.";
+
+    /// <summary>
+    /// The <c>message</c> of <c>GET /api/documents/{id}/associations</c>: <paramref name="hidden"/>
+    /// (<see cref="DocumentReadScope.HiddenMessage"/>) and <see cref="AssociationsUnreadable"/> when
+    /// <paramref name="associationsUnreadable"/>, joined; null when neither applies.
+    /// </summary>
+    public static string? ListMessage(string? hidden, bool associationsUnreadable)
+    {
+        var parts = new[] { hidden, associationsUnreadable ? AssociationsUnreadable : null }.OfType<string>().ToList();
+        return parts.Count == 0 ? null : string.Join(" ", parts);
+    }
+
+    /// <summary>
     /// <c>GET /api/documents/{id}/associations</c>: adds the associated documents (<paramref name="associated"/>) to the
     /// documents Nexo links itself (<paramref name="listed"/>: related and realizing documents) with
     /// <c>relationType: related</c>, the relation <c>POST {id}/associate</c> writes. A document listed already keeps its

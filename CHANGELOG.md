@@ -23,6 +23,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   document whose unit has no symbol, or whose unit cannot be read, stays hidden from a limited key. The writes still
   answer a document without a unit 404 for a key limited to branches. A key without branches sees everything, as before,
   with no extra query.
+- `GET /api/documents/{id}/line-links` follows the same rule: the document asked for and every linked document without a
+  unit are read whole by a limited key (they were hidden, `accessible: false`, and the document asked for answered 404);
+  a unit without a symbol stays closed.
+- `GET /api/documents/{id}/associations`: when the associations (`Skojarzenie`) cannot be read, Nexo's own links are still
+  listed, a warning is logged and `message` says the list may miss them (it was a 500 for the whole list).
 
 ### Fixed (2026-12-13) - gate-B follow-ups for FZ-from-PZ, purchase corrections, line links and number reservation
 - Breaking for error handling: a reserved number is no longer given back when `Zapisz()` throws. `POST

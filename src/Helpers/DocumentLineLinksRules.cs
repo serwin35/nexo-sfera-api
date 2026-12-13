@@ -10,7 +10,7 @@ namespace NexoSferaApi.Helpers;
 /// </summary>
 /// <remarks>
 /// <para>
-/// A linked document outside the API key's branches (<see cref="RequestBranch.Grants"/>) keeps its link, document type
+/// A linked document outside the API key's branches (<see cref="Readable"/>) keeps its link, document type
 /// symbol, <c>purchaseInvoice</c>, <c>cancelled</c> and quantities, but not its id, number or line id
 /// (<see cref="DocumentLineRefDto.Accessible"/> false). Leaving the link out would answer "not invoiced" for a PZ invoiced
 /// in another branch, and a migration would try to invoice it again; naming it would show a limited key another branch's
@@ -18,7 +18,9 @@ namespace NexoSferaApi.Helpers;
 /// <c>receiptId</c>, <c>receiptDate</c>, <c>lotId</c> and <c>lotNumber</c> when its <c>sourceLine</c> is hidden, a
 /// return's <c>receiptId</c> and <c>returnOfIssueId</c> when its <c>returnLine</c> is hidden (the return's own delivery
 /// leads to the returning document through <c>lot-trace</c>). The document asked for is checked first and answered as a
-/// missing one when the key may not see it (<see cref="RequestBranch.NotAccessible"/>).
+/// missing one when the key may not see it (<see cref="RequestBranch.NotAccessible"/>). A document without a unit
+/// (<c>MiejsceWprowadzeniaId</c> null) belongs to no branch and is read whole by every key, as on
+/// <c>GET /api/documents/{id}</c> (<see cref="DocumentReadScope.Readable"/>); one whose unit has no symbol is not.
 /// </para>
 /// <para>
 /// A purchase invoice is known by its document type, not its symbol (<see cref="IsPurchaseInvoice"/>): FZ, KFZ and any
@@ -60,7 +62,8 @@ public static class DocumentLineLinksRules
     /// <summary>
     /// A line of a document, with that document's type symbol, number, branch, whether it is cancelled
     /// (<c>StatusDokumentu.Uniewazniony</c>) and its document type (<c>Konfiguracja.TypDokumentu</c>, enum
-    /// <c>TypDokumentu</c>); any part may be unknown.
+    /// <c>TypDokumentu</c>); any part may be unknown. <paramref name="HasUnit"/>: the document has a unit
+    /// (<c>MiejsceWprowadzeniaId</c> set); true unless read as null, so an unknown unit stays closed.
     /// </summary>
     public sealed record LineRef(
         int? LineId,
@@ -69,7 +72,8 @@ public static class DocumentLineLinksRules
         string? Number,
         string? Branch,
         bool? Cancelled = null,
-        int? DocumentType = null);
+        int? DocumentType = null,
+        bool HasUnit = true);
 
     /// <summary>
     /// One line of the page. <paramref name="Receives"/>, <paramref name="Issues"/>, <paramref name="Returns"/>: the line
@@ -196,13 +200,22 @@ public static class DocumentLineLinksRules
     /// document id).
     /// </summary>
     public static LineRef? Ref(
-        int? lineId, int? documentId, string? symbol, string? number, string? branch, bool? cancelled = null, int? documentType = null) =>
-        lineId is null && documentId is null ? null : Link(lineId, documentId, symbol, number, branch, cancelled, documentType);
+        int? lineId, int? documentId, string? symbol, string? number, string? branch, bool? cancelled = null, int? documentType = null,
+        bool hasUnit = true) =>
+        lineId is null && documentId is null ? null : Link(lineId, documentId, symbol, number, branch, cancelled, documentType, hasUnit);
 
     /// <summary>The other line of a row that always has one: a realization record's, a correction line.</summary>
     public static LineRef Link(
-        int? lineId, int? documentId, string? symbol, string? number, string? branch, bool? cancelled = null, int? documentType = null) =>
-        new(lineId, documentId, SdkText(symbol), SdkText(number), OrganizationUnits.Symbol(branch), cancelled, documentType);
+        int? lineId, int? documentId, string? symbol, string? number, string? branch, bool? cancelled = null, int? documentType = null,
+        bool hasUnit = true) =>
+        new(lineId, documentId, SdkText(symbol), SdkText(number), OrganizationUnits.Symbol(branch), cancelled, documentType, hasUnit);
+
+    /// <summary>
+    /// Whether a key granted <paramref name="grantedBranches"/> (empty: no limit) sees <paramref name="line"/>'s document
+    /// whole: <see cref="DocumentReadScope.Readable"/> (a granted branch, or no unit at all).
+    /// </summary>
+    public static bool Readable(LineRef line, IReadOnlyCollection<string> grantedBranches) =>
+        DocumentReadScope.Readable(grantedBranches, DocumentUnit.Of(line.HasUnit, line.Branch));
 
     /// <summary>
     /// Whether a document type (<c>Konfiguracja.TypDokumentu</c>) is a purchase invoice or its correction:
@@ -222,7 +235,7 @@ public static class DocumentLineLinksRules
         target.Symbol = line.Symbol;
         target.PurchaseInvoice = IsPurchaseInvoice(line.DocumentType);
         target.Cancelled = line.Cancelled;
-        if (RequestBranch.Grants(grantedBranches, line.Branch))
+        if (Readable(line, grantedBranches))
         {
             target.DocumentId = line.DocumentId;
             target.Number = line.Number;
@@ -430,7 +443,7 @@ public static class DocumentLineLinksRules
     {
         var known = lines.Where(l => l != null).Select(l => l!).ToList();
         var named = known
-            .Where(l => RequestBranch.Grants(grantedBranches, l.Branch))
+            .Where(l => Readable(l, grantedBranches))
             .Select(l => $"line {l.LineId} of document {l.DocumentId}")
             .ToList();
         var hidden = known.Count - named.Count;
