@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-13) - stock of every product at the end of a day (`GET /api/inventory/stock-history`)
+- Read only. Per product of a warehouse (`warehouse`, default MG), at the end of `date`: `receivedQuantity`
+  (Σ `Przychody.Ilosc` dated up to the day, returns and transfers in included), `issuedQuantity` (Σ `Rozchody.Ilosc`
+  of real issues, `Wydanie` set, dated up to the day, taken from those receipts), `stockQuantity`, `receivedValue`,
+  `issuedCost`, `stockValue` (PLN at the delivery's cost on the day: last cost correction dated up to it, else the
+  original cost, plus additional costs per unit), `unit` (warehouse unit), `receiptRows`, `issueRows`. Header:
+  `movementsBefore` (D + 1 day, 00:00), `dateField`, `rule`, `totals` over all pages, `warnings`, `readAt`.
+- The rule is Nexo's "Remanent na dzień" (`RaportRemanentuNaDzien.PobierzDaneWstepneZoptymalizowane`, read in IL):
+  reservations and dispositions (`Rozchody` without `Wydanie`) never count. Like the report, movements Nexo still
+  holds for cancelled documents (`StatusDokumentu.Uniewazniony`) count; they are listed as a warning in
+  `cancelledDocumentMovements` with the rows, the documents and the quantities per product (expected empty).
+- `productSymbol` (one card, zeros when it has no movement), `page`/`pageSize` (default and at most 20000: the whole
+  warehouse in one call; products by symbol), `onlyNonZero`. A key limited by `AllowedBranches` reads a warehouse when one of the units using it
+  (`Magazyn.JednostkiOrganizacyjne`) was granted, or when no unit uses it (it belongs to no branch: the read rule of
+  #126); otherwise 404 with the text of a missing warehouse. Cancelled documents outside the key's branches are counted,
+  not named; one without a unit is named.
+- `groupBy=documentSymbol` (with optional `from`, default the first movement): each item carries `byDocumentSymbol`
+  (received and issued in [from, date] per `Dokument.Symbol` of the line holding the movement: the `Zwrot`'s line
+  for a return or a transfer in, which keeps the moved lot (MMP; MMW for the issue out); `unknown` for a receipt made
+  from an issue without a `Zwrot`, whose lot's delivery is another document; the delivery's line for other receipts;
+  the issue's line for issues; `unknown` when none), `periodReceivedQuantity`, `periodIssuedQuantity` and
+  `breakdownAddsUp` (false when the breakdown does not add up to the period's movements counted without documents,
+  e.g. a delivery held by two lines). `totals.byDocumentSymbol` sums only the products whose breakdown adds up; the
+  others are in `totals.unreliableByDocumentSymbol`, with `totals.breakdownAddsUp` and
+  `totals.productsWithUnreliableBreakdown`; warnings likewise.
+  The stock figures always count from the first movement; without `groupBy` neither the breakdown nor the period
+  sums are read.
+- Typed LINQ over `IMagazynier.Dane.Przychody()`/`Rozchody()` and `sfera.Dokumenty()`, at most 6 SQL queries (9 with
+  the breakdown), sums in `GROUP BY`; no `dynamic`, nothing opened or saved. One call holds the SDK thread and each
+  query runs under the SDK's SQL command timeout (ADO.NET's 30 s when unset, [unverified]); over it, a 500.
+  Background, first-use protocol (off-hours, one call at a time; today's full list against `GET /api/inventory/stock`,
+  then one year-end's full list against Nexo's "Remanent na dzień" export, quantity exact and value within 0.01 zł
+  per product) and the [unverified] list:
+  `docs/stock-history.md`.
 ### Security (2026-12-13) - branch scope of document reads
 - Deploy precondition met: the owner confirmed that WolfFire's API key is granted DMs and IT. WolfFire
   (`SyncDocumentDetailsFromNexoJob`) takes a 404 on `GET /api/documents/{id}` for a deleted document and cancels its

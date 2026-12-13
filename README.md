@@ -1678,6 +1678,50 @@ Trzy odczyty, które niczego nie zapisują ani nie rezerwują (wymagają klucza 
     ani nie uruchamia zdarzeń korekty), więc seria wynika z daty i magazynu, a `basis` to mówi.
   - Odpowiedź: `fullNumber`, `sequence` i `basis`.
 
+### Stan magazynu na koniec dnia, wszystkie karty (`stock-history`)
+
+`GET /api/inventory/stock-history?date=2025-12-31&warehouse=MG&onlyNonZero=true` (tylko odczyt): dla
+każdej karty magazynu stan na **koniec** dnia `date`, policzony z ruchu magazynowego tak, jak liczy go raport Nexo
+„Remanent na dzień”. Do porównania stanów na koniec roku z ILUO. `stock-at-date` odpowiada „ile można wydać”, nie
+„ile było na koniec dnia”. Tło, różnice wobec raportu i lista niezweryfikowanych: [docs/stock-history.md](docs/stock-history.md).
+
+- Reguła: przychody (`Przychody`, ze zwrotami i przyjęciami MM) z datą do końca dnia minus rozchody z nich, które są
+  wydaniem (`Rozchody` z `Wydanie`), z datą do końca dnia. Rezerwacje i dyspozycje (`Rozchody` bez `Wydanie`) się nie
+  liczą. Ruch, który Nexo trzyma jeszcze dla anulowanych dokumentów (`StatusDokumentu.Uniewazniony`), liczy się jak w
+  raporcie Nexo i jest wymieniony jako ostrzeżenie w `cancelledDocumentMovements` z ilościami na kartę
+  (`products[]`; oczekiwane zero).
+- Pozycja: `receivedQuantity`, `issuedQuantity`, `stockQuantity`, `receivedValue`, `issuedCost`, `stockValue`, `unit`,
+  `receiptRows`, `issueRows`. Ilości w jednostce magazynowej karty. Wartości w PLN kosztem dostawy na ten dzień
+  (ostatnia korekta kosztu do tego dnia albo koszt pierwotny, plus koszty dodatkowe), zaokrąglone do groszy.
+- Nagłówek: `movementsBefore` (granica: D + 1 dzień, 00:00), `dateField`, `rule`, `totals` (po wszystkich stronach),
+  `warnings` (godzina w datach ruchu, anulowane dokumenty, ujemne stany, przychody bez dostawy), `readAt`.
+- `productSymbol` zawęża do jednej karty (karta bez ruchu: zera), `page`/`pageSize` (domyślnie 1 i 20000, czyli cały
+  magazyn w jednym wywołaniu; każda strona liczy wszystko od nowa), `onlyNonZero`.
+- Jedno wywołanie trzyma wątek SDK mostu; każde zapytanie SQL działa pod limitem czasu polecenia z SDK (bez ustawienia
+  30 s z ADO.NET [unverified]); przekroczenie to 500. Wywołuj poza godzinami pracy, jedno naraz.
+- `groupBy=documentSymbol` (opcjonalnie `from=yyyy-MM-dd`, domyślnie od pierwszego ruchu): każda karta dostaje
+  `byDocumentSymbol[]` = przyjęte i wydane w okresie od `from` do końca `date` według symbolu dokumentu, którego pozycja
+  trzyma ruch (`Dokument.Symbol`: PZ, WZ, MMW przy wydaniu MM i MMP przy przyjęciu MM, KWZ…, dokładne napisy
+  [unverified]; `unknown`, gdy żadna albo gdy przychód z rozchodu nie ma `Zwrot`), oraz `periodReceivedQuantity`,
+  `periodIssuedQuantity` i `breakdownAddsUp` (false: rozbicie nie sumuje się do ruchu w okresie, nie używać).
+  `totals.byDocumentSymbol` sumuje tylko karty, których rozbicie się sumuje; pozostałe są w
+  `totals.unreliableByDocumentSymbol`, a `totals.breakdownAddsUp` mówi, czy takich nie ma. Stan liczy się zawsze od
+  pierwszego ruchu. Bez `groupBy` rozbicie i sumy okresu nie są liczone. Na koniec roku: `from` = 1 stycznia tego
+  roku; wywołanie z `groupBy` mierz osobno.
+- Klucz z `AllowedBranches` widzi magazyn, gdy ma oddział, który go używa (`Magazyn.JednostkiOrganizacyjne`), albo gdy
+  magazynu nie używa żadna jednostka (nie należy do żadnego oddziału, jak dokumenty w #126); inaczej 404 jak dla
+  nieistniejącego magazynu.
+- **Pierwsze użycie** (poza godzinami pracy, WolfFire i migrator stoją, jedno wywołanie naraz; 500 z limitu czasu =
+  stop, bez ponawiania):
+  1. dzisiejsza data, **cała lista** wobec `GET /api/inventory/stock?warehouseSymbol=MG&pageSize=20000&refresh=true`,
+     po `productId`; każda niewyjaśniona różnica = stop;
+  2. jeden koniec roku, **cała lista** wobec eksportu raportu Nexo „Remanent na dzień” (MG, według symbolu, towary na
+     magazynie, bez rezerwacji dostaw): ilość dokładnie, wartość do 0,01 zł na kartę (więcej = stop);
+  3. dopiero potem pozostałe lata.
+
+  Klucz z oddziałami: MG bez jednostki organizacyjnej czyta każdy klucz, MG z jednostkami tylko klucz z jedną z nich.
+  Pełny protokół w [docs/stock-history.md](docs/stock-history.md#pierwsze-użycie-protokół).
+
 ### Partie: kto wziął dostawę i zamiana dostawy na wydaniu
 
 - `GET /api/inventory/lot-trace?symbol=SYM&warehouse=MG` (tylko odczyt, SQL w transakcji wycofywanej na końcu): każdy
