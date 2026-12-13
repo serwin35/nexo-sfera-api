@@ -13,20 +13,22 @@ namespace NexoSferaApi.Helpers;
 /// </summary>
 /// <remarks>
 /// A key without branches (<see cref="RequestBranch.Granted"/> empty) sees everything, as before, and costs no extra
-/// query. A document without a unit (<c>MiejsceWprowadzenia</c> null) belongs to no branch, so every key may read it
+/// query. A document without a unit (<c>MiejsceWprowadzeniaId</c> null) belongs to no branch, so every key may read it
 /// (<see cref="Readable"/>): a limited key must not lose sight of a document no branch owns (WolfFire takes a 404 for a
-/// deleted document and cancels its order, COD-965). The writes stay closed for it (<see cref="RequestBranch.Grants"/>).
+/// deleted document and cancels it, COD-965). A document with a unit whose symbol is empty or cannot be read is not such a
+/// document: it is outside every granted branch (fail closed). The writes stay closed for a document without a unit too
+/// (<see cref="RequestBranch.Grants"/>).
 /// </remarks>
 public static class DocumentReadScope
 {
     /// <summary>
     /// Whether a key granted <paramref name="grantedBranches"/> (empty: no limit) may read a document entered in
-    /// <paramref name="branch"/> (the unit's symbol; null: the document has no unit): it was granted that branch, or the
-    /// document belongs to none. Reads only; a write takes <see cref="RequestBranch.Grants"/>, which refuses a document
-    /// without a unit to a limited key.
+    /// <paramref name="unit"/>: the document has no unit (it belongs to no branch), or the key was granted the unit's
+    /// symbol. A unit without a symbol matches no granted branch. Reads only; a write takes
+    /// <see cref="RequestBranch.Grants"/>, which refuses a document without a unit to a limited key.
     /// </summary>
-    public static bool Readable(IReadOnlyCollection<string> grantedBranches, string? branch) =>
-        branch == null || RequestBranch.Grants(grantedBranches, branch);
+    public static bool Readable(IReadOnlyCollection<string> grantedBranches, DocumentUnit unit) =>
+        !unit.HasUnit || RequestBranch.Grants(grantedBranches, unit.Symbol);
 
     /// <summary>
     /// Whether a key limited to <paramref name="grantedBranches"/> must be answered as if the document did not exist: it
@@ -42,9 +44,14 @@ public static class DocumentReadScope
 
         var header = sfera.Dokumenty().Dane.Wszystkie()
             .Where(d => d.Id == id)
-            .Select(d => new { d.Id, Branch = d.MiejsceWprowadzenia == null ? null : d.MiejsceWprowadzenia.Symbol })
+            .Select(d => new
+            {
+                d.Id,
+                HasUnit = d.MiejsceWprowadzeniaId != null,
+                Branch = d.MiejsceWprowadzenia == null ? null : d.MiejsceWprowadzenia.Symbol,
+            })
             .FirstOrDefault();
-        return header == null || !Readable(grantedBranches, OrganizationUnits.Symbol(header.Branch));
+        return header == null || !Readable(grantedBranches, DocumentUnit.Of(header.HasUnit, header.Branch));
     }
 
     /// <summary>
@@ -55,23 +62,28 @@ public static class DocumentReadScope
         Hidden(sfera, id, grantedBranches) ? null : sfera.Dokumenty().Dane.Wszystkie().FirstOrDefault(d => d.Id == id);
 
     /// <summary>
-    /// The unit symbol of each document in <paramref name="ids"/> that exists (null: no unit); one SQL query. Empty for a
-    /// key without branches, which needs none. Must run on the SDK thread.
+    /// The unit of each document in <paramref name="ids"/> that exists; one SQL query. Empty for a key without branches,
+    /// which needs none. Must run on the SDK thread.
     /// </summary>
-    public static Dictionary<int, string?> Branches(Uchwyt sfera, IEnumerable<int> ids, IReadOnlyCollection<string> grantedBranches)
+    public static Dictionary<int, DocumentUnit> Branches(Uchwyt sfera, IEnumerable<int> ids, IReadOnlyCollection<string> grantedBranches)
     {
         var wanted = ids.Distinct().ToList();
         if (grantedBranches.Count == 0 || wanted.Count == 0)
         {
-            return new Dictionary<int, string?>();
+            return new Dictionary<int, DocumentUnit>();
         }
 
         return sfera.Dokumenty().Dane.Wszystkie()
             .Where(d => wanted.Contains(d.Id))
-            .Select(d => new { d.Id, Branch = d.MiejsceWprowadzenia == null ? null : d.MiejsceWprowadzenia.Symbol })
+            .Select(d => new
+            {
+                d.Id,
+                HasUnit = d.MiejsceWprowadzeniaId != null,
+                Branch = d.MiejsceWprowadzenia == null ? null : d.MiejsceWprowadzenia.Symbol,
+            })
             .AsEnumerable()
             .GroupBy(d => d.Id)
-            .ToDictionary(g => g.Key, g => OrganizationUnits.Symbol(g.First().Branch));
+            .ToDictionary(g => g.Key, g => DocumentUnit.Of(g.First().HasUnit, g.First().Branch));
     }
 
     /// <summary>
@@ -80,7 +92,7 @@ public static class DocumentReadScope
     /// (<see cref="Branches"/>: not found) is left out: fail closed. Without branches every item stays.
     /// </summary>
     public static (List<T> Visible, int Hidden) Visible<T>(IEnumerable<T> items, Func<T, int> documentId,
-        IReadOnlyDictionary<int, string?> branches, IReadOnlyCollection<string> grantedBranches)
+        IReadOnlyDictionary<int, DocumentUnit> branches, IReadOnlyCollection<string> grantedBranches)
     {
         var all = items.ToList();
         if (grantedBranches.Count == 0)
@@ -88,7 +100,7 @@ public static class DocumentReadScope
             return (all, 0);
         }
 
-        bool Granted(int id) => branches.TryGetValue(id, out var branch) && Readable(grantedBranches, branch);
+        bool Granted(int id) => branches.TryGetValue(id, out var unit) && Readable(grantedBranches, unit);
 
         var visible = all.Where(item => Granted(documentId(item))).ToList();
         var hidden = all.Select(documentId).Where(id => !Granted(id)).Distinct().Count();
@@ -103,7 +115,7 @@ public static class DocumentReadScope
     /// was. <paramref name="branches"/> must cover the links and <c>correction.originalDocumentId</c>.
     /// </summary>
     public static string? ScopeDetail(DocumentDto dto, IReadOnlyList<RelatedDocumentDto> links,
-        IReadOnlyDictionary<int, string?> branches, IReadOnlyCollection<string> grantedBranches)
+        IReadOnlyDictionary<int, DocumentUnit> branches, IReadOnlyCollection<string> grantedBranches)
     {
         dto.RelatedDocuments = Visible(links, l => l.Id, branches, grantedBranches).Visible;
         if (grantedBranches.Count == 0)
@@ -111,7 +123,7 @@ public static class DocumentReadScope
             return null;
         }
 
-        bool Granted(int id) => branches.TryGetValue(id, out var branch) && Readable(grantedBranches, branch);
+        bool Granted(int id) => branches.TryGetValue(id, out var unit) && Readable(grantedBranches, unit);
 
         var hidden = links.Select(l => l.Id).Where(id => !Granted(id)).ToHashSet();
         if (dto.Correction is { } correction
@@ -137,4 +149,20 @@ public static class DocumentReadScope
         1 => "1 linked document in a branch this API key was not granted is not listed.",
         _ => $"{hidden} linked documents in a branch this API key was not granted are not listed.",
     };
+}
+
+/// <summary>
+/// The unit a document was entered in, as the read scope needs it (<see cref="DocumentReadScope.Readable"/>): whether it
+/// has one (<c>Dokument.MiejsceWprowadzeniaId</c> set) and the unit's symbol (null when empty or not read).
+/// </summary>
+public readonly record struct DocumentUnit(bool HasUnit, string? Symbol)
+{
+    /// <summary>No unit: the document belongs to no branch.</summary>
+    public static DocumentUnit None => new(false, null);
+
+    /// <summary>A unit and its symbol, empty as null.</summary>
+    public static DocumentUnit In(string? symbol) => new(true, OrganizationUnits.Symbol(symbol));
+
+    /// <summary><see cref="In"/> when <paramref name="hasUnit"/>, else <see cref="None"/>.</summary>
+    public static DocumentUnit Of(bool hasUnit, string? symbol) => hasUnit ? In(symbol) : None;
 }

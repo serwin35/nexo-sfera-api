@@ -19,8 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   document outside them keeps `correction` without the original's id and number.
 - `GET /api/inventory/lot-trace`: for a key limited to branches, a document of another branch keeps its place, type and
   quantities but not its number ("WZ in a branch this API key was not granted"), as `line-links` answers it.
-- A document without a unit (`MiejsceWprowadzenia` null) belongs to no branch: these reads show it to every key. The
-  writes still answer it 404 for a key limited to branches. A key without branches sees everything, as before, with no
+- A document without a unit (`MiejsceWprowadzeniaId` null) belongs to no branch: these reads show it to every key. A
+  document whose unit has no symbol, or whose unit cannot be read, stays hidden from a limited key. The writes still
+  answer a document without a unit 404 for a key limited to branches. A key without branches sees everything, as before, with no
   extra query.
 
 ### Added (2026-12-13) - cancel and delete a document (`POST /api/documents/{id}/cancel`, `DELETE /api/documents/{id}`)

@@ -33,12 +33,15 @@ public class InventoryLotTraceController : ControllerBase
     private const string Schema = "ModelDanychContainer";
 
     /// <summary>
-    /// One document of an aggregated list: full number, type symbol and unit symbol (<c>Dokumenty.MiejsceWprowadzeniaId</c>
-    /// → <c>JednostkiOrganizacyjne.Symbol</c>), split by <see cref="LotTrace.FieldSeparator"/>; a document without a number
-    /// is skipped by <c>STRING_AGG</c>, as before. <c>nvarchar(max)</c>: no 8000-byte limit on the aggregate.
+    /// One document of an aggregated list: full number, type symbol, unit symbol (<c>Dokumenty.MiejsceWprowadzeniaId</c>
+    /// → <c>JednostkiOrganizacyjne.Symbol</c>) and whether it has a unit at all (<see cref="LotTrace.NoUnit"/> when
+    /// <c>MiejsceWprowadzeniaId</c> is null, else "1"; a unit the join misses keeps "1" and an empty symbol, so it stays
+    /// closed), split by <see cref="LotTrace.FieldSeparator"/>; a document without a number is skipped by
+    /// <c>STRING_AGG</c>, as before. <c>nvarchar(max)</c>: no 8000-byte limit on the aggregate.
     /// </summary>
     private const string DocumentEntry =
-        "CAST(d.NumerWewnetrzny_PelnaSygnatura + @fieldSeparator + ISNULL(d.Symbol, N'') + @fieldSeparator + ISNULL(jo.Symbol, N'') AS nvarchar(max))";
+        "CAST(d.NumerWewnetrzny_PelnaSygnatura + @fieldSeparator + ISNULL(d.Symbol, N'') + @fieldSeparator + ISNULL(jo.Symbol, N'')"
+        + " + @fieldSeparator + CASE WHEN d.MiejsceWprowadzeniaId IS NULL THEN N'0' ELSE N'1' END AS nvarchar(max))";
 
     private const string ReceiptsSql = $@"
 SELECT pr.Id, pr.Data, pr.Ilosc, pr.RozchodZrodlowy_Id,
@@ -1399,15 +1402,19 @@ public static class LotTrace
     /// <summary>Between the documents of an aggregated list (ASCII record separator).</summary>
     public const char RecordSeparator = '\u001e';
 
-    /// <summary>Between the number, type symbol and unit symbol of one document (ASCII unit separator).</summary>
+    /// <summary>Between the number, type symbol, unit symbol and unit flag of one document (ASCII unit separator).</summary>
     public const char FieldSeparator = '\u001f';
+
+    /// <summary>The fourth field of a document without a unit (<c>MiejsceWprowadzeniaId</c> null); "1" otherwise.</summary>
+    public const string NoUnit = "0";
 
     /// <summary>
     /// The documents of a receipt, an issue or a reservation as a key granted <paramref name="grantedBranches"/> (empty:
     /// no limit) sees them: full numbers joined by ", ", as before. A document outside those branches keeps its place and
     /// type symbol but not its number: "WZ in a branch this API key was not granted"; so does an entry whose fields cannot
-    /// be read (fail closed). A document without a unit (empty unit field) belongs to no branch: every key reads it
-    /// (<see cref="DocumentReadScope.Readable"/>). Null when the SQL gave none.
+    /// be read, or whose unit has no symbol (fail closed). A document without a unit (<c>MiejsceWprowadzeniaId</c> null,
+    /// the fourth field "0") belongs to no branch: every key reads it (<see cref="DocumentReadScope.Readable"/>). Null when
+    /// the SQL gave none.
     /// </summary>
     public static string? Documents(string? aggregated, IReadOnlyCollection<string> grantedBranches)
     {
@@ -1420,7 +1427,8 @@ public static class LotTrace
         {
             var fields = entry.Split(FieldSeparator);
             if (grantedBranches.Count == 0
-                || (fields.Length > 2 && DocumentReadScope.Readable(grantedBranches, OrganizationUnits.Symbol(fields[2]))))
+                || (fields.Length > 3
+                    && DocumentReadScope.Readable(grantedBranches, DocumentUnit.Of(fields[3] != NoUnit, fields[2]))))
             {
                 return fields[0];
             }

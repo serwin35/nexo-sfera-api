@@ -236,8 +236,9 @@ w oddziale IT:
   nich `404` z tym samym komunikatem co brak dokumentu. Powiązany dokument spoza nich znika z `relatedDocuments` i z listy
   `associations`, a `message` mówi, ile ich pominięto. `lot-trace` pokazuje taki dokument tylko z typem („WZ in a branch
   this API key was not granted”), bez numeru. Klucz bez oddziałów widzi wszystko jak dotąd. Dokument bez jednostki
-  (`MiejsceWprowadzenia` puste) nie należy do żadnego oddziału: te trzy odczyty pokazują go każdemu kluczowi, a zapisy
-  (`POST …/associations`, `…/associate`) odpowiadają na niego kluczowi z oddziałami `404`, jak dotąd.
+  (`MiejsceWprowadzeniaId` puste) nie należy do żadnego oddziału: te trzy odczyty pokazują go każdemu kluczowi, a zapisy
+  (`POST …/associations`, `…/associate`) odpowiadają na niego kluczowi z oddziałami `404`, jak dotąd. Dokument z jednostką
+  bez symbolu (albo z jednostką, której nie da się odczytać) jest dla klucza z oddziałami ukryty.
 - Korekty (korekta faktury sprzedaży, zwrot do paragonu, korekta faktury zakupu, korekta PZ) nie przyjmują `branchSymbol`: Nexo
   zakłada je w oddziale korygowanego dokumentu. Most sprawdza to przed zapisem i odrzuca korektę, którą Nexo umieściłby
   gdzie indziej.

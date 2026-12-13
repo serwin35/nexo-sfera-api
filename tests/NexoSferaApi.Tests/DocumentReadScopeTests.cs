@@ -11,7 +11,14 @@ namespace NexoSferaApi.Tests;
 /// </summary>
 public sealed class DocumentReadScopeTests
 {
-    private static readonly Dictionary<int, string?> Branches = new() { [11] = "DMs", [12] = "IT", [13] = null };
+    // 11 DMs, 12 IT, 13 no unit, 15 a unit without a symbol.
+    private static readonly Dictionary<int, DocumentUnit> Branches = new()
+    {
+        [11] = DocumentUnit.In("DMs"),
+        [12] = DocumentUnit.In("IT"),
+        [13] = DocumentUnit.None,
+        [15] = DocumentUnit.In(""),
+    };
 
     private static RelatedDocumentDto Link(int id, string relation) => new() { Id = id, RelationType = relation };
 
@@ -20,7 +27,7 @@ public sealed class DocumentReadScopeTests
     {
         var links = new[] { Link(11, "related"), Link(12, "realized-by"), Link(14, "associates") };
 
-        var (visible, hidden) = DocumentReadScope.Visible(links, l => l.Id, new Dictionary<int, string?>(), Array.Empty<string>());
+        var (visible, hidden) = DocumentReadScope.Visible(links, l => l.Id, new Dictionary<int, DocumentUnit>(), Array.Empty<string>());
 
         Assert.Equal(new[] { 11, 12, 14 }, visible.Select(l => l.Id));
         Assert.Equal(0, hidden);
@@ -30,15 +37,19 @@ public sealed class DocumentReadScopeTests
     [Fact]
     public void ALimitedKeySeesOnlyItsBranchesAndIsToldHowManyDocumentsWereLeftOut()
     {
-        // 12 is another branch's (twice: two relations), 14 was not found (fail closed): left out. 13 has no unit, so it
-        // belongs to no branch and stays.
-        var links = new[] { Link(11, "related"), Link(12, "realized-by"), Link(12, "related"), Link(13, "associates"), Link(14, "associates") };
+        // 12 is another branch's (twice: two relations), 14 was not found and 15's unit has no symbol (fail closed): left
+        // out. 13 has no unit, so it belongs to no branch and stays.
+        var links = new[]
+        {
+            Link(11, "related"), Link(12, "realized-by"), Link(12, "related"), Link(13, "associates"), Link(14, "associates"),
+            Link(15, "related"),
+        };
 
         var (visible, hidden) = DocumentReadScope.Visible(links, l => l.Id, Branches, new[] { "DMs" });
 
         Assert.Equal(new[] { 11, 13 }, visible.Select(l => l.Id));
-        Assert.Equal(2, hidden);
-        Assert.Equal("2 linked documents in a branch this API key was not granted are not listed.", DocumentReadScope.HiddenMessage(hidden));
+        Assert.Equal(3, hidden);
+        Assert.Equal("3 linked documents in a branch this API key was not granted are not listed.", DocumentReadScope.HiddenMessage(hidden));
         Assert.Equal("1 linked document in a branch this API key was not granted is not listed.", DocumentReadScope.HiddenMessage(1));
     }
 
@@ -54,17 +65,20 @@ public sealed class DocumentReadScopeTests
     }
 
     [Theory]
-    [InlineData(null, true)]
-    [InlineData("DMs", true)]
-    [InlineData("IT", false)]
-    public void EveryKeyReadsADocumentWithoutAUnitButWritesStayClosed(string? branch, bool readable)
+    [InlineData(false, null, true)]
+    [InlineData(true, "DMs", true)]
+    [InlineData(true, "IT", false)]
+    [InlineData(true, null, false)]
+    [InlineData(true, "", false)]
+    public void EveryKeyReadsADocumentWithoutAUnitButNotAUnitWithoutASymbol(bool hasUnit, string? symbol, bool readable)
     {
         var limited = new[] { "DMs" };
+        var unit = DocumentUnit.Of(hasUnit, symbol);
 
-        Assert.Equal(readable, DocumentReadScope.Readable(limited, branch));
-        Assert.True(DocumentReadScope.Readable(Array.Empty<string>(), branch));
+        Assert.Equal(readable, DocumentReadScope.Readable(limited, unit));
+        Assert.True(DocumentReadScope.Readable(Array.Empty<string>(), unit));
         // The writes keep RequestBranch.Grants: a limited key may not write to a document without a unit.
-        Assert.Equal(branch == "DMs", RequestBranch.Grants(limited, branch));
+        Assert.Equal(symbol == "DMs", RequestBranch.Grants(limited, unit.Symbol));
     }
 
     [Fact]
@@ -102,7 +116,7 @@ public sealed class DocumentReadScopeTests
         Assert.Equal("FS 1/2026", granted.Correction.OriginalDocumentNumber);
 
         var unlimited = new DocumentDto { Correction = new DocumentCorrectionRefDto { OriginalDocumentId = 12, OriginalDocumentNumber = "FS 1/2026/IT" } };
-        Assert.Null(DocumentReadScope.ScopeDetail(unlimited, new[] { Link(12, "related") }, new Dictionary<int, string?>(), Array.Empty<string>()));
+        Assert.Null(DocumentReadScope.ScopeDetail(unlimited, new[] { Link(12, "related") }, new Dictionary<int, DocumentUnit>(), Array.Empty<string>()));
         Assert.Equal(12, unlimited.Correction!.OriginalDocumentId);
         Assert.Equal(new[] { 12 }, unlimited.RelatedDocuments!.Select(l => l.Id));
     }
