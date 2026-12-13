@@ -787,43 +787,6 @@ public sealed class PurchaseCorrectionRulesTests
             Rules.CheckDocumentChange("gross", -246.00m, -246.14m, 12, 1));
     }
 
-    [Theory]
-    [InlineData((int)InsERT.Moria.Dokumenty.Logistyka.TypDokumentu.PrzyjecieZewnetrzne, true)]
-    [InlineData((int)InsERT.Moria.Dokumenty.Logistyka.TypDokumentu.KorektaPrzyjeciaZewnetrznego, false)]
-    [InlineData((int)InsERT.Moria.Dokumenty.Logistyka.TypDokumentu.DokumentZakupu, false)]
-    [InlineData((int)InsERT.Moria.Dokumenty.Logistyka.TypDokumentu.Przyjeciowe, false)]
-    public void AReceiptLineIsKnownByItsDocumentTypeNotItsSymbol(int documentType, bool receipt)
-    {
-        // The realizing PZ of an FZ entered first: TypDokumentu.PrzyjecieZewnetrzne (8), whatever symbol the PZ has.
-        Assert.Equal(receipt, Rules.IsReceipt(documentType));
-    }
-
-    [Fact]
-    public void TheWriterRefusesALinkedLineWhoseDocumentTypeCannotBeRead()
-    {
-        // Source scan (comments aside): the realizing line's type is read with an ok flag and counted as unreadable,
-        // never compared by symbol.
-        var code = string.Join("\n", File.ReadAllLines(System.IO.Path.Combine(SourceRoot(), "Helpers", "PurchaseCorrectionWriter.cs"))
-            .Where(line => !line.TrimStart().StartsWith("//", StringComparison.Ordinal)));
-
-        Assert.Contains("Rules.IsReceipt(", code);
-        Assert.Contains("Konfiguracja.TypDokumentu", code);
-        Assert.DoesNotContain("line.Dokument.Symbol) == Rules.CorrectedSymbol", code);
-        Assert.Contains("Rules.ChangedVatRates(result.Vat", code);
-    }
-
-    [Fact]
-    public void OnlyVatRatesTheCorrectionChangesCountForTheRounding()
-    {
-        Assert.Equal(1, Rules.ChangedVatRates(new[]
-        {
-            (Net: -100.00m, Vat: -23.00m, Gross: -123.00m),
-            (Net: 0m, Vat: 0m, Gross: 0m),
-        }));
-        Assert.Equal(2, Rules.ChangedVatRates(new[] { (Net: 0m, Vat: 0.01m, Gross: 0.01m), (Net: -5m, Vat: 0m, Gross: -5m) }));
-        Assert.Equal(0, Rules.ChangedVatRates(Array.Empty<(decimal Net, decimal Vat, decimal Gross)>()));
-    }
-
     [Fact]
     public void EachVatRateMayRoundByAGroszToo()
     {

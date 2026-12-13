@@ -1,5 +1,4 @@
 using System.Text.Json;
-using InsERT.Moria.Dokumenty.Logistyka;
 using NexoSferaApi.Models.Requests;
 using Xunit;
 using Payment = NexoSferaApi.Helpers.RequestedPaymentRules;
@@ -812,53 +811,17 @@ public sealed class PurchaseInvoiceFromReceiptsRulesTests
         // The FZ↔PZ document link (DokumentyRealizowane) is what the realized-PZ guard reads: without it a retry would
         // invoice the PZ again, so a miss is notKept (500, saved, the id), as a line-level miss is.
         const string saved = "Saved FZ 2023/12/9 (id 900)";
-        var pz146 = new Rules.RealizedDocument(146, (int)TypDokumentu.PrzyjecieZewnetrzne, "PZ");
-        var pz147 = new Rules.RealizedDocument(147, (int)TypDokumentu.PrzyjecieZewnetrzne, "PZ");
 
-        var match = Rules.CheckSavedRealization(saved, new[] { 146, 147 }, new[] { pz147, pz146 });
-        Assert.Empty(match.NotKept);
-        Assert.Empty(match.Warnings);
-
-        var miss = Rules.CheckSavedRealization(saved, new[] { 146, 147 },
-            new[] { pz146, new Rules.RealizedDocument(150, (int)TypDokumentu.PrzyjecieZewnetrzne, "PZ") });
+        Assert.Empty(Rules.CheckSavedRealization(saved, new[] { 146, 147 }, new[] { 147, 146 }));
         Assert.Equal(new[]
         {
             "Saved FZ 2023/12/9 (id 900), but Nexo does not show it realizing receipt(s) 147 (DokumentyRealizowane).",
-            "Saved FZ 2023/12/9 (id 900), but Nexo shows it realizing receipt(s) 150 that were not requested (DokumentyRealizowane).",
-        }, miss.NotKept);
-        Assert.Empty(miss.Warnings);
+            "Saved FZ 2023/12/9 (id 900), but Nexo shows it realizing document(s) 150 that were not requested (DokumentyRealizowane).",
+        }, Rules.CheckSavedRealization(saved, new[] { 146, 147 }, new[] { 146, 150 }));
         Assert.Equal(
             "Saved FZ 2023/12/9 (id 900), but reading back the receipts it realizes (DokumentyRealizowane) failed (see the bridge log); " +
             "check GET /api/documents/900 (relatedDocuments) and the PZ in Subiekt before going on.",
             Rules.DocumentLinksReadBackFailed(saved, 900));
-    }
-
-    [Fact]
-    public void OnlyAnExtraReceiptOrOneOfUnknownTypeIsNotKept()
-    {
-        // A ZD behind a PZ may show up in DokumentyRealizowane: that does not make a correct save a 500. A KPZ or a PZ
-        // does, and so does a document whose type cannot be read (fail closed).
-        const string saved = "Saved FZ 2023/12/9 (id 900)";
-        var pz = new Rules.RealizedDocument(146, (int)TypDokumentu.PrzyjecieZewnetrzne, "PZ");
-
-        var order = Rules.CheckSavedRealization(saved, new[] { 146 },
-            new[] { pz, new Rules.RealizedDocument(90, (int)TypDokumentu.ZamowienieDoDostawcy, "ZD") });
-        Assert.Empty(order.NotKept);
-        Assert.Equal(new[]
-        {
-            "Saved FZ 2023/12/9 (id 900); Nexo also shows it realizing document(s) 90 (ZD) that are not receipts " +
-            "(DokumentyRealizowane), e.g. the supplier order behind a PZ; check it in Subiekt.",
-        }, order.Warnings);
-
-        var correction = Rules.CheckSavedRealization(saved, new[] { 146 },
-            new[] { pz, new Rules.RealizedDocument(151, (int)TypDokumentu.KorektaPrzyjeciaZewnetrznego, "KPZ") });
-        Assert.Equal(new[] { "Saved FZ 2023/12/9 (id 900), but Nexo shows it realizing receipt(s) 151 that were not requested (DokumentyRealizowane)." },
-            correction.NotKept);
-
-        var unknown = Rules.CheckSavedRealization(saved, new[] { 146 }, new[] { pz, new Rules.RealizedDocument(152, null, null) });
-        Assert.Equal(new[] { "Saved FZ 2023/12/9 (id 900), but Nexo shows it realizing document(s) 152 of a type that could not be read (DokumentyRealizowane)." },
-            unknown.NotKept);
-        Assert.Empty(unknown.Warnings);
     }
 
     [Fact]
@@ -868,10 +831,9 @@ public sealed class PurchaseInvoiceFromReceiptsRulesTests
         var path = Path.Combine(SourceRoot(), "Helpers", "PurchaseInvoiceFromReceipts.cs");
         var code = string.Join("\n", File.ReadAllLines(path).Where(line => !line.TrimStart().StartsWith("//", StringComparison.Ordinal)));
 
-        Assert.Contains("var documentLinks = Rules.CheckSavedRealization(", code);
-        Assert.Contains("notKept.AddRange(documentLinks.NotKept);", code);
-        Assert.Contains("result.Warnings.AddRange(documentLinks.Warnings);", code);
+        Assert.Contains("notKept.AddRange(Rules.CheckSavedRealization(", code);
         Assert.Contains("notKept.Add(Rules.DocumentLinksReadBackFailed(", code);
+        Assert.DoesNotContain("Warnings.AddRange(Rules.CheckSavedRealization(", code);
         // The line-level read-back has a name of its own: Rules.CheckSavedRealization is the document-level check.
         Assert.Empty(System.Text.RegularExpressions.Regex.Matches(code, @"static\s+[\w<>]+\s+CheckSavedRealization\s*\("));
     }

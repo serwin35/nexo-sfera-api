@@ -84,48 +84,6 @@ public sealed class ExplicitDocumentNumberTests
     }
 
     [Fact]
-    public void GivesTheNumberBackOnceWhenTheSaveThrewAndNoDocumentHasIt()
-    {
-        var numbering = new FakeNumbering { PreviewNumber = "24" };
-
-        using (var reservation = new ExplicitDocumentNumber(NullLogger.Instance, "test"))
-        {
-            Assert.Null(reservation.Reserve(numbering.Document, 24));
-            Assert.Null(reservation.CheckBeforeSave());
-            reservation.MarkSaveAttempted();
-            Assert.True(reservation.ReleaseAfterFailedSave());
-            Assert.False(reservation.ReleaseAfterFailedSave());
-        }
-
-        Assert.Equal(1, numbering.Released);
-    }
-
-    [Fact]
-    public void ReportsAFailedGiveBackAfterAThrowAndKeepsTheNumber()
-    {
-        var numbering = new FakeNumbering { PreviewNumber = "24", ReleaseFailure = new TimeoutException("SQL timeout") };
-
-        using (var reservation = new ExplicitDocumentNumber(NullLogger.Instance, "test"))
-        {
-            Assert.Null(reservation.Reserve(numbering.Document, 24));
-            reservation.MarkSaveAttempted();
-            Assert.False(reservation.ReleaseAfterFailedSave());
-        }
-
-        Assert.Equal(1, numbering.Released);
-    }
-
-    [Fact]
-    public void GivesNothingBackAfterAThrowWithoutAReservation()
-    {
-        using var reservation = new ExplicitDocumentNumber(NullLogger.Instance, "test");
-        reservation.MarkSaveAttempted();
-
-        Assert.False(reservation.ReleaseAfterFailedSave());
-        Assert.Null(reservation.NumberBeforeSave);
-    }
-
-    [Fact]
     public void RefusesASeriesWithoutManualNumbersBeforeReserving()
     {
         var numbering = new FakeNumbering { ManualAllowed = false };
@@ -418,7 +376,6 @@ public sealed class ExplicitDocumentNumberTests
         public List<int> Reserved { get; } = new();
         public List<string> ReservedExtensions { get; } = new();
         public int Released { get; set; }
-        public Exception? ReleaseFailure { get; init; }
 
         public IObiektNumerowany Document
         {
@@ -467,7 +424,6 @@ public sealed class ExplicitDocumentNumberTests
                     return new PodgladNumeru(state.PreviewPrefix, state.PreviewNumber, '/', state.PreviewExtension, state.PreviewSuffix);
                 case "ZwolnijNumer":
                     state.Released++;
-                    if (state.ReleaseFailure != null) throw state.ReleaseFailure;
                     return null;
                 default:
                     throw new NotSupportedException($"Unexpected call {targetMethod?.Name}");

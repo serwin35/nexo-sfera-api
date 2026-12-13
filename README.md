@@ -576,40 +576,12 @@ rozszerzenia, kończy się to 400 i nic nie jest zapisane; numer nigdy nie jest 
 `POST /api/documents/receipt`, odmawiają pola (400). `GET /api/documents/{id}` podaje rozszerzenie w `numberExtension`.
 
 **Numer, gdy `Zapisz()` rzuci wyjątek** - `POST /api/documents/sales-invoice` i `receipt` (`documentNumber`),
-`customer-order` i `purchase-invoice` (`reserveNumber`). Numer zarezerwowany wraca do serii (`ZwolnijNumer`), gdy dokument
-na pewno nie został zapisany: odmowa przed `Zapisz()` albo `Zapisz()` zwróciło `false` (`400`). Gdy `Zapisz()` rzuci
-wyjątek (np. timeout SQL), most od razu czyta bazę na świeżo, trzema zapytaniami: dokument z tym pełnym numerem
-(`NumerWewnetrzny.PelnaSygnatura`), tym samym symbolem i oddziałem; wiersz o identyfikatorze, który dokument dostał w
-pamięci podczas zapisu; dokument z tym samym licznikiem numeracji i numerem kolejnym (`NumerWewnetrzny.IdLicznika`,
-`Numer`, rozszerzenie), niezależnie od tego, jak numer jest zapisany tekstem. Każdy z wyników to `500`:
-
-- jest jeden — `saved: true`, „saved, not as confirmed”, w `errors` najpierw `documentId: 120731 (FS 2024/06/24)`. Dokument
-  jest zapisany: sprawdź go `GET /api/documents/{id}`, nie wysyłaj żądania ponownie;
-- nie ma żadnego i wszystkie trzy zapytania się wykonały — `saved: false`, numer wrócił do serii
-  (`number: ... (given back)`), ponowienie jest bezpieczne. Gdy oddanie numeru się nie uda: `saved: false` i
-  `number: ... (still reserved)` — nic nie zapisano, ale numer jest zajęty (odzyskanie niżej);
-- w każdym innym przypadku wynik jest nieznany: bez `saved`, numer zostaje (`number: ... (kept)`). Tak jest, gdy odczyt
-  bazy się nie udał, numer ma więcej niż jeden dokument, numeru nie zarezerwowano, oddział dokumentu jest nieznany albo
-  licznik lub numer kolejny nie dał się odczytać (wtedy brak dokumentu po tekście numeru nie jest dowodem). Odzyskanie
-  niżej; bez numeru sprawdź listę dokumentów.
-
-Rezerwacja to osobny, od razu zatwierdzony wiersz `Przedzialy` w bazie Nexo (`ZrodloNumerow.Zarezerwuj`), więc numer, który
-został zarezerwowany, a dokumentu z nim nie ma, Nexo odrzuca przy każdym ponowieniu („Żądany numer N jest już zajęty”).
-Wiersz należy do sesji aplikacji mostu: `Przedzialy.SesjaRezerwujaca` to klucz obcy do `mox.application_session`. Gdy
-sesja się kończy (`sp_application_session_stop` z `SqlApplicationSession.Dispose` albo czyszczenie wygasłych sesji),
-trigger `mox.tr_InsteadOfDeleteApplicationSession` kasuje jej niezatwierdzone rezerwacje. Zapis dokumentu zatwierdza
-rezerwację w swojej transakcji (`ZatwierdzRezerwacje` zeruje `SesjaRezerwujaca`), więc koniec sesji nigdy nie zwalnia
-numeru zapisanego dokumentu (odczyt IL/SQL SDK 62, nie sprawdzone na bazie). Most zamyka sesję (`Uchwyt.Dispose`) przy
-`POST /api/health/reconnect` i przy łagodnym zatrzymaniu.
-
-Ręczne odzyskanie, gdy most nie mógł rozstrzygnąć wyniku (wynik nieznany) albo oddanie numeru się nie udało:
-
-1. `GET /api/documents/by-number/{numer}` (`/` jako `%2F`). Jest dokument — zapisany, nie wysyłaj ponownie.
-2. Nie ma (`404`) — `POST /api/health/reconnect` kluczem tej firmy (rekonektuje tylko jej połączenie) albo łagodny restart
-   mostu. Nigdy `kill -9` ani twarde ubicie procesu: sesja zostaje wtedy do jej wygaśnięcia, a numer zajęty.
-3. Wyślij to samo żądanie z tym samym numerem.
-
-Wcześniej FS i PA z komunikatami walidacji po wyjątku dostawały `400`; każdy wyjątek z `Zapisz()` to `500`.
+`customer-order` i `purchase-invoice` (`reserveNumber`). Numer zarezerwowany wraca do serii (`ZwolnijNumer`) tylko wtedy,
+gdy dokument na pewno nie został zapisany: odmowa przed `Zapisz()` albo `Zapisz()` zwróciło `false` (`400`). Gdy `Zapisz()`
+rzuci wyjątek (np. timeout SQL po zatwierdzeniu transakcji), wynik jest nieznany: numer zostaje zarezerwowany, a odpowiedź
+to `500` bez `saved`, z komunikatem „the outcome is unknown” i numerem w `errors` (`number: FS 2024/06/24 (kept)`).
+Przed ponowieniem sprawdź `GET /api/documents/by-number/{numer}` (`/` jako `%2F`); bez zarezerwowanego numeru — listę
+dokumentów. Wcześniej FS i PA z komunikatami walidacji po wyjątku dostawały `400`; teraz każdy wyjątek z `Zapisz()` to `500`.
 
 ### Utworzenie paragonu
 

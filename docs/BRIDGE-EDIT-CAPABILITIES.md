@@ -221,22 +221,8 @@ Locks that recur below, and where the bridge reads them:
    `PierwszaData`, `OstatniaData`) [doc].
 5. Giving a reservation back without saving: `IObiektNumerowany.ZwolnijNumer()` [doc: "Zwalnia zarezerwowany numer"].
    The bridge gives a number reserved for a new document back only when the document is surely not saved (a refusal
-   before `Zapisz()`, or `Zapisz()` returned false). When `Zapisz()` throws, the commit may or may not have happened, so
-   the bridge reads the database afresh (`SavedNumberLookup`): the reserved full number with the symbol and branch; the
-   row with the document's in-memory id; the numbering counter and sequence number (`NumerWewnetrzny.IdLicznika`, `Numer`,
-   the extension), which does not depend on how the number is written. One found → 500 `saved: true` with its id; none,
-   with all three reads run → `ZwolnijNumer()` through the same reservation and 500 `saved: false`, safe to retry; a read
-   that fails or cannot run (unknown branch, counter or sequence), or several found → 500 "outcome unknown", the number
-   kept (`SaveThrewException`, `NumberReservation`, `ExplicitDocumentNumber`). The reservation is its own committed row
-   (`ZrodloNumerow.Zarezerwuj` inserts a `Przedzialy` row in its own transaction, and `PrzedzialInfoHelper.CzyDostepny`
-   ignores the session) [IL], so a number kept after a throw before the commit is refused as taken on every retry.
-   `Przedzialy.SesjaRezerwujaca` is a foreign key to `mox.application_session`; when the session ends
-   (`sp_application_session_stop` from `SqlApplicationSession.Dispose`, or the purge of expired sessions), the trigger
-   `mox.tr_InsteadOfDeleteApplicationSession` deletes its unconfirmed rows, and `ZatwierdzRezerwacje` nulls
-   `SesjaRezerwujaca` inside the document's own transaction, so a session end never frees a saved document's number
-   [IL/SQL; **unverified at runtime**]. The bridge disposes its `Uchwyt` on `POST /api/health/reconnect` and on a graceful
-   shutdown: the manual recovery when the bridge cannot resolve the outcome (by-number absent → reconnect or graceful
-   restart, never a kill → retry the same number). On
+   before `Zapisz()`, or `Zapisz()` returned false); when `Zapisz()` throws, the commit may have happened, so the number
+   is kept and the answer is 500 "outcome unknown" with the number (`NumberReservation`, `ExplicitDocumentNumber`). On
    a saved document it is `ZwolnijNumer(false, false, true)`, which, read from the IL, releases only the current
    reservation and not the original number [IL; **unverified at runtime**: compiled-code reading only, not observed on a
    database].
