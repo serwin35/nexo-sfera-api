@@ -60,6 +60,12 @@ endpoint can check without saving (`dryRun`, `validateOnly` or `apply: false`).
 `GET {id}/associations` also lists the `Skojarzenie` entries (`relationType: related`), so `POST {id}/associations` can
 be read back there.
 
+Reads of one document: `GET {id}` and `GET {id}/associations` see only the API key's branches (`DocumentReadScope`): a
+document outside them answers 404 with the text of a missing one, and a linked document outside them is left out of
+`relatedDocuments` / the list, counted in `message`; a correction's original outside them loses its id and number.
+`GET /api/inventory/lot-trace` keeps such a document's type and quantities but not its number. A document without a unit
+is read by every key (`DocumentReadScope.Readable`); the writes keep refusing it to a limited key.
+
 Reads that pick a document: `GET by-number/{number}` of `/api/documents`, `/api/offers` and `/api/customer-orders` compare
 the full number exactly (letter case and surrounding blanks aside, `%2F` for '/'), answer 409 with the ids when several
 documents carry it, and see only the API key's branches (`DocumentByNumber`). They used to return the first document whose

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security (2026-12-13) - branch scope of document reads
+- **Deploy precondition: merge and deploy only after the owner confirms that WolfFire's API key has no branch
+  restriction, or is granted both DMs and IT.** WolfFire takes a 404 on `GET /api/documents/{id}` for a deleted
+  document and cancels the order after 20 h or more (COD-965), so a WolfFire key limited to DMs would cancel the orders of
+  IT documents.
+- `GET /api/documents/{id}` and `GET /api/documents/{id}/associations` see only the API key's branches: a document outside
+  them answers 404 with the text of a missing one (`Document {id}: not found, or not in a branch this API key was
+  granted.`, now also for a missing document; it was `Document with ID {id} not found`). A linked document outside them
+  is left out of `relatedDocuments` and of the associations list, and `message` says how many were; a correction of a
+  document outside them keeps `correction` without the original's id and number.
+- `GET /api/inventory/lot-trace`: for a key limited to branches, a document of another branch keeps its place, type and
+  quantities but not its number ("WZ in a branch this API key was not granted"), as `line-links` answers it.
+- A document without a unit (`MiejsceWprowadzenia` null) belongs to no branch: these reads show it to every key. The
+  writes still answer it 404 for a key limited to branches. A key without branches sees everything, as before, with no
+  extra query.
+
 ### Added (2026-12-13) - cancel and delete a document (`POST /api/documents/{id}/cancel`, `DELETE /api/documents/{id}`)
 - Typed (`DocumentRemovalWriter`, `DocumentRemovalRules`), one document per request, no cascades. Cancel: FS, FZ, PZ, WZ,
   with the cancel status of the document's type (`StatusDokumentu.Uniewazniony` whose `TypyDokumentow` holds its

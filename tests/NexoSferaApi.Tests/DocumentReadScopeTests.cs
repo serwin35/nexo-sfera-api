@@ -1,0 +1,165 @@
+using NexoSferaApi.Helpers;
+using NexoSferaApi.Models.Dto;
+using Xunit;
+
+namespace NexoSferaApi.Tests;
+
+/// <summary>
+/// API-key branch scope of the document reads that were not scoped (<see cref="DocumentReadScope"/>): the rules, and a
+/// scan of the actions that every one of them reads the key's branches (no Nexo needed). The association writes and the
+/// customer resolver are scanned in <see cref="CustomerAndAssociationSourceTests"/>.
+/// </summary>
+public sealed class DocumentReadScopeTests
+{
+    private static readonly Dictionary<int, string?> Branches = new() { [11] = "DMs", [12] = "IT", [13] = null };
+
+    private static RelatedDocumentDto Link(int id, string relation) => new() { Id = id, RelationType = relation };
+
+    [Fact]
+    public void AKeyWithoutBranchesSeesEveryLink()
+    {
+        var links = new[] { Link(11, "related"), Link(12, "realized-by"), Link(14, "associates") };
+
+        var (visible, hidden) = DocumentReadScope.Visible(links, l => l.Id, new Dictionary<int, string?>(), Array.Empty<string>());
+
+        Assert.Equal(new[] { 11, 12, 14 }, visible.Select(l => l.Id));
+        Assert.Equal(0, hidden);
+        Assert.Null(DocumentReadScope.HiddenMessage(hidden));
+    }
+
+    [Fact]
+    public void ALimitedKeySeesOnlyItsBranchesAndIsToldHowManyDocumentsWereLeftOut()
+    {
+        // 12 is another branch's (twice: two relations), 14 was not found (fail closed): left out. 13 has no unit, so it
+        // belongs to no branch and stays.
+        var links = new[] { Link(11, "related"), Link(12, "realized-by"), Link(12, "related"), Link(13, "associates"), Link(14, "associates") };
+
+        var (visible, hidden) = DocumentReadScope.Visible(links, l => l.Id, Branches, new[] { "DMs" });
+
+        Assert.Equal(new[] { 11, 13 }, visible.Select(l => l.Id));
+        Assert.Equal(2, hidden);
+        Assert.Equal("2 linked documents in a branch this API key was not granted are not listed.", DocumentReadScope.HiddenMessage(hidden));
+        Assert.Equal("1 linked document in a branch this API key was not granted is not listed.", DocumentReadScope.HiddenMessage(1));
+    }
+
+    [Fact]
+    public void AKeyGrantedEveryBranchSeesEveryLinkWithAUnit()
+    {
+        var links = new[] { Link(11, "related"), Link(12, "realized-by") };
+
+        var (visible, hidden) = DocumentReadScope.Visible(links, l => l.Id, Branches, new[] { "DMs", "IT" });
+
+        Assert.Equal(new[] { 11, 12 }, visible.Select(l => l.Id));
+        Assert.Equal(0, hidden);
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("DMs", true)]
+    [InlineData("IT", false)]
+    public void EveryKeyReadsADocumentWithoutAUnitButWritesStayClosed(string? branch, bool readable)
+    {
+        var limited = new[] { "DMs" };
+
+        Assert.Equal(readable, DocumentReadScope.Readable(limited, branch));
+        Assert.True(DocumentReadScope.Readable(Array.Empty<string>(), branch));
+        // The writes keep RequestBranch.Grants: a limited key may not write to a document without a unit.
+        Assert.Equal(branch == "DMs", RequestBranch.Grants(limited, branch));
+    }
+
+    [Fact]
+    public void ACorrectionOfADocumentWithoutAUnitKeepsItsOriginal()
+    {
+        var dto = new DocumentDto { Correction = new DocumentCorrectionRefDto { OriginalDocumentId = 13, OriginalDocumentNumber = "FS 3/2026" } };
+
+        Assert.Null(DocumentReadScope.ScopeDetail(dto, Array.Empty<RelatedDocumentDto>(), Branches, new[] { "DMs" }));
+        Assert.Equal(13, dto.Correction!.OriginalDocumentId);
+        Assert.Equal("FS 3/2026", dto.Correction.OriginalDocumentNumber);
+    }
+
+    [Fact]
+    public void ACorrectionKeepsItsOriginalOnlyInAGrantedBranch()
+    {
+        // KFS 13 corrects FS 12 of another branch, which is also a related document.
+        var dto = new DocumentDto { Correction = new DocumentCorrectionRefDto { OriginalDocumentId = 12, OriginalDocumentNumber = "FS 1/2026/IT" } };
+        var links = new[] { Link(11, "related"), Link(12, "related") };
+
+        var message = DocumentReadScope.ScopeDetail(dto, links, Branches, new[] { "DMs" });
+
+        Assert.Equal(new[] { 11 }, dto.RelatedDocuments!.Select(l => l.Id));
+        Assert.NotNull(dto.Correction);
+        Assert.Null(dto.Correction!.OriginalDocumentId);
+        Assert.Null(dto.Correction.OriginalDocumentNumber);
+        Assert.Equal("1 linked document in a branch this API key was not granted is not listed.", message);
+    }
+
+    [Fact]
+    public void ACorrectionOfAGrantedDocumentAndAKeyWithoutBranchesAreUntouched()
+    {
+        var granted = new DocumentDto { Correction = new DocumentCorrectionRefDto { OriginalDocumentId = 11, OriginalDocumentNumber = "FS 1/2026" } };
+        Assert.Null(DocumentReadScope.ScopeDetail(granted, new[] { Link(11, "related") }, Branches, new[] { "DMs" }));
+        Assert.Equal(11, granted.Correction!.OriginalDocumentId);
+        Assert.Equal("FS 1/2026", granted.Correction.OriginalDocumentNumber);
+
+        var unlimited = new DocumentDto { Correction = new DocumentCorrectionRefDto { OriginalDocumentId = 12, OriginalDocumentNumber = "FS 1/2026/IT" } };
+        Assert.Null(DocumentReadScope.ScopeDetail(unlimited, new[] { Link(12, "related") }, new Dictionary<int, string?>(), Array.Empty<string>()));
+        Assert.Equal(12, unlimited.Correction!.OriginalDocumentId);
+        Assert.Equal(new[] { 12 }, unlimited.RelatedDocuments!.Select(l => l.Id));
+    }
+
+    [Fact]
+    public void ACorrectionsNumberWithoutAnIdIsHiddenFromALimitedKey()
+    {
+        var dto = new DocumentDto { Correction = new DocumentCorrectionRefDto { OriginalDocumentNumber = "FS 1/2026/IT" } };
+
+        DocumentReadScope.ScopeDetail(dto, Array.Empty<RelatedDocumentDto>(), Branches, new[] { "DMs" });
+
+        Assert.Null(dto.Correction!.OriginalDocumentNumber);
+    }
+
+    [Theory]
+    [InlineData("Controllers/DocumentsController.cs", "GetDocument(int id)", "DocumentReadScope.Hidden(")]
+    [InlineData("Controllers/DocumentsController.cs", "GetDocumentAssociations(int id)", "DocumentReadScope.Find(")]
+    [InlineData("Controllers/InventoryLotTraceController.cs", "GetLotTrace(", "LotTrace.Documents(")]
+    public void EveryDocumentReadReadsTheKeysBranches(string file, string action, string scope)
+    {
+        var body = ActionBody(file, action);
+
+        Assert.Contains("RequestBranch.Granted(User)", body);
+        Assert.Contains(scope, body);
+    }
+
+    /// <summary>The source of one action: from its signature to its closing brace at class level.</summary>
+    private static string ActionBody(string file, string signature)
+    {
+        var code = Code(file);
+        var start = code.IndexOf(signature, StringComparison.Ordinal);
+        Assert.True(start >= 0, $"{signature} not found in {file}");
+        var end = code.IndexOf("\n    }\n", start, StringComparison.Ordinal);
+        Assert.True(end > start, $"the end of {signature} not found in {file}");
+        return code[start..end];
+    }
+
+    private static string Code(string file) =>
+        string.Join("\n", File.ReadAllLines(Path.Combine(SourceRoot(), file))
+            .Where(line => !line.TrimStart().StartsWith("//", StringComparison.Ordinal)));
+
+    private static string SourceRoot()
+    {
+        var configured = Environment.GetEnvironmentVariable("NEXO_SOURCE_ROOT");
+        if (!string.IsNullOrWhiteSpace(configured))
+        {
+            return configured;
+        }
+
+        for (var current = new DirectoryInfo(AppContext.BaseDirectory); current is not null; current = current.Parent)
+        {
+            if (File.Exists(Path.Combine(current.FullName, "src", "NexoSferaApi.csproj")))
+            {
+                return Path.Combine(current.FullName, "src");
+            }
+        }
+
+        throw new DirectoryNotFoundException("src/NexoSferaApi.csproj not found above the test binaries; set NEXO_SOURCE_ROOT.");
+    }
+}
