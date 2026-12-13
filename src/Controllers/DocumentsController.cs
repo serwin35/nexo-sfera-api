@@ -807,7 +807,9 @@ public class DocumentsController : ControllerBase
     /// <c>PUT {id}/payment-terms</c> changes to a deferred payment; a bridge without the entry has no such endpoint.
     /// <c>documentPartyRoles</c> maps each document symbol to the party roles <c>PUT {id}/party</c> moves to another
     /// contractor card (the first is the document's main contractor), and <c>documentPartyFields</c> lists its body fields;
-    /// a bridge without them has no such endpoint (404).
+    /// a bridge without them has no such endpoint (404). <c>documentRemoval</c> maps <c>cancel</c> and <c>delete</c> to the
+    /// document symbols <c>POST {id}/cancel</c> and <c>DELETE {id}</c> take, and <c>documentRemovalFields</c> lists their
+    /// body fields; a bridge without them has neither endpoint.
     /// <c>requestedPayment</c> lists the endpoints that add the payment the request asks for (<c>paymentMethodId</c>/
     /// <c>paymentMethod</c>, <c>isDeferredPayment</c>, <c>dueDate</c>/<c>dueDays</c>) instead of Nexo's default; a bridge
     /// without the entry gives every document Nexo's default payment.
@@ -839,6 +841,8 @@ public class DocumentsController : ControllerBase
             ExplicitDocumentNumber = ExplicitDocumentNumber.SupportedEndpoints,
             DocumentPartyRoles = DocumentPartyRules.SupportedRoles,
             DocumentPartyFields = DocumentPartyRules.SupportedFields,
+            DocumentRemoval = DocumentRemovalRules.SupportedSymbols,
+            DocumentRemovalFields = DocumentRemovalRules.SupportedFields,
             InvoiceForm = InvoiceForm.SupportedEndpoints,
             GrossCalculation = SalesCalculation.SupportedEndpoints,
             StockIssue = InvoiceStockIssue.SupportedEndpoints,
@@ -916,18 +920,39 @@ public class DocumentsController : ControllerBase
     /// Associate another document with this one ("Dokumenty skojarzone"); dry run unless apply=true.
     /// </summary>
     /// <remarks>
-    /// This document is the main one. Only the association is saved; neither document is opened for editing.
-    /// Documents associated already (either way round) are reported with <c>alreadyAssociated</c> and left alone.
+    /// This document is the main one. Only the association is saved; neither document is opened for editing, and the saved
+    /// association is read back (<c>applied</c>). Documents associated already (either way round) are reported with
+    /// <c>alreadyAssociated</c> and left alone. 404, one message for both, checked first: no such document, or one of the
+    /// two in a branch the API key was not granted; the dry run (<c>apply: false</c>) too.
     /// </remarks>
     [HttpPost("{id}/associations")]
     [ProducesResponseType(typeof(ApiResponse<SkojarzenieResultDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<SkojarzenieResultDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<SkojarzenieResultDto>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<SkojarzenieResultDto>), StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<ApiResponse<SkojarzenieResultDto>>> AssociateDocument(int id, [FromBody] SkojarzenieRequest request)
     {
-        var result = await _sferaService.ExecuteWithLockAsync(
-            () => DocumentSkojarzenie.Associate(_sferaService.GetSfera(), id, request));
+        var grantedBranches = RequestBranch.Granted(User);
+        var (notFound, result) = await _sferaService.ExecuteWithLockAsync<(string? NotFound, SkojarzenieResultDto? Result)>(() =>
+        {
+            var sfera = _sferaService.GetSfera();
 
-        if (result.Refusal != null)
+            // A document outside the key's branches is answered exactly as a missing one, before anything is said of either
+            // document (the refusal's data names both).
+            if (DocumentSkojarzenie.Inaccessible(sfera, grantedBranches, id, request.DocumentId) is { } inaccessible)
+            {
+                return (inaccessible, null);
+            }
+
+            return (null, DocumentSkojarzenie.Associate(sfera, id, request));
+        });
+
+        if (notFound != null)
+        {
+            return NotFound(ApiResponse<SkojarzenieResultDto>.Error(notFound));
+        }
+
+        if (result!.Refusal != null)
         {
             return BadRequest(new ApiResponse<SkojarzenieResultDto> { Success = false, Data = result, Message = result.Refusal });
         }
@@ -1070,6 +1095,9 @@ public class DocumentsController : ControllerBase
     /// 2. Call ZarezerwujNumer() to reserve document number
     /// 3. Add items using Pozycje.Dodaj(towarId)
     /// 4. Call Zapisz() to save
+    /// A reserved number is given back only when nothing was saved for sure (a refusal before Zapisz(), or Zapisz()
+    /// returned false: 400). When Zapisz() throws, the outcome is unknown: 500 without <c>saved</c>, the number kept
+    /// and named; check <c>GET /api/documents/by-number/{number}</c> before retrying.
     /// </remarks>
     [HttpPost("sales-invoice")]
     [AppliesDocumentNumber]
@@ -1374,8 +1402,9 @@ public class DocumentsController : ControllerBase
                     // UstawNabywceWedlugNIP takes the NIP as stored (NIP or NIPSformatowany, with or without separators),
                     // but it refuses every NIP held by several cards, even when only one of them is active, and it does
                     // not see a card stored with a "PL" prefix; so the bridge resolves the card and sets it by id.
-                    // A missing or ambiguous customer refuses the invoice (400) before anything is saved; it used to be
-                    // logged and the invoice went on.
+                    // A missing or ambiguous customer, or a customerId and customerNIP of two different cards, refuses
+                    // the invoice (400) before anything is saved; it used to be logged and the invoice went on (and the
+                    // id won silently over the NIP).
                     var customerErrors = new List<string>();
                     var customer = CustomerReader.ContractorByIdOrNip(
                         _sferaService.GetSfera(), request.CustomerId, request.CustomerNIP, "customerId", "customerNIP", customerErrors);
@@ -2547,7 +2576,7 @@ public class DocumentsController : ControllerBase
                         return (false, null, saveBranchRefusal, new List<string> { saveBranchRefusal });
                     }
 
-                    // A stated number (and its extension) read back last before the save; disposing explicitNumber gives it back.
+                    // A stated number (and its extension) read back last before the save; a refusal here gives it back.
                     string? numberBeforeSave = explicitNumber.CheckBeforeSave();
                     if (numberBeforeSave != null)
                     {
@@ -2556,9 +2585,11 @@ public class DocumentsController : ControllerBase
 
                     _logger.LogInformation("[FS-v2] Calling Zapisz()...");
 
-                    // Wrap Zapisz in try-catch to capture any exception
+                    // Wrap Zapisz in try-catch to capture any exception. From here a stated number is kept unless
+                    // Zapisz() returns false: a throw leaves the outcome unknown.
                     object? saveResult = null;
                     Exception? saveException = null;
+                    explicitNumber.MarkSaveAttempted();
                     try
                     {
                         saveResult = faktura.Zapisz();
@@ -2673,6 +2704,7 @@ public class DocumentsController : ControllerBase
                     // saved past its validation (wrong number, buyer, totals) is worse than none.
                     if (!isSaved && saveException == null)
                     {
+                        explicitNumber.MarkNotSaved();
                         _logger.LogWarning("[FS-v2] Zapisz() returned false; reporting the validation errors, no alternative saves");
                     }
 
@@ -2847,19 +2879,21 @@ public class DocumentsController : ControllerBase
                                 _logger.LogDebug("[FS-v2] WalidujDane (post-save) failed: {Msg}", vex.Message);
                             }
 
-                            if (errors.Count == 0 && saveException != null)
-                            {
-                                // Thrown without validation messages (SQL timeout, deadlock): an empty list maps to 500,
-                                // so the client can tell a transient failure from a refusal.
-                                return (false, null, "Sales invoice save failed; the bridge log has the details", new List<string>());
-                            }
-
-                            if (errors.Count == 0)
+                            if (errors.Count == 0 && saveException == null)
                             {
                                 _logger.LogWarning("[FS-v2] No errors found but Zapisz() returned false. Document may have validation issues not exposed via standard properties.");
                                 errors.Add("Document save failed - no specific error message available from SDK");
                             }
                         }
+
+                        if (saveException != null)
+                        {
+                            // Zapisz() threw (SQL timeout, deadlock, ...), validation messages or not: the commit may have
+                            // happened. The stated number is kept; 500 "outcome unknown", never a 400 refusal.
+                            throw new SaveOutcomeUnknownException("the sales invoice", explicitNumber.NumberBeforeSave,
+                                errors ?? new List<string>(), saveException);
+                        }
+
                         return (false, null, "Failed to create sales invoice", errors ?? new List<string>());
                     }
                 }
@@ -2878,6 +2912,11 @@ public class DocumentsController : ControllerBase
                 return StatusCode(500, ApiResponse<DocumentDto>.Error(result.Message));
             }
         }
+        catch (SaveOutcomeUnknownException unknown)
+        {
+            // Logged where Zapisz() threw; no "saved" in the answer: it is unknown.
+            return StatusCode(500, ApiResponse<DocumentDto>.Error(unknown.Message, unknown.Errors.ToList()));
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating sales invoice");
@@ -2895,6 +2934,9 @@ public class DocumentsController : ControllerBase
     /// 2. Call ZarezerwujNumer() to reserve document number
     /// 3. Add items using Pozycje.Dodaj(towarId)
     /// 4. Call Zapisz() to save
+    /// A reserved number is given back only when nothing was saved for sure (a refusal before Zapisz(), or Zapisz()
+    /// returned false: 400). When Zapisz() throws, the outcome is unknown: 500 without <c>saved</c>, the number kept
+    /// and named; check <c>GET /api/documents/by-number/{number}</c> before retrying.
     /// </remarks>
     [HttpPost("customer-order")]
     [AppliesRequestBranch]
@@ -3002,13 +3044,15 @@ public class DocumentsController : ControllerBase
 
                     // CRITICAL: Reserve number AFTER setting dates - number depends on date
                     // Only if ReserveNumber flag is true - otherwise number is auto-assigned during Zapisz()
-                    // Given back on every way out but a save, an exception included (NumberReservation).
+                    // Given back on every way out that surely saved nothing; kept when Zapisz() threw (NumberReservation).
                     using var reservation = new NumberReservation(() => ReleaseReservedNumber((object)zamowienie, "ZK"));
+                    string? reservedNumber = null;
                     if (request.ReserveNumber)
                     {
                         zamowienie.ZarezerwujNumer();
                         reservation.Reserved();
-                        _logger.LogInformation("Reserved customer order number: {Number}", (string?)zamowienie.PodajPodgladNumeru()?.ToString() ?? "");
+                        reservedNumber = SdkMember.Text(() => zamowienie.PodajPodgladNumeru()?.ToString());
+                        _logger.LogInformation("Reserved customer order number: {Number}", reservedNumber ?? "");
                     }
                     else
                     {
@@ -3037,7 +3081,20 @@ public class DocumentsController : ControllerBase
                         return (false, null, saveBranchRefusal, new List<string> { saveBranchRefusal });
                     }
 
-                    if ((bool)zamowienie.Zapisz())
+                    bool isSaved;
+                    reservation.SaveAttempted();
+                    try
+                    {
+                        isSaved = (bool)zamowienie.Zapisz();
+                    }
+                    catch (Exception saveEx) when (saveEx is not OutOfMemoryException)
+                    {
+                        // The commit may have happened: keep the number, answer "outcome unknown" (500).
+                        _logger.LogError(saveEx, "Saving the customer order threw; the outcome is unknown (number {Number} kept)", reservedNumber ?? "none reserved");
+                        throw new SaveOutcomeUnknownException("the customer order", reservedNumber, Array.Empty<string>(), saveEx);
+                    }
+
+                    if (isSaved)
                     {
                         reservation.Saved();
                         string docNumber = zamowienie.PodajPodgladNumeru()?.ToString() ?? "";
@@ -3048,6 +3105,7 @@ public class DocumentsController : ControllerBase
                     }
                     else
                     {
+                        reservation.NotSaved();
                         var errors = GetBusinessObjectErrors(zamowienie);
                         return (false, null, "Failed to create customer order", errors);
                     }
@@ -3067,6 +3125,11 @@ public class DocumentsController : ControllerBase
                 return StatusCode(500, ApiResponse<DocumentDto>.Error(result.Message));
             }
         }
+        catch (SaveOutcomeUnknownException unknown)
+        {
+            // Logged where Zapisz() threw; no "saved" in the answer: it is unknown.
+            return StatusCode(500, ApiResponse<DocumentDto>.Error(unknown.Message, unknown.Errors.ToList()));
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating customer order");
@@ -3084,6 +3147,9 @@ public class DocumentsController : ControllerBase
     /// 2. Call ZarezerwujNumer() to reserve document number
     /// 3. Add items using Pozycje.Dodaj(towarId)
     /// 4. Call Zapisz() to save
+    /// A reserved number is given back only when nothing was saved for sure (a refusal before Zapisz(), or Zapisz()
+    /// returned false: 400). When Zapisz() throws, the outcome is unknown: 500 without <c>saved</c>, the number kept
+    /// and named; check <c>GET /api/documents/by-number/{number}</c> before retrying.
     /// </remarks>
     [HttpPost("purchase-invoice")]
     [AppliesRequestBranch]
@@ -3189,13 +3255,15 @@ public class DocumentsController : ControllerBase
 
                     // Reserve number AFTER setting date (number depends on date!)
                     // Only if ReserveNumber flag is true - otherwise number is auto-assigned during Zapisz()
-                    // Given back on every way out but a save, an exception included (NumberReservation).
+                    // Given back on every way out that surely saved nothing; kept when Zapisz() threw (NumberReservation).
                     using var reservation = new NumberReservation(() => ReleaseReservedNumber((object)faktura, "FZ"));
+                    string? reservedNumber = null;
                     if (request.ReserveNumber)
                     {
                         faktura.ZarezerwujNumer();
                         reservation.Reserved();
-                        _logger.LogInformation("Reserved purchase invoice number: {Number}", (string?)faktura.PodajPodgladNumeru()?.ToString() ?? "");
+                        reservedNumber = SdkMember.Text(() => faktura.PodajPodgladNumeru()?.ToString());
+                        _logger.LogInformation("Reserved purchase invoice number: {Number}", reservedNumber ?? "");
                     }
                     else
                     {
@@ -3224,7 +3292,20 @@ public class DocumentsController : ControllerBase
                         return (false, null, saveBranchRefusal, new List<string> { saveBranchRefusal });
                     }
 
-                    if ((bool)faktura.Zapisz())
+                    bool isSaved;
+                    reservation.SaveAttempted();
+                    try
+                    {
+                        isSaved = (bool)faktura.Zapisz();
+                    }
+                    catch (Exception saveEx) when (saveEx is not OutOfMemoryException)
+                    {
+                        // The commit may have happened: keep the number, answer "outcome unknown" (500).
+                        _logger.LogError(saveEx, "Saving the purchase invoice threw; the outcome is unknown (number {Number} kept)", reservedNumber ?? "none reserved");
+                        throw new SaveOutcomeUnknownException("the purchase invoice", reservedNumber, Array.Empty<string>(), saveEx);
+                    }
+
+                    if (isSaved)
                     {
                         reservation.Saved();
                         string docNumber = faktura.PodajPodgladNumeru()?.ToString() ?? "";
@@ -3235,6 +3316,7 @@ public class DocumentsController : ControllerBase
                     }
                     else
                     {
+                        reservation.NotSaved();
                         var errors = GetBusinessObjectErrors(faktura);
                         return (false, null, "Failed to create purchase invoice", errors);
                     }
@@ -3253,6 +3335,11 @@ public class DocumentsController : ControllerBase
             {
                 return StatusCode(500, ApiResponse<DocumentDto>.Error(result.Message));
             }
+        }
+        catch (SaveOutcomeUnknownException unknown)
+        {
+            // Logged where Zapisz() threw; no "saved" in the answer: it is unknown.
+            return StatusCode(500, ApiResponse<DocumentDto>.Error(unknown.Message, unknown.Errors.ToList()));
         }
         catch (Exception ex)
         {
@@ -3281,9 +3368,10 @@ public class DocumentsController : ControllerBase
     /// runs before <c>Zapisz()</c>: 400 with nothing saved, 404 for a PZ that is missing or outside the API key's branches.
     /// With <c>validateOnly</c> the filled invoice (lines, totals, payment, the number Nexo predicts for it now) comes back
     /// with 200 and nothing is saved or reserved; a save returns 201 with the invoice as <c>GET /api/documents/{id}</c> shows
-    /// it. After the save the realization is read back in SQL (<c>savedRealization</c>): a requested PZ line the saved
-    /// invoice does not realize in full, or a realization that cannot be read back, is 500 with <c>notKept</c> and the
-    /// saved invoice's id (check it in Subiekt before going on); other read-backs that fail become warnings.
+    /// it. After the save the realization is read back in SQL (<c>realizedReceiptIds</c>, <c>savedRealization</c>): a
+    /// document link (<c>DokumentyRealizowane</c>) missing a requested PZ or naming one not requested, a requested PZ line
+    /// the saved invoice does not realize in full, or a realization that cannot be read back, is 500 with <c>notKept</c>
+    /// and the saved invoice's id (check it in Subiekt before going on); other read-backs that fail become warnings.
     /// </para>
     /// </remarks>
     [HttpPost("purchase-invoice/from-receipts")]
@@ -3611,6 +3699,9 @@ public class DocumentsController : ControllerBase
     /// 2. Call ZarezerwujNumer() to reserve document number
     /// 3. Add items using Pozycje.Dodaj(towarId)
     /// 4. Call Zapisz() to save
+    /// A reserved number is given back only when nothing was saved for sure (a refusal before Zapisz(), or Zapisz()
+    /// returned false: 400). When Zapisz() throws, the outcome is unknown: 500 without <c>saved</c>, the number kept
+    /// and named; check <c>GET /api/documents/by-number/{number}</c> before retrying.
     /// </remarks>
     [HttpPost("receipt")]
     [AppliesDocumentNumber]
@@ -4069,6 +4160,8 @@ public class DocumentsController : ControllerBase
                 _logger.LogInformation("[PA] Calling Zapisz()...");
                 bool saveResult = false;
                 Exception? saveException = null;
+                // From here a stated number is kept unless Zapisz() returns false: a throw leaves the outcome unknown.
+                explicitNumber.MarkSaveAttempted();
                 try
                 {
                     saveResult = (bool)paragon.Zapisz();
@@ -4136,6 +4229,7 @@ public class DocumentsController : ControllerBase
                 bool isSaved = saveResult;
                 if (!isSaved && saveException == null)
                 {
+                    explicitNumber.MarkNotSaved();
                     _logger.LogWarning("[PA] Zapisz() returned false; reporting the validation errors, no alternative saves");
                 }
 
@@ -4143,11 +4237,11 @@ public class DocumentsController : ControllerBase
                 {
                     // The exception is in the log above; the client gets the validation messages Nexo has, not SDK details.
                     var saveErrors = ((object)paragon) is InsERT.Mox.ObiektyBiznesowe.IObiektBiznesowy receiptObject
-                        ? SdkErrors.Of(receiptObject)
+                        ? SdkMember.Read(() => SdkErrors.Of(receiptObject), new List<string>())
                         : new List<string>();
-                    // No validation messages (SQL timeout, deadlock): an empty list maps to 500, not 400, so the
-                    // client can tell a transient failure from a refusal.
-                    return (false, null, saveErrors.Count == 0 ? "Receipt save failed; the bridge log has the details" : "Failed to create receipt", saveErrors);
+                    // Zapisz() threw (SQL timeout, deadlock, ...), validation messages or not: the commit may have
+                    // happened. The stated number is kept; 500 "outcome unknown", never a 400 refusal.
+                    throw new SaveOutcomeUnknownException("the receipt", explicitNumber.NumberBeforeSave, saveErrors, saveException);
                 }
 
                 if (isSaved)
@@ -4299,6 +4393,11 @@ public class DocumentsController : ControllerBase
             {
                 return StatusCode(500, ApiResponse<DocumentDto>.Error(result.Message));
             }
+        }
+        catch (SaveOutcomeUnknownException unknown)
+        {
+            // Logged where Zapisz() threw; no "saved" in the answer: it is unknown.
+            return StatusCode(500, ApiResponse<DocumentDto>.Error(unknown.Message, unknown.Errors.ToList()));
         }
         catch (Exception ex)
         {
@@ -5025,9 +5124,9 @@ public class DocumentsController : ControllerBase
     /// <summary>
     /// Puts the contractor the request names on the document (<c>Dokument.Podmiot</c>): by id, else by NIP compared
     /// normalised (<see cref="CustomerReader.ContractorByIdOrNip"/>: the only card with the NIP, or the only active one of
-    /// several). Returns the refusal when the id does not exist or the NIP has no card or several; null when the
-    /// contractor is set or the request names none. It used to log a missing contractor and go on without one, and took
-    /// the first card with the raw NIP.
+    /// several). Returns the refusal when the id does not exist, the NIP has no card or several, or the id and the NIP name
+    /// two different cards; null when the contractor is set or the request names none. It used to log a missing
+    /// contractor and go on without one, took the first card with the raw NIP, and let the id win over another card's NIP.
     /// </summary>
     private string? SetCustomerOnDocument(dynamic dokumentDane, int? customerId, string? customerNIP)
     {
@@ -5210,34 +5309,6 @@ public class DocumentsController : ControllerBase
 
         _logger.LogInformation("AddItemsToDocumentById: {Added} of {Total} lines added", lines.Count - errors.Count, lines.Count);
         return errors;
-    }
-
-    /// <summary>
-    /// A number reserved for a new document (<c>ZarezerwujNumer</c>), given back on dispose unless the document was saved:
-    /// declared with <c>using</c> inside the business object's own <c>using</c>, it runs before the object is disposed, on
-    /// every refusal, on <c>Zapisz() == false</c> and on an exception.
-    /// </summary>
-    private sealed class NumberReservation : IDisposable
-    {
-        private readonly Action _release;
-        private bool _held;
-
-        public NumberReservation(Action release) => _release = release;
-
-        /// <summary><c>ZarezerwujNumer()</c> succeeded: the number is held until <see cref="Saved"/>.</summary>
-        public void Reserved() => _held = true;
-
-        /// <summary><c>Zapisz()</c> succeeded: the number belongs to the document now.</summary>
-        public void Saved() => _held = false;
-
-        public void Dispose()
-        {
-            if (_held)
-            {
-                _held = false;
-                _release();
-            }
-        }
     }
 
     /// <summary>Gives back a number reserved for a document that is not saved (<c>IObiektNumerowany.ZwolnijNumer</c>).</summary>
@@ -7358,6 +7429,96 @@ public class DocumentsController : ControllerBase
     }
 
     /// <summary>
+    /// Cancels (unieważnia) a saved FS, FZ, PZ or WZ: Nexo gives it the cancel status of its type
+    /// (<c>StatusDokumentu.Uniewazniony</c>), withdraws its stock effect and reservations as that status says, and the
+    /// document keeps its number.
+    /// </summary>
+    /// <remarks>
+    /// Typed (<see cref="DocumentRemovalWriter"/>), in one <c>ExecuteWithLockAsync</c>: SQL facts, checks, the cancel
+    /// status set on Nexo's copy (Nexo's own status handlers), Nexo's validation (<c>MoznaZapisac</c>) and one
+    /// <c>Zapisz()</c>, then the read-back in SQL. <c>expectedNumber</c>, <c>expectedGrossTotal</c> and <c>reason</c> are
+    /// required to save; <c>statusId</c> only when Nexo has several cancel statuses for the type. Refused (400, every reason
+    /// at once, nothing saved): another symbol, cancelled already, a KSeF number, a KSeF status other than not generated,
+    /// paper or not sent, an unreadable one, an e-invoice (also deleted or linked), an offline invoice form, settled (fully
+    /// or in part) or a settlement tied to anything else, a payment that is not deferred or has a finance document, booked
+    /// or being booked, sent to the accounting office, a date in Nexo's locked period (Subiekt or accounting), an exported
+    /// JPK_V7 covering it, corrections, cost corrections, linked to any document either way or links that cannot be read
+    /// (listed in <c>linkedDocuments</c>), stock issued or reserved from its deliveries, no cancel status (or several and no
+    /// <c>statusId</c>), and whatever Nexo refuses. 409: <c>expectedNumber</c> (checked first) or <c>expectedGrossTotal</c>
+    /// does not match. 404, one message for both: no such document, or one in a branch the API key was not granted. 500:
+    /// <c>Zapisz()</c> threw (read the document before retrying), or the document was saved but its status, number or stock
+    /// effect is not as Nexo planned (<c>notKept</c>), or reading it back failed.
+    /// </remarks>
+    [HttpPost("{id}/cancel")]
+    [ProducesResponseType(typeof(ApiResponse<DocumentRemovalDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<DocumentRemovalDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<DocumentRemovalDto>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<DocumentRemovalDto>), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ApiResponse<DocumentRemovalDto>), StatusCodes.Status500InternalServerError)]
+    public Task<ActionResult<ApiResponse<DocumentRemovalDto>>> CancelDocument(int id, [FromBody] DocumentRemovalRequest request) =>
+        RemoveDocument(id, request, DocumentRemovalRules.Cancel);
+
+    /// <summary>
+    /// Deletes a saved FZ, PZ or WZ: Nexo removes it with its stock effect and gives its number back to the counter. An
+    /// issued FS is cancelled instead (<c>POST {id}/cancel</c>).
+    /// </summary>
+    /// <remarks>
+    /// The body is the same JSON as for cancel, without <c>statusId</c>. Typed (<see cref="DocumentRemovalWriter"/>):
+    /// SQL facts and the same refusals as cancel, then Nexo's <c>MoznaUsunac</c> and <c>Delete()</c> on its copy
+    /// (<c>IPrzyjecieZewnetrzne.Usun(UsuwaniePlatnosci)</c>, <c>IWydanieZewnetrzne.Usun(UsuwaniePlatnosci)</c>, for an FZ
+    /// the business object's <c>Delete()</c>), <c>MoznaZapisac</c> and one <c>Zapisz()</c>; <c>validateOnly</c> stops before
+    /// the save. Read back in SQL: the document is gone. Status codes as for cancel.
+    /// </remarks>
+    [HttpDelete("{id}")]
+    [ProducesResponseType(typeof(ApiResponse<DocumentRemovalDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<DocumentRemovalDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<DocumentRemovalDto>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<DocumentRemovalDto>), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ApiResponse<DocumentRemovalDto>), StatusCodes.Status500InternalServerError)]
+    public Task<ActionResult<ApiResponse<DocumentRemovalDto>>> DeleteDocument(int id, [FromBody] DocumentRemovalRequest request) =>
+        RemoveDocument(id, request, DocumentRemovalRules.Delete);
+
+    private async Task<ActionResult<ApiResponse<DocumentRemovalDto>>> RemoveDocument(int id, DocumentRemovalRequest request, string operation)
+    {
+        var verb = operation == DocumentRemovalRules.Cancel ? "cancel" : "deletion";
+        var invalid = DocumentRemovalRules.CheckRequest(request, operation);
+        if (invalid.Count > 0)
+        {
+            return BadRequest(ApiResponse<DocumentRemovalDto>.Error($"Invalid document {verb}; nothing was saved", invalid));
+        }
+
+        var grantedBranches = RequestBranch.Granted(User);
+        DocumentRemovalWriter.Outcome outcome;
+        try
+        {
+            outcome = await _sferaService.ExecuteWithLockAsync(() => operation == DocumentRemovalRules.Cancel
+                ? DocumentRemovalWriter.Cancel(_sferaService.GetSfera(), id, request, grantedBranches, _logger)
+                : DocumentRemovalWriter.Delete(_sferaService.GetSfera(), id, request, grantedBranches, _logger));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[DocumentRemoval] {Id} {Operation}: failed", id, operation);
+            return StatusCode(500, ApiResponse<DocumentRemovalDto>.Error(request.ValidateOnly
+                ? $"Checking the document {verb} failed; nothing was saved"
+                : $"The document {verb} failed; read GET /api/documents/{id} before trying again"));
+        }
+
+        if (outcome is null)
+        {
+            return StatusCode(500, ApiResponse<DocumentRemovalDto>.Error($"Error in the document {verb}"));
+        }
+
+        var response = new ApiResponse<DocumentRemovalDto>
+        {
+            Success = outcome.Status == DocumentRemovalWriter.Status.Ok,
+            Data = outcome.Result,
+            Message = outcome.Message,
+            Errors = outcome.Errors,
+        };
+        return StatusCode(DocumentRemovalWriter.HttpStatusOf(outcome.Status), response);
+    }
+
+    /// <summary>
     /// Issues the goods of a saved sales invoice (WZ): moves it to a status that creates automatic documents with an issue
     /// effect (default 15 "Wydany towar i wykonane usługi"), and Nexo issues the goods on save.
     /// </summary>
@@ -7529,61 +7690,18 @@ public class DocumentsController : ControllerBase
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<ApiResponse<object>>> AssociateDocument(int id, [FromBody] DocumentAssociationRequest request)
     {
-        var relationRefusal = DocumentSkojarzenie.LegacyRelationRefusal(request.RelationType);
-        if (relationRefusal != null)
+        if (DocumentSkojarzenie.LegacyRequestRefusal(id, request) is { } refusal)
         {
-            return BadRequest(ApiResponse<object>.Error("Documents not associated; nothing was saved", new List<string> { relationRefusal }));
+            return refusal;
         }
 
         var targetDocumentId = request.TargetDocumentId;
-        if (targetDocumentId == id)
-        {
-            return BadRequest(ApiResponse<object>.Error("A document cannot be associated with itself."));
-        }
-
         var grantedBranches = RequestBranch.Granted(User);
         try
         {
-            var result = await _sferaService.ExecuteWithLockAsync<(string? NotFound, SkojarzenieResultDto? Outcome, string SourceNumber, string TargetNumber)>(() =>
-            {
-                var sfera = _sferaService.GetSfera();
-                if (DocumentSkojarzenie.Inaccessible(sfera, grantedBranches, id, targetDocumentId) is { } notFound)
-                {
-                    return (notFound, null, string.Empty, string.Empty);
-                }
-
-                var outcome = DocumentSkojarzenie.Associate(sfera, id,
-                    new SkojarzenieRequest { DocumentId = targetDocumentId, Apply = true });
-                return (null, outcome, DocumentSkojarzenie.BareNumber(sfera, id), DocumentSkojarzenie.BareNumber(sfera, targetDocumentId));
-            });
-
-            if (result.NotFound != null)
-            {
-                return NotFound(ApiResponse<object>.Error(result.NotFound));
-            }
-
-            var outcome = result.Outcome!;
-            if (outcome.Refusal != null)
-            {
-                return BadRequest(ApiResponse<object>.Error(outcome.Refusal));
-            }
-
-            if (!outcome.Applied)
-            {
-                _logger.LogError("[Skojarzenie] {Id} -> {Target}: not saved: {Errors}", id, targetDocumentId, string.Join("; ", outcome.Errors));
-                return StatusCode(500, ApiResponse<object>.Error("The association was not saved", outcome.Errors));
-            }
-
-            _logger.LogInformation("[Skojarzenie] {Id} -> {Target}: associated (already: {Already})", id, targetDocumentId, outcome.AlreadyAssociated);
-            return Ok(ApiResponse<object>.Ok(new
-            {
-                SourceDocumentId = id,
-                TargetDocumentId = targetDocumentId,
-                RelationType = "related",
-                SourceDocumentNumber = result.SourceNumber,
-                TargetDocumentNumber = result.TargetNumber,
-                outcome.AlreadyAssociated,
-            }, outcome.AlreadyAssociated ? "Documents were associated already" : "Documents associated successfully"));
+            var result = await _sferaService.ExecuteWithLockAsync(() =>
+                DocumentSkojarzenie.AssociateLegacy(_sferaService.GetSfera(), id, targetDocumentId, grantedBranches));
+            return DocumentSkojarzenie.LegacyAnswer(id, targetDocumentId, result, _logger);
         }
         catch (Exception ex)
         {
@@ -7596,6 +7714,12 @@ public class DocumentsController : ControllerBase
     /// <summary>
     /// Get documents associated with a document
     /// </summary>
+    /// <remarks>
+    /// Lists the documents Nexo links to this one (<c>DokumentyPowiazane</c>, <c>relationType</c> null; documents realizing
+    /// it, <c>realization</c>) and, once each, the documents associated with it either way round ("dokumenty skojarzone",
+    /// <c>Skojarzenie</c>, <c>relationType: related</c>: what <c>POST {id}/associations</c> and <c>POST {id}/associate</c>
+    /// write), so a saved association can be read back here.
+    /// </remarks>
     /// <param name="id">Document ID</param>
     /// <returns>List of associated documents</returns>
     [HttpGet("{id}/associations")]
@@ -7666,6 +7790,13 @@ public class DocumentsController : ControllerBase
                         }
                     }
                 }
+
+                // Then the associations ("dokumenty skojarzone"), either way round, in the order they were made, once per
+                // document not listed above.
+                var associated = DocumentSkojarzenie.AssociatedDocuments(_sferaService.GetSfera(), id)
+                    .Select(d => (DocumentListItemDto)MapToListItemDto(d))
+                    .ToList();
+                associations = DocumentSkojarzenie.WithAssociated(associations, associated);
 
                 FillBranchSymbols(_sferaService.GetSfera(), associations);
                 return (true, associations);

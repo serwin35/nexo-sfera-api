@@ -395,7 +395,14 @@ curl -X POST http://localhost:5000/api/customers \
 - `bankAccount`, `paymentTermSales`, `paymentTermPurchase`, `tradeCreditLimit`, `maxCreditPaymentTerm`, `messageText`,
   `alwaysUseEuVat: true`, `vatDeductible: false`, `agriculturalProducer: true`, `displayMessage: true` i
   `loyaltyProgramParticipant: true` zapisuje tak samo jak `PUT` (niżej) i odczytuje z bazy po zapisie (`500`, gdy nexo
-  czegoś nie zachował). `sun`, `contractorType` inny niż `0` i `bankName` dają `400` z powodem.
+  czegoś nie zachował). `sun`, `contractorType` inny niż `0`, `bankName` i `documentBlock: true` dają `400` z powodem
+  (`documentBlock` to `Podmiot.BlokadaWystawianiaDokumentow`, którego nexo nie używa; wcześniej most go zapisywał bez
+  skutku). `documentBlock: false` nic nie zmienia.
+- Pole, którego model `POST` nie zna (literówka, także w `address`), daje `400` z jego nazwą, jak w `PUT`; wcześniej było
+  pomijane, a kartoteka powstawała bez niego.
+- `saved: false` mają wszystkie `400`, także te z walidacji modelu przed mostem (za długi tekst, wartość złego typu w
+  JSON-ie): wtedy odpowiedź to `ApiResponse` z `message` „Invalid request; nothing was saved” i polami w `errors`
+  (`shortName: …`), zamiast `ValidationProblemDetails` bez `saved`. Inne endpointy zwracają ten błąd jak dotąd.
 
 **Kredyt kupiecki (`allowTradeCredit`)** — `POST /api/customers` i `PUT /api/customers/{id}`
 (`GET /api/documents/capabilities` → `customerTradeCredit`: `create`, `update`). Ustawia w kartotece „Zezwalaj na kredyt
@@ -430,7 +437,10 @@ porównują `GET /api/customers/by-nip/{nip}`, kontrola duplikatu w `POST` i `PU
 - `POST`: NIP, który ma już jakakolwiek kartoteka (także nieaktywna), daje `409`; kartoteka dostaje NIP po normalizacji.
 - Dokumenty (FS, ZK, FZ, korekty bez oryginału, paragon imienny, zaliczkowa, VAT marża, WZ, PZ, ZD, oferta, KP/KW):
   kontrahent po `id` albo NIP-ie tą samą regułą; nieznane `id`, NIP bez kartoteki albo z kilkoma daje `400`, nic nie
-  jest zapisywane (wcześniej dokument szedł bez kontrahenta albo z pierwszą kartoteką). Gdy nexo odmówi ustawienia
+  jest zapisywane (wcześniej dokument szedł bez kontrahenta albo z pierwszą kartoteką). `id` i NIP wysłane razem muszą
+  wskazywać tę samą kartotekę (NIP po normalizacji); inaczej `400` „…: contractor N has NIP X, not Y”, nic nie jest
+  zapisywane. Wcześniej `id` wygrywało bez słowa, a NIP innej kartoteki był pomijany. BP/BW (`settlements`) przyjmują
+  tylko jedno z nich, jak dotąd. Gdy nexo odmówi ustawienia
   znalezionego kontrahenta na FS, WZ lub PZ (np. nieaktywny albo zablokowany), dokument dostaje `400` z komunikatem nexo.
 - Kilka kartotek z jednym NIP-em nie zawsze jest duplikatem: gmina i jej jednostki mogą mieć wspólny NIP (Podmiot3 w
   KSeF). Przed dezaktywacją sprawdź, czy to ten sam nabywca.
@@ -467,7 +477,8 @@ curl -X PUT http://localhost:5000/api/customers/102480 \
 - `nip`: zapisywany po normalizacji i tylko wtedy, gdy się zmienia; NIP innej kartoteki daje `409` z listą w `data`.
 - Każde zapisane pole most sprawdza na kartotece tuż przed `Zapisz()` (`400`, nic nie zapisane) i odczytuje z bazy po
   zapisie: gdy nexo go nie zachowa, odpowiedź to `500` z kartoteką w `data` i polem w `errors`.
-- `saved` w odpowiedzi `PUT` i `POST`: `false` — nic nie zostało zapisane (każde `400`, `404`, `409` i `validateOnly`);
+- `saved` w odpowiedzi `PUT` i `POST`: `false` — nic nie zostało zapisane (każde `400`, także z walidacji modelu, `404`,
+  `409` i `validateOnly`);
   `true` — zapisane (`200`/`201`, albo `500` „zapisane, ale nie tak, jak w żądaniu”: popraw kartotekę w Subiekcie);
   brak pola przy nieoczekiwanym `500` — nie wiadomo, sprawdź kartotekę `GET`-em.
 - Pole, którego model `PUT` nie zna (np. literówka `validate_only`, także w `address`), daje `400` z jego nazwą, zamiast
@@ -490,7 +501,8 @@ curl -X PUT http://localhost:5000/api/customers/102480 \
   Konto staje się podstawowym (`RachunekPodstawowy`): istniejące konto kartoteki z tym numerem (nieaktywne zostaje
   aktywowane) albo nowe, dodane metodą nexo `DodajRachunekBankowy` (aktywne, w walucie systemowej, z nazwą oddziału
   banku z katalogu banków, tak jak w Subiekcie). Poprzednie podstawowe zostaje na kartotece; nic nie jest kasowane ani
-  dezaktywowane. Gdy kartoteka dochodzi do dwóch kont, nexo sam aktywuje nieaktywne konto podstawowe. Kartoteka z
+  dezaktywowane. Gdy kartoteka dochodzi do dwóch kont, nexo sam aktywuje nieaktywne konto podstawowe
+  (`RachunekOfWlascicielAdded`); jeśli ma zostać nieaktywne, zdezaktywuj je potem w Subiekcie. Kartoteka z
   jednym kontem, które nie jest podstawowe, dostaje `400`: najpierw wyślij numer tego konta (zostanie podstawowym) albo
   ustaw podstawowe w Subiekcie. Nexo sprawdza, czy ten numer ma aktywne konto innego kontrahenta
   (`IstniejeRachunekOTymSamymNumerzeBlad`, z nazwą i NIP-em tamtych kartotek); czy to blokuje zapis, nie jest jeszcze
@@ -553,6 +565,14 @@ i spacji. Rezerwuje `ZarezerwujNumer(numer, rozszerzenie)`, sprawdza numer po re
 Gdy rejestr numeracji nie pozwala rozszerzać numerów (`MoznaRozszerzycNr`), Nexo odmówi numeru albo pokaże numer bez
 rozszerzenia, kończy się to 400 i nic nie jest zapisane; numer nigdy nie jest brany bez rozszerzenia. Inne endpointy, także
 `POST /api/documents/receipt`, odmawiają pola (400). `GET /api/documents/{id}` podaje rozszerzenie w `numberExtension`.
+
+**Numer, gdy `Zapisz()` rzuci wyjątek** - `POST /api/documents/sales-invoice` i `receipt` (`documentNumber`),
+`customer-order` i `purchase-invoice` (`reserveNumber`). Numer zarezerwowany wraca do serii (`ZwolnijNumer`) tylko wtedy,
+gdy dokument na pewno nie został zapisany: odmowa przed `Zapisz()` albo `Zapisz()` zwróciło `false` (`400`). Gdy `Zapisz()`
+rzuci wyjątek (np. timeout SQL po zatwierdzeniu transakcji), wynik jest nieznany: numer zostaje zarezerwowany, a odpowiedź
+to `500` bez `saved`, z komunikatem „the outcome is unknown” i numerem w `errors` (`number: FS 2024/06/24 (kept)`).
+Przed ponowieniem sprawdź `GET /api/documents/by-number/{numer}` (`/` jako `%2F`); bez zarezerwowanego numeru — listę
+dokumentów. Wcześniej FS i PA z komunikatami walidacji po wyjątku dostawały `400`; teraz każdy wyjątek z `Zapisz()` to `500`.
 
 ### Utworzenie paragonu
 
@@ -816,7 +836,8 @@ curl -H "Authorization: Bearer your-api-key" "http://localhost:5000/api/document
     "quantity": 4, "unit": "szt.", "baseQuantity": 4,
     "realizes": [],
     "realizedBy": [ { "documentId": 2828, "number": "FZ 2024/08/28", "symbol": "FZ", "lineId": 9104, "cancelled": false,
-                      "accessible": true, "quantity": 0, "lineBaseQuantity": 4, "kind": "realization", "active": true } ],
+                      "purchaseInvoice": true, "accessible": true, "quantity": 0, "lineBaseQuantity": 4,
+                      "kind": "realization", "active": true } ],
     "sourceLine": null, "automaticLine": null, "corrects": null, "corrections": [],
     "deliveriesIn": [
       { "receiptId": 70004, "lotId": 60004, "lotNumber": null, "date": "2024-08-31T00:00:00", "warehouseSymbol": "MG",
@@ -824,7 +845,7 @@ curl -H "Authorization: Bearer your-api-key" "http://localhost:5000/api/document
       { "receiptId": 70010, "lotId": 60004, "lotNumber": null, "date": "2024-09-02T00:00:00", "warehouseSymbol": "MG",
         "quantity": 1, "taken": 0, "remaining": 1, "isReturn": true, "returnOfIssueId": 80001,
         "returnLine": { "documentId": 51, "number": "KWZ MG/2024/09/1", "symbol": "KWZ", "lineId": 9401,
-                        "cancelled": false, "accessible": true } } ],
+                        "cancelled": false, "purchaseInvoice": false, "accessible": true } } ],
     "deliveriesTaken": []
   } ] } }
 ```
@@ -832,12 +853,21 @@ curl -H "Authorization: Bearer your-api-key" "http://localhost:5000/api/document
 (Id przykładowe: PZ wydana w całości przez WZ, 1 szt. wróciła korektą KWZ.)
 
 - **Czy pozycja PZ jest zafakturowana**: tak, gdy w `realizedBy` jest rekord z `active: true` i `kind: "realization"`
-  (warunek, którego według gate B #118 używa SQL Nexo: `Istnieje = 1` i `TypRealizacjiPozycji = 0`), albo gdy `sourceLine` wskazuje
-  pozycję FZ lub KFZ (automatyczna PZ faktury, która może nie mieć żadnego rekordu `RealizacjaPozycji`). Pozycja FZ
+  (warunek, którego według gate B #118 używa SQL Nexo: `Istnieje = 1` i `TypRealizacjiPozycji = 0`), albo gdy `sourceLine` ma
+  `purchaseInvoice: true` (automatyczna PZ faktury, która może nie mieć żadnego rekordu `RealizacjaPozycji`). Pozycja FZ
   z automatyczną PZ wskazuje ją w `automaticLine`; tak samo FS ↔ WZ.
+- `purchaseInvoice` (każde odwołanie): dokument jest fakturą zakupu albo jej korektą według typu dokumentu
+  (`Konfiguracja.TypDokumentu` w `TypDokumentu.Zakup`: `DokumentZakupu`, `KorektaDokumentuZakupu`), bez względu na
+  symbol: FZ, KFZ, faktura VAT RR i inne symbole zakupowe. `null`: typ nieznany. Podawane także przy `accessible: false`.
+- Anulowana faktura (`cancelled: true`) nie fakturuje. Według IL SDK 62 zapis faktury zakupu w statusie anulowanym usuwa
+  jej rekordy realizacji (`DokumentPart.UsunRealizacjeDlaUniewaznionego`, rekord jest usuwany, `Istnieje` nie jest
+  zerowane) poza powiązaniem automatycznej pozycji magazynowej z jej własną pozycją faktury, więc automatyczna PZ dalej
+  wskazuje anulowaną FZ w `sourceLine`. Nie sprawdzone na danych: powiązanie z dokumentem `cancelled: true` traktuj jako
+  nieznane i sprawdź ręcznie w Subiekcie.
 - **`quantity` rekordu może być 0**: przy FZ z PZ Nexo nie wpisuje `RealizacjaPozycji.Ilosc` ani przy dodaniu, ani przy
   zapisie (IL, #118; produkcja 9.12.2026). Ile rekord pokrywa, mówi `lineBaseQuantity`: ilość drugiej pozycji
-  w jednostce magazynowej. Zbiorcza pozycja FZ realizuje kilka pozycji PZ i pokrywa ich sumę.
+  w jednostce magazynowej. Zbiorcza pozycja FZ realizuje kilka pozycji PZ i pokrywa ich sumę. `lineBaseQuantity: null`
+  znaczy „nieznane” (ukryte, bo dokument jest w oddziale spoza klucza), nie 0: nie licz z niego pokrycia.
 - `realizes` / `realizedBy` (`PozycjaDokumentu.PozycjeRealizowane` / `PozycjeRealizujace`, rekordy
   `RealizacjaPozycji`): pozycja FZ realizuje pozycje PZ, które fakturuje; pozycja PZ jest realizowana przez pozycje FZ.
   Tak samo ZK ↔ FS/WZ. `kind` z `TypRealizacjiPozycji` (`realization`, `loose-link`, ...), `active` = `Istnieje`
@@ -871,8 +901,9 @@ curl -H "Authorization: Bearer your-api-key" "http://localhost:5000/api/document
   `lineId`, którego nie ma na dokumencie → `404`. Powiązany dokument w oddziale, którego klucz nie ma, zostaje na liście
   z `accessible: false`, symbolem typu, `cancelled` i ilościami, ale bez `documentId`, `number`, `lineId`
   i `lineBaseQuantity`; znikają też id magazynowe, które do niego prowadzą (`receiptId`, `receiptDate`, `lotId`,
-  `lotNumber` wydania, gdy ukryta jest `sourceLine`; `returnOfIssueId`, gdy ukryta jest `returnLine`). Pominięcie
-  powiązania odpowiadałoby „niezafakturowana” dla PZ zafakturowanej w innym oddziale.
+  `lotNumber` wydania, gdy ukryta jest `sourceLine`; `receiptId` i `returnOfIssueId` zwrotu, gdy ukryta jest
+  `returnLine`, bo dostawa zwrotu prowadzi przez `lot-trace` do dokumentu zwrotu). Pominięcie powiązania odpowiadałoby
+  „niezafakturowana” dla PZ zafakturowanej w innym oddziale.
 - Gdy Nexo ma dwa wiersze tam, gdzie model SDK ma jedno odwołanie (dwie pozycje automatyczne jednej pozycji, dwie
   poprzednie postacie korekty, dwie pozycje jednego przyjęcia partii), odpowiedź to `500` z komunikatem, który je
   wymienia. Most nie wybiera jednego.
@@ -883,8 +914,10 @@ curl -H "Authorization: Bearer your-api-key" "http://localhost:5000/api/document
   Czytaj powiązania jeszcze raz tuż przed zapisem.
 - Pozycja FS z automatycznym WZ albo FZ z automatyczną PZ: dostawy mogą być przypięte do pozycji WZ/PZ, nie do pozycji
   faktury; idź wtedy za `automaticLine`.
-- Most nie sprawdzał tego endpointu na bazie Nexo. Przed pierwszym użyciem w migracji porównaj odpowiedź dla jednej PZ
-  zafakturowanej i jednej niezafakturowanej z Subiektem (`Dokumenty powiązane`, `Partie`).
+- Most nie sprawdzał tego endpointu na bazie Nexo. Przed pierwszym użyciem w migracji porównaj z Subiektem
+  (`Dokumenty powiązane`, `Partie`) odpowiedź dla: jednej PZ zafakturowanej, jednej niezafakturowanej, jednej
+  zafakturowanej fakturą anulowaną oraz korekty korekty (KFZ/KPZ do dokumentu, który już ma korektę: `corrects`
+  i `corrections` na pozycji oryginalnej i na obu korektach).
 
 ### Skojarzenie dokumentów
 
@@ -894,12 +927,18 @@ tylko skojarzenie. Żaden z dokumentów nie jest otwierany do edycji, więc pozy
 
 - Bez `apply` (domyślnie `false`) to próba: odpowiedź podaje oba dokumenty i to, czy są już skojarzone.
 - Dokumenty skojarzone już wcześniej, w którąkolwiek stronę, dają `alreadyAssociated: true`; nic nie jest zapisywane.
-- Brak dokumentu albo dokument sam ze sobą → `400` z `refusal`. Odmowa zapisu przez Subiekta → `500` z błędami Sfery.
+- Brak dokumentu albo dokument spoza oddziałów klucza API (którykolwiek z dwóch) → `404`, ten sam komunikat dla obu,
+  także przy próbie (wcześniej brak dokumentu dawał `400`, a oddziałów nie sprawdzano). Dokument sam ze sobą → `400` z
+  `refusal`. Odmowa zapisu przez Subiekta → `500` z błędami Sfery.
 - `applied` jest odczytywane z bazy po zapisie.
+- `GET /api/documents/{id}/associations` pokazuje dokumenty powiązane (`relationType: null`), realizujące
+  (`realization`) i teraz także skojarzone w którąkolwiek stronę (`related`, raz na dokument, po tamtych). Wcześniej
+  skojarzenia zapisanego tym endpointem nie było na tej liście.
 - Starsza ścieżka `POST /api/documents/{id}/associate` z `{"targetDocumentId": 123}` zapisuje to samo skojarzenie
   (jak `apply: true`) i też odczytuje je z bazy; wcześniej dopisywała dokument do `DokumentyPowiazane` i zwracała sukces bez
   zapisu. Przyjmuje tylko `relationType: related` (domyślnie); `realization` i `correction` → `400`, bo te powiązania nexo
-  tworzy sam. Dokument spoza oddziałów klucza API → `404`.
+  tworzy sam. Dokument spoza oddziałów klucza API → `404`. `POST /api/warehouse-documents/{id}/associate` robi teraz
+  dokładnie to samo (wcześniej zapisywał `DokumentyPowiazane` przez `dynamic`, bez odczytu z bazy i bez oddziałów).
 - `DELETE /api/documents/{id}/associations/{targetId}` usuwa skojarzenie między dwoma dokumentami (w którąkolwiek stronę)
   i sprawdza w bazie, że go nie ma (inaczej `500`). Powiązanie, które nexo utrzymuje sam (dokumenty powiązane i
   realizujące) → `400`, nie jest usuwane. Brak skojarzenia → `404`.
@@ -1154,6 +1193,59 @@ curl -X PUT http://localhost:5000/api/documents/120001/party \
   (`docs/BRIDGE-EDIT-CAPABILITIES.md`, 3.2).
 - Klient sprawdza `GET /api/documents/capabilities` → `documentPartyRoles`, `documentPartyFields`.
 
+### Unieważnienie i usunięcie dokumentu (`cancel`, `DELETE`)
+
+`POST /api/documents/{id}/cancel` unieważnia zapisany dokument: nexo nadaje mu status unieważniający jego typu
+(`StatusDokumentu.Uniewazniony`), cofa skutek magazynowy i rezerwacje tak, jak mówi ten status, a dokument **zachowuje
+numer**. `DELETE /api/documents/{id}` usuwa dokument razem ze skutkiem magazynowym, a nexo oddaje numer do licznika.
+Zawsze jeden dokument: dokument powiązany z czymkolwiek (FS↔WZ, FZ↔PZ, korekty, skojarzenia) jest odrzucany, nic nie jest
+unieważniane ani usuwane „przy okazji”.
+
+| Dokument | `cancel` | `DELETE` |
+|---|---|---|
+| FS | tak (tylko przed KSeF) | **nie**: wystawiona faktura zostaje jako zapis VAT/JPK; unieważnij albo skoryguj |
+| FZ | tak | tak |
+| PZ | tak | tak, gdy z jej dostaw nic nie wydano ani nie zarezerwowano |
+| WZ | tak | tak (towar wraca do partii) |
+| korekty, PA, ZW, inne | nie | nie |
+
+```bash
+# próba: nic nie zapisuje, pokazuje skutek magazynowy i los numeru
+curl -X DELETE http://localhost:5000/api/documents/130001 \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer your-api-key" \
+  -d '{ "expectedNumber": "PZ 12/12/2026", "validateOnly": true }'
+
+# zapis
+curl -X POST http://localhost:5000/api/documents/130001/cancel \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer your-api-key" \
+  -d '{ "expectedNumber": "PZ 12/12/2026", "expectedGrossTotal": 1230.00, "reason": "zdublowane przyjęcie" }'
+```
+
+- Body (JSON, także przy `DELETE`): `expectedNumber` i `expectedGrossTotal` (brutto po rabacie, do grosza) są wymagane do
+  zapisu; inny numer albo inna kwota → `409` (numer sprawdzany najpierw). `reason` (3–500 znaków, jedna linia) wymagany do
+  zapisu, trafia do logu i odpowiedzi. `statusId` tylko przy `cancel`, gdy nexo ma kilka statusów unieważniających dla
+  typu (lista w odmowie). Nieznane pola → `400`.
+- Odmowa `400`, nic nie jest zapisane, wszystkie powody naraz: inny symbol; dokument już unieważniony; numer KSeF, status
+  KSeF inny niż `DoWyslaniaNieWygenerowano`, `NieDotyczy`, `NiePodlegaWysylce`, e-Faktura (także usunięta lub powiązana),
+  forma offline; rozrachunek rozliczony (całkiem lub częściowo) albo powiązany z czymkolwiek; płatność nieodroczona albo
+  z dokumentem finansowym; dokument w księgowaniu lub zaksięgowany (`StatusKsiegowy` 3–5) albo wysłany do biura
+  rachunkowego; którakolwiek data w okresie zablokowanym (Subiekt **lub** księgowość); wyeksportowany JPK_V7 obejmujący
+  FS/FZ; korekty, korekty kosztów; dokumenty powiązane w którąkolwiek stronę (lista w `linkedDocuments`); wydania lub
+  rezerwacje z dostaw dokumentu; brak statusu unieważniającego dla typu; każda odmowa nexo (`MoznaUsunac`,
+  `MoznaZapisac`). Nieczytelny którykolwiek z tych faktów → odmowa.
+- `validateOnly: true` → `200`: nexo unieważnia albo usuwa dokument we własnej kopii, waliduje, a kopia jest porzucana.
+  Odpowiedź: `numberEffect` (numer zostaje albo wraca do licznika), `stockEffects`, `stockEffectBefore`/`stockEffectAfter`,
+  `statusAfter` (przy `cancel`), `settlements`, `nexoMessages`, `warnings`.
+- Po zapisie odczyt z bazy: `cancel` → status unieważniający, ten sam numer, skutek magazynowy jak zaplanował nexo;
+  `DELETE` → dokumentu nie ma. Coś innego → `500` z `notKept` i id dokumentu. Rozrachunek, który został po zapisie, daje
+  ostrzeżenie.
+- Pierwsze użycie: dokument testowy, najpierw `validateOnly`, człowiek czyta odpowiedź i sprawdza w Subiekcie, potem jeden
+  zapis i `GET` (`docs/BRIDGE-EDIT-CAPABILITIES.md`, 3.4).
+- Klient sprawdza `GET /api/documents/capabilities` → `documentRemoval`, `documentRemovalFields`. `PATCH` ze statusem
+  unieważniającym dalej odmawia i wskazuje ten endpoint.
+
 ### Faktura zakupu do PZ (`purchase-invoice/from-receipts`)
 
 `POST /api/documents/purchase-invoice/from-receipts` tworzy fakturę zakupu (FZ), która realizuje zapisane PZ jednego
@@ -1197,8 +1289,11 @@ curl -X POST http://localhost:5000/api/documents/purchase-invoice/from-receipts 
 - Pozycje z PZ mają ceny z PZ i nie da się ich tu zmienić. PZ skorygowane (z KPZ) nie są jeszcze obsługiwane.
 - Każda linia PZ musi być zrealizowana przez dokładnie jedną pozycję FZ (rekordy realizacji nexo) i w całej ilości:
   ilość pozycji FZ w jednostce bazowej (`lines[].baseQuantity`) musi równać się ilości linii PZ w jednostce bazowej.
-  Rekordy realizacji PZ→FZ nexo tworzy bez ilości (0), więc przed zapisem ich ilość nie jest brana pod uwagę. FZ bez
-  powiązań albo z realizacją częściową (albo większą niż PZ) nigdy nie jest zapisywana.
+  Ilości są równe, gdy po zaokrągleniu do 6 miejsc (tyle zapisuje nexo) są tym samym liczbą; dwie zapisane ilości
+  różniące się o 0,000001 to dwie różne ilości. Linia PZ z dodatnią ilością, a ilością bazową 0 lub ujemną, ma ilość
+  bazową nieznaną → odmowa. Rekordy realizacji PZ→FZ nexo tworzy bez ilości (0), także po zapisie (produkcja: FZ 2023/01/2,
+  `recordQuantity` 0.0, 13.12.2026), więc ich ilość nie jest brana pod uwagę. FZ bez powiązań albo z realizacją
+  częściową (albo większą niż PZ) nigdy nie jest zapisywana.
 - `validateOnly: true` → `200`: FZ jest wypełniona i sprawdzona, ale nie zapisana i bez rezerwacji numeru. Odpowiedź
   pokazuje pozycje (`lines`, z której PZ każda), sumy, płatność, transakcję i numer przewidywany przez nexo
   (`PodajPrzewidywanyNumer`, `numberIsPreview`; inny dokument zapisany w międzyczasie może go zająć). Odmowa w trybie
@@ -1207,9 +1302,12 @@ curl -X POST http://localhost:5000/api/documents/purchase-invoice/from-receipts 
   odczytanymi z bazy, `realizedReceiptIds` i `savedRealization` (dla każdej linii PZ: ilość bazowa, pozycje FZ, ilość
   bazowa pozycji FZ, ilość w rekordach realizacji). Jeśli odczyt płatności lub dokumentu albo zwolnienie obiektu nexo się
   nie uda, odpowiedź i tak ma `201`, id i numer, a problem trafia do `warnings`.
-- Zapis, po którym odczyt z bazy nie pokazuje każdej linii PZ zrealizowanej w całości przez nową FZ (albo odczytu
-  realizacji nie da się wykonać) → `500` z `notKept`, id i numerem zapisanej FZ. FZ jest zapisana: sprawdź ją w
-  Subiekcie, zanim pójdziesz dalej.
+- Zapis, po którym odczyt z bazy nie pokazuje FZ realizującej dokładnie żądane PZ (powiązanie dokumentów
+  `DokumentyRealizowane`: brak którejś PZ albo dokument, o który nie proszono) albo każdej linii PZ zrealizowanej
+  w całości przez nową FZ, albo któregoś z tych odczytów nie da się wykonać → `500` z `notKept`, id i numerem zapisanej
+  FZ. FZ jest zapisana: sprawdź ją w Subiekcie, zanim pójdziesz dalej. Bez powiązania dokumentów ponowienie
+  zafakturowałoby tę PZ drugi raz, dlatego to nie jest już ostrzeżenie przy `201`. Rekord realizacji z ilością
+  w jednostce pozycji zamiast bazowej (2 opakowania zamiast 24 szt.) też jest `notKept`.
 - Odmowa `400`, nic nie jest zapisane: każda niezgodność (oddział, dostawca, magazyn, daty, numer obcy, transakcja,
   realizacja linii PZ, płatność, kwoty) albo błąd nexo. `404` z jednym komunikatem: PZ nie istnieje albo jest w oddziale
   nienadanym kluczowi. `branchSymbol` i `documentNumber` → `400`: FZ trafia do oddziału swoich PZ, numer nadaje nexo.
@@ -1254,7 +1352,9 @@ w całości albo wcale i odczytują pozycje przed zapisem i po nim. Szczegóły,
   obowiązku KSeF dostawcy (dokumenty historyczne); dostawca zwolniony do 1.01.2027; całkowita awaria KSeF. Listę
   potwierdza księgowa. Dostawca krajowy objęty KSeF wystawia korektę w KSeF także wtedy, gdy korygowana faktura była poza
   nim. Odmowa, gdy w buforze KSeF jest e-faktura dostawcy z tym samym numerem albo bufora nie da się odczytać;
-  ostrzeżenie, gdy dostawca ma polski NIP, a korekta ma datę wystawienia lub otrzymania od 1.04.2026.
+  ostrzeżenie, gdy dostawca ma polski NIP, a korekta ma datę wystawienia lub otrzymania od 1.04.2026. Polski NIP to
+  10 cyfr (opcjonalnie z `PL`) i: kraj rejestracji kontrahenta (`Podmiot.PanstwoRejestracji`) Polska, a gdy nexo nie ma
+  kraju, poprawna cyfra kontrolna (mod 11). Kontrahent z innym krajem rejestracji nie dostaje ostrzeżenia.
 - Odmowa przed nexo (nic nie jest otwierane): dokument spoza oddziałów klucza (`404`), inny typ, anulowany, nie w PLN,
   zaksięgowany (status księgowy 3–5), już korygowany, w okresie zablokowanym; data magazynowa KFZ w okresie
   zablokowanym; FZ, której PZ ma KPZ; numer korekty dostawcy już na innej KFZ albo w buforze KSeF; PZ powiązana z FZ
@@ -1264,9 +1364,10 @@ w całości albo wcale i odczytują pozycje przed zapisem i po nim. Szczegóły,
 - Odmowa po przeliczeniu przez nexo (nic nie jest zapisane): data korekty w okresie zablokowanym, pozycja inna niż
   w żądaniu, towar do zdjęcia niewolny w dniu magazynowym (`IloscWolna`) albo braki nexo, towar, którego nie zostało
   już w dostawie, z której przyszedł (PZ korygowanej pozycji: `IloscWolna` partii i `IloscDostepna` przyjęcia, od dnia
-  magazynowego do dziś; odmowa także, gdy któregokolwiek z tych czterech stanów nie da się odczytać), KFZ bez tabeli VAT
-  albo z tabelą VAT różną od sumy pozycji o więcej niż 0.05 (przy ponad 5 zmienionych pozycjach o grosz na pozycję),
-  zmiana kwoty poza tolerancją, błędy nexo (`MoznaZapisac`).
+  magazynowego do dziś; odmowa także, gdy któregokolwiek z tych czterech stanów nie da się odczytać albo gdy dostawy
+  którejś powiązanej pozycji, `PozycjaDokumentu.Przyjecie`, nie da się odczytać), KFZ bez tabeli VAT albo z tabelą VAT
+  różną od sumy pozycji o więcej niż max(0.05; 0.01 × (zmienione pozycje + stawki VAT)), zmiana kwoty poza tolerancją,
+  błędy nexo (`MoznaZapisac`).
 - `validateOnly: true` → `200` bez zapisu i bez rezerwacji numeru: pozycje przed i po, zmiana dokumentu (tabela VAT,
   `changeSource`) i suma zmian pozycji, VAT wg stawek, numer przewidywany, data ujęcia korekty, stany i dostawy,
   komunikaty nexo i ostrzeżenia. Zapis → `201`.
@@ -1302,6 +1403,9 @@ curl -X POST http://localhost:5000/api/warehouse-documents/rw/from-order \
 ```
 
 ### Powiązanie dokumentów (np. RW z PW)
+
+Skojarzenie (`Skojarzenie`, „Dokumenty skojarzone”), to samo co `POST /api/documents/{id}/associate`: odczytane z bazy po
+zapisie, tylko `relationType: related`, dokument spoza oddziałów klucza API → `404`.
 
 ```bash
 curl -X POST http://localhost:5000/api/warehouse-documents/109622/associate \

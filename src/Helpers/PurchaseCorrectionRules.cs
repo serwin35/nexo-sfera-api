@@ -68,8 +68,9 @@ public static class PurchaseCorrectionRules
     public const decimal MaxTolerance = 0.05m;
 
     /// <summary>
-    /// How far Nexo's VAT table may be from the sum of the line differences at least (rounding per rate); a grosz more per
-    /// changed line above five lines (<see cref="CheckDocumentChange"/>).
+    /// How far Nexo's VAT table may be from the sum of the line differences at least; above it a grosz per changed line
+    /// and per VAT rate (each line and each rate of the table rounds once), whichever is more
+    /// (<see cref="CheckDocumentChange"/>).
     /// </summary>
     public const decimal MaxRounding = 0.05m;
 
@@ -897,8 +898,18 @@ public static class PurchaseCorrectionRules
                 : null;
     }
 
-    /// <summary>A corrected line that takes goods out (base unit) and the deliveries its goods came from.</summary>
-    public sealed record DeliveryNeed(int PositionId, string? ProductSymbol, string? Warehouse, decimal TakenOut, IReadOnlyList<DeliveryStock> Deliveries);
+    /// <summary>
+    /// A corrected line that takes goods out (base unit) and the deliveries its goods came from. <paramref name="UnreadableLinks"/>:
+    /// lines linked with it whose delivery (<c>PozycjaDokumentu.Przyjecie</c>, or the link collections themselves) could
+    /// not be read; any refuses, since the deliveries found may then not be all of them.
+    /// </summary>
+    public sealed record DeliveryNeed(
+        int PositionId,
+        string? ProductSymbol,
+        string? Warehouse,
+        decimal TakenOut,
+        IReadOnlyList<DeliveryStock> Deliveries,
+        int UnreadableLinks = 0);
 
     /// <summary>
     /// A line Nexo's realization records link with the corrected position: whether it is a PZ line, and its delivery
@@ -940,7 +951,7 @@ public static class PurchaseCorrectionRules
     /// <summary>
     /// Goods a line takes out leave the delivery they came from: exactly one delivery must be found and what is left of it,
     /// on the warehouse day and after it, must cover them. Otherwise Nexo would move earlier issues to other deliveries.
-    /// Returns the refusals.
+    /// A linked line whose delivery could not be read refuses (fail closed). Returns the refusals.
     /// </summary>
     public static List<string> CheckDeliveries(IEnumerable<DeliveryNeed> needs, DateTime? day)
     {
@@ -949,6 +960,14 @@ public static class PurchaseCorrectionRules
         {
             var name = $"stock: position {need.PositionId} ({need.ProductSymbol ?? "?"})";
             var taken = Quantity(need.TakenOut);
+            if (need.UnreadableLinks > 0)
+            {
+                errors.Add($"{name}: the delivery of {need.UnreadableLinks} {(need.UnreadableLinks == 1 ? "line" : "lines")} linked " +
+                           "with it (PozycjaDokumentu.Przyjecie) could not be read, so the bridge cannot tell which delivery the " +
+                           $"{taken} taken out leave; nothing was saved. Correct it in Nexo.");
+                continue;
+            }
+
             if (need.Deliveries.Count == 0)
             {
                 errors.Add($"{name}: the delivery its goods came from (the PZ line's Przyjecie) was not found, so the bridge cannot " +
@@ -987,17 +1006,17 @@ public static class PurchaseCorrectionRules
 
     /// <summary>
     /// The document's change (Nexo's VAT table, what the VAT register takes) against the sum of the line differences: more
-    /// than the larger of <see cref="MaxRounding"/> and a grosz per changed line apart refuses, since which one Nexo books
-    /// is then not clear. Null when they agree.
+    /// than max(<see cref="MaxRounding"/>, 0.01 × (changed lines + VAT rates)) apart refuses, since which one Nexo books is
+    /// then not clear. Each changed line rounds once and each rate of the VAT table once more. Null when they agree.
     /// </summary>
-    public static string? CheckDocumentChange(string what, decimal linesChange, decimal documentChange, int changedLines)
+    public static string? CheckDocumentChange(string what, decimal linesChange, decimal documentChange, int changedLines, int vatRates)
     {
-        var allowed = Math.Max(MaxRounding, 0.01m * Math.Max(changedLines, 0));
+        var allowed = Math.Max(MaxRounding, 0.01m * (Math.Max(changedLines, 0) + Math.Max(vatRates, 0)));
         return Math.Abs(Money2(documentChange) - Money2(linesChange)) <= allowed
             ? null
             : $"Nexo's VAT table puts the {what} change at {Money(documentChange)}, its lines at {Money(linesChange)}: more than " +
-              $"{Money(allowed)} apart ({changedLines} changed line(s)), so which one the VAT register takes is not clear. " +
-              "Nothing was saved.";
+              $"{Money(allowed)} apart ({changedLines} changed line(s), {vatRates} VAT rate(s)), so which one the VAT register " +
+              "takes is not clear. Nothing was saved.";
     }
 
     /// <summary>
@@ -1123,14 +1142,15 @@ public static class PurchaseCorrectionRules
     }
 
     /// <summary>
-    /// A correction said to be outside KSeF from a supplier with a Polish NIP, dated (issue or receipt) on or after
-    /// <see cref="KsefMandatoryFrom"/>: a warning, since such a supplier issues its corrections in KSeF unless exempt or
-    /// KSeF failed. Null otherwise.
+    /// A correction said to be outside KSeF from a supplier with a Polish NIP (<see cref="IsPolishNip"/>), dated (issue or
+    /// receipt) on or after <see cref="KsefMandatoryFrom"/>: a warning, since such a supplier issues its corrections in KSeF
+    /// unless exempt or KSeF failed. Null otherwise. <paramref name="registeredInPoland"/>: from
+    /// <c>Podmiot.PanstwoRejestracji</c> (<see cref="RegisteredInPoland"/>), null when Nexo holds no country.
     /// </summary>
-    public static string? KsefDateWarning(string? supplierNip, DateTime? issueDate, DateTime? receiptDate)
+    public static string? KsefDateWarning(string? supplierNip, DateTime? issueDate, DateTime? receiptDate, bool? registeredInPoland = null)
     {
         var dated = new[] { issueDate, receiptDate }.Where(d => d.HasValue).Select(d => d!.Value.Date).ToList();
-        if (!IsPolishNip(supplierNip) || !dated.Any(d => d >= KsefMandatoryFrom))
+        if (!IsPolishNip(supplierNip, registeredInPoland) || !dated.Any(d => d >= KsefMandatoryFrom))
         {
             return null;
         }
@@ -1141,9 +1161,12 @@ public static class PurchaseCorrectionRules
     }
 
     /// <summary>
-    /// A Polish NIP: ten digits, optionally prefixed "PL" (spaces and dashes ignored). Another country prefix is not.
+    /// A Polish NIP: ten digits, optionally prefixed "PL" (spaces and dashes ignored; another country prefix is not). Ten
+    /// digits alone do not decide, since a foreign tax number can have ten digits too: the supplier's registration country
+    /// decides when Nexo holds one (<paramref name="registeredInPoland"/>: Poland → yes, another country → no), else the
+    /// check digit (mod 11, weights 6,5,7,2,3,4,5,6,7; <see cref="CustomerCreator.IsValidPolishNip"/>).
     /// </summary>
-    public static bool IsPolishNip(string? nip)
+    public static bool IsPolishNip(string? nip, bool? registeredInPoland = null)
     {
         var key = new string((nip ?? string.Empty).Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray());
         if (key.StartsWith("PL", StringComparison.Ordinal))
@@ -1151,7 +1174,27 @@ public static class PurchaseCorrectionRules
             key = key[2..];
         }
 
-        return key.Length == 10 && key.All(char.IsAsciiDigit);
+        if (key.Length != 10 || !key.All(char.IsAsciiDigit))
+        {
+            return false;
+        }
+
+        return registeredInPoland ?? CustomerCreator.IsValidPolishNip(key);
+    }
+
+    /// <summary>
+    /// Whether the supplier's registration country (<c>Podmiot.PanstwoRejestracji</c>) is Poland: by its EU code
+    /// (<c>Panstwo.KodPanstwaUE</c>, ISO 3166, null outside the EU) or else its name (<c>Panstwo.Nazwa</c>). Null when
+    /// neither is held (no country, or one that could not be read).
+    /// </summary>
+    public static bool? RegisteredInPoland(string? euCode, string? name)
+    {
+        if (!string.IsNullOrWhiteSpace(euCode))
+        {
+            return string.Equals(euCode.Trim(), "PL", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return string.IsNullOrWhiteSpace(name) ? null : string.Equals(name.Trim(), "Polska", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>Warnings that do not refuse.</summary>

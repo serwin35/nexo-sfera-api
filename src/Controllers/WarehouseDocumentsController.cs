@@ -1772,205 +1772,62 @@ public class WarehouseDocumentsController : ControllerBase
     }
 
     /// <summary>
-    /// Associate two warehouse documents (e.g., link RW with PW)
+    /// Associate two documents (e.g., link RW with PW): an alias of <c>POST /api/documents/{id}/associate</c>.
     /// </summary>
+    /// <remarks>
+    /// Written as a <c>Skojarzenie</c> ("dokumenty skojarzone", <see cref="DocumentSkojarzenie.AssociateLegacy"/>) and read
+    /// back, exactly as <c>POST /api/documents/{id}/associate</c>. This endpoint used to add the target to
+    /// <c>DokumentyPowiazane</c> through <c>dynamic</c> calls and save the whole document again, with no read-back and no
+    /// branch check; Subiekt does not show such a link under "dokumenty skojarzone". Only <c>relationType: related</c> (the
+    /// default) is written (400 otherwise). 404, one message for both: no such document, or one in a branch the API key
+    /// was not granted. 500: the association is not in the database after the save. An existing association (either way
+    /// round) answers 200 with <c>alreadyAssociated: true</c>.
+    /// </remarks>
     /// <param name="id">Source document ID</param>
     /// <param name="request">Association request with target document ID</param>
     /// <returns>Success status</returns>
     [HttpPost("{id}/associate")]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<ApiResponse<object>>> AssociateDocuments(int id, [FromBody] DocumentAssociationRequest request)
     {
+        if (DocumentSkojarzenie.LegacyRequestRefusal(id, request) is { } refusal)
+        {
+            return refusal;
+        }
+
+        var targetDocumentId = request.TargetDocumentId;
+        var grantedBranches = RequestBranch.Granted(User);
         try
         {
-            var result = await _sferaService.ExecuteWithLockAsync<(bool Success, string Message)>(() =>
-            {
-                // Managers to check for warehouse documents
-                var managersToCheck = new[]
-                {
-                    ("WydaniaZewnetrzne", WarehouseDocumentType.WZ),
-                    ("PrzyjeciaZewnetrzne", WarehouseDocumentType.PZ),
-                    ("RozchodyWewnetrzne", WarehouseDocumentType.RW),
-                    ("PrzychodyWewnetrzne", WarehouseDocumentType.PW),
-                    ("PrzesunieciaMiedzymagazynowe", WarehouseDocumentType.MM)
-                };
-
-                // Find source document (read-only entity first)
-                dynamic? sourceDocumentEntity = null;
-                dynamic? sourceManager = null;
-                string? sourceManagerName = null;
-
-                foreach (var (managerName, docType) in managersToCheck)
-                {
-                    var manager = _sferaService.GetManager(managerName);
-                    if (manager == null) continue;
-
-                    try
-                    {
-                        foreach (var d in DynamicPropertyHelper.SafeGetAll((object)manager))
-                        {
-                            if (DynamicPropertyHelper.GetId(d) == id)
-                            {
-                                sourceDocumentEntity = d;
-                                sourceManager = manager;
-                                sourceManagerName = managerName;
-                                break;
-                            }
-                        }
-                        if (sourceDocumentEntity != null) break;
-                    }
-                    catch { continue; }
-                }
-
-                if (sourceDocumentEntity == null || sourceManager == null)
-                {
-                    return (false, $"Source warehouse document with ID {id} not found");
-                }
-
-                // Find target document (read-only entity)
-                dynamic? targetDocumentEntity = null;
-
-                foreach (var (managerName, docType) in managersToCheck)
-                {
-                    var manager = _sferaService.GetManager(managerName);
-                    if (manager == null) continue;
-
-                    try
-                    {
-                        foreach (var d in DynamicPropertyHelper.SafeGetAll((object)manager))
-                        {
-                            if (DynamicPropertyHelper.GetId(d) == request.TargetDocumentId)
-                            {
-                                targetDocumentEntity = d;
-                                break;
-                            }
-                        }
-                        if (targetDocumentEntity != null) break;
-                    }
-                    catch { continue; }
-                }
-
-                if (targetDocumentEntity == null)
-                {
-                    return (false, $"Target warehouse document with ID {request.TargetDocumentId} not found");
-                }
-
-                string sourceNumber = DynamicPropertyHelper.GetNestedString(sourceDocumentEntity, "NumerWewnetrzny", "PelnaSygnatura") ?? id.ToString();
-                string targetNumber = DynamicPropertyHelper.GetNestedString(targetDocumentEntity, "NumerWewnetrzny", "PelnaSygnatura") ?? request.TargetDocumentId.ToString();
-
-                // SDK Pattern: Use Znajdz() to get editable business object, modify, then Zapisz()
-                try
-                {
-                    // Get editable business object using Znajdz(encja)
-                    using (dynamic editableDocument = sourceManager.Znajdz(sourceDocumentEntity))
-                    {
-                        if (editableDocument == null)
-                        {
-                            return (false, $"Could not open document {sourceNumber} for editing");
-                        }
-
-                        // Try to add association via DokumentyPowiazane.Add()
-                        bool associationAdded = false;
-
-                        // Pattern 1: Try Dane.DokumentyPowiazane.Add()
-                        try
-                        {
-                            editableDocument.Dane.DokumentyPowiazane.Add(targetDocumentEntity);
-                            associationAdded = true;
-                            _logger.LogDebug("[ASSOC] Added via Dane.DokumentyPowiazane.Add()");
-                        }
-                        catch (Exception ex1)
-                        {
-                            _logger.LogDebug("[ASSOC] Dane.DokumentyPowiazane.Add() failed: {Msg}", ex1.Message);
-                        }
-
-                        // Pattern 2: Try DokumentyPowiazane.Dodaj() on business object
-                        if (!associationAdded)
-                        {
-                            try
-                            {
-                                editableDocument.DokumentyPowiazane.Dodaj(targetDocumentEntity);
-                                associationAdded = true;
-                                _logger.LogDebug("[ASSOC] Added via DokumentyPowiazane.Dodaj()");
-                            }
-                            catch (Exception ex2)
-                            {
-                                _logger.LogDebug("[ASSOC] DokumentyPowiazane.Dodaj() failed: {Msg}", ex2.Message);
-                            }
-                        }
-
-                        // Pattern 3: Try direct property access
-                        if (!associationAdded)
-                        {
-                            try
-                            {
-                                var powiazane = DynamicPropertyHelper.GetProperty(editableDocument.Dane, "DokumentyPowiazane");
-                                if (powiazane != null)
-                                {
-                                    powiazane.Add(targetDocumentEntity);
-                                    associationAdded = true;
-                                    _logger.LogDebug("[ASSOC] Added via DynamicPropertyHelper");
-                                }
-                            }
-                            catch (Exception ex3)
-                            {
-                                _logger.LogDebug("[ASSOC] DynamicPropertyHelper failed: {Msg}", ex3.Message);
-                            }
-                        }
-
-                        if (!associationAdded)
-                        {
-                            return (false, "Could not add document association - no compatible method found");
-                        }
-
-                        // CRITICAL: Save the changes using SDK pattern
-                        if ((bool)editableDocument.Zapisz())
-                        {
-                            _logger.LogInformation("[ASSOC] Successfully associated {Source} with {Target}", sourceNumber, targetNumber);
-                            return (true, $"Documents {sourceNumber} and {targetNumber} associated successfully");
-                        }
-                        else
-                        {
-                            var errors = GetBusinessObjectErrors(editableDocument);
-                            string errorMsg = errors.Any() ? string.Join("; ", errors) : "Unknown error";
-                            _logger.LogWarning("[ASSOC] Zapisz() failed: {Errors}", errorMsg);
-                            return (false, $"Failed to save association: {errorMsg}");
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "[ASSOC] Error creating document association");
-                    return (false, $"Error creating association: {ex.Message}");
-                }
-            });
-
-            if (result.Success)
-            {
-                return Ok(ApiResponse<object>.Ok(new
-                {
-                    SourceDocumentId = id,
-                    TargetDocumentId = request.TargetDocumentId,
-                    RelationType = request.RelationType
-                }, result.Message));
-            }
-            else
-            {
-                return BadRequest(ApiResponse<object>.Error(result.Message));
-            }
+            var result = await _sferaService.ExecuteWithLockAsync(() =>
+                DocumentSkojarzenie.AssociateLegacy(_sferaService.GetSfera(), id, targetDocumentId, grantedBranches));
+            return DocumentSkojarzenie.LegacyAnswer(id, targetDocumentId, result, _logger);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error associating warehouse documents {SourceId} with {TargetId}", id, request.TargetDocumentId);
-            return StatusCode(500, ApiResponse<object>.Error("Error associating documents", new List<string> { ex.Message }));
+            _logger.LogError(ex, "Error associating warehouse documents {SourceId} with {TargetId}", id, targetDocumentId);
+            return StatusCode(500, ApiResponse<object>.Error(
+                "Error associating documents; read GET /api/documents/{id}/associations before trying again", new List<string> { ex.Message }));
         }
     }
 
     /// <summary>
     /// SDK Pattern: Set WZ contractor (Odbiorca) using PodmiotyDokumentu.UstawOdbiorceWedlugSymbolu, or by id after the
-    /// bridge resolved the NIP. Returns the refusal of a NIP with no card or several; null otherwise.
+    /// bridge resolved the NIP. Returns the refusal of a NIP with no card or several, or of an id and a NIP of two
+    /// different cards; null otherwise.
     /// </summary>
     private string? SetWZContractor(dynamic wz, string? contractorSymbol, string? contractorNIP, int? contractorId)
     {
+        // contractorId and contractorNIP of two different cards: refused (the id used to win silently over the NIP).
+        if (CustomerReader.IdNipMismatch(_sferaService.GetSfera(), contractorId, contractorNIP, "contractorNIP") is { } mismatch)
+        {
+            _logger.LogWarning("[WZ] {Refusal}", mismatch);
+            return mismatch;
+        }
+
         bool success = false;
 
         // Pattern 1: UstawOdbiorceWedlugSymbolu (SDK preferred)
@@ -2075,10 +1932,18 @@ public class WarehouseDocumentsController : ControllerBase
 
     /// <summary>
     /// SDK Pattern: Set PZ contractor (Dostawca) using PodmiotyDokumentu.UstawDostawceWedlugSymbolu, or by id after the
-    /// bridge resolved the NIP. Returns the refusal of a NIP with no card or several; null otherwise.
+    /// bridge resolved the NIP. Returns the refusal of a NIP with no card or several, or of an id and a NIP of two
+    /// different cards; null otherwise.
     /// </summary>
     private string? SetPZContractor(dynamic pz, string? contractorSymbol, string? contractorNIP, int? contractorId)
     {
+        // contractorId and contractorNIP of two different cards: refused (the id used to win silently over the NIP).
+        if (CustomerReader.IdNipMismatch(_sferaService.GetSfera(), contractorId, contractorNIP, "contractorNIP") is { } mismatch)
+        {
+            _logger.LogWarning("[PZ] {Refusal}", mismatch);
+            return mismatch;
+        }
+
         bool success = false;
 
         // Pattern 1: UstawDostawceWedlugSymbolu (SDK preferred)

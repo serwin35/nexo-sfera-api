@@ -540,6 +540,80 @@ public sealed class PurchaseInvoiceFromReceiptsRulesTests
     }
 
     [Fact]
+    public void QuantitiesAreTheSameOnlyWhenTheyRoundToTheSameStoredValue()
+    {
+        // Nexo stores Ilosc and IloscWJednostceBazowej as decimal(…, 6): a quantity is what it rounds to there.
+        var receipt = Receipt(positions: new[] { new Rules.ReceiptPosition(1461, 7001, 1m, 0.333333m) });
+        var records = new[] { new Rules.RealizedLine(1461, 0m) };
+        List<string> Check(decimal invoiced) => Rules.CheckRealization(new[] { receipt },
+            new[] { new Rules.LineFacts(1, 7001, "P7001", 1m, records, false, invoiced) }, additionalRequested: 0);
+
+        Assert.Empty(Check(0.333333m));
+        Assert.Empty(Check(0.3333334m));
+        Assert.Empty(Check(0.3333325m));
+
+        // Stored as 0.333334 or 0.333332: another quantity, though less than a millionth away in memory.
+        Assert.Single(Check(0.3333335m));
+        Assert.Single(Check(0.3333324m));
+
+        // Two stored values a millionth apart are two quantities.
+        Assert.Single(Check(0.333334m));
+        Assert.Single(Check(0.333332m));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-10)]
+    public void APzLineWithoutAPositiveBaseQuantityIsUnknownAndRefuses(int baseQuantity)
+    {
+        // Ilosc 10 with IloscWJednostceBazowej 0 (or less) is a conversion Nexo did not finish: never a match for a 0 line.
+        var receipt = Receipt(positions: new[] { new Rules.ReceiptPosition(1461, 7001, 10m, baseQuantity) });
+        var records = new[] { new Rules.RealizedLine(1461, 0m) };
+        var line = new Rules.LineFacts(1, 7001, "P7001", 10m, records, false, baseQuantity);
+
+        Assert.Equal(new[]
+        {
+            "lines: line 1461 of PZ MG/2023/12/146 (id 146): the base-unit quantity of the receipt line is unknown, so its full realization cannot be shown.",
+        }, Rules.CheckRealization(new[] { receipt }, new[] { line }, additionalRequested: 0));
+        Assert.Equal(new[]
+        {
+            "Saved FZ 2023/12/9 (id 900), but line 1461 of PZ MG/2023/12/146 (id 146): the base-unit quantity of the receipt line is unknown, so its full realization cannot be shown.",
+        }, Rules.NotKeptRealization("Saved FZ 2023/12/9 (id 900)", new[] { receipt }, new[] { line }));
+    }
+
+    [Fact]
+    public void APzLineOfQuantityZeroKeepsItsZeroBaseQuantity()
+    {
+        var receipt = Receipt(positions: new[] { new Rules.ReceiptPosition(1461, 7001, 0m, 0m) });
+
+        Assert.Empty(Rules.CheckRealization(new[] { receipt },
+            new[] { new Rules.LineFacts(1, 7001, "P7001", 0m, new[] { new Rules.RealizedLine(1461, 0m) }, false, 0m) }, additionalRequested: 0));
+    }
+
+    [Fact]
+    public void AfterTheSaveRecordsHoldingTheLineUnitQuantityAreNotKept()
+    {
+        // RealizacjaPozycji.Ilosc is in the base unit: 2 boxes of 12 are 24, so a record holding 2 does not cover the line.
+        const string saved = "Saved FZ 2023/12/9 (id 900)";
+        var boxes = Receipt(positions: new[] { new Rules.ReceiptPosition(1461, 7001, 2m, 24m) });
+        Rules.LineFacts Holding(decimal held) => new(1, 7001, "P7001", 2m, new[] { new Rules.RealizedLine(1461, held) }, false, 24m);
+
+        Assert.Equal(new[]
+        {
+            "Saved FZ 2023/12/9 (id 900), but the realization records of line 1461 of PZ MG/2023/12/146 (id 146) hold 2 of 24 (RealizacjaPozycji.Ilosc).",
+        }, Rules.NotKeptRealization(saved, new[] { boxes }, new[] { Holding(2m) }));
+        Assert.Empty(Rules.NotKeptRealization(saved, new[] { boxes }, new[] { Holding(24m) }));
+
+        // What production stores on PZ→FZ: records holding 0 (FZ 2023/01/2, id 120677, recordQuantity 0.0, 13.12.2026).
+        Assert.Empty(Rules.NotKeptRealization(saved, new[] { boxes }, new[] { Holding(0m) }));
+
+        // A record holding a quantity on a line whose base-unit quantity is unknown is never taken as covering it.
+        var unknown = Receipt(positions: new[] { new Rules.ReceiptPosition(1461, 7001, 10m) });
+        Assert.Contains("Saved FZ 2023/12/9 (id 900), but the realization records of line 1461 of PZ MG/2023/12/146 (id 146) hold 10 of an unknown base-unit quantity (RealizacjaPozycji.Ilosc).",
+            Rules.NotKeptRealization(saved, new[] { unknown }, new[] { new Rules.LineFacts(1, 7001, "P7001", 10m, new[] { new Rules.RealizedLine(1461, 10m) }, false, 10m) }));
+    }
+
+    [Fact]
     public void AfterTheSaveRecordsWithoutAQuantityAndFullLinesAreKept()
     {
         // What Nexo is expected to store on a PZ→FZ realization: links, the invoice line's quantity, records holding 0.
@@ -732,14 +806,36 @@ public sealed class PurchaseInvoiceFromReceiptsRulesTests
     }
 
     [Fact]
-    public void TheSavedRealizationIsComparedWithTheRequest()
+    public void ADocumentLinkMissingAfterTheSaveIsNotKept()
     {
-        Assert.Empty(Rules.CheckSavedRealization(new[] { 146, 147 }, new[] { 147, 146 }));
+        // The FZ↔PZ document link (DokumentyRealizowane) is what the realized-PZ guard reads: without it a retry would
+        // invoice the PZ again, so a miss is notKept (500, saved, the id), as a line-level miss is.
+        const string saved = "Saved FZ 2023/12/9 (id 900)";
+
+        Assert.Empty(Rules.CheckSavedRealization(saved, new[] { 146, 147 }, new[] { 147, 146 }));
         Assert.Equal(new[]
         {
-            "Saved, but Nexo does not show the invoice realizing receipt(s) 147; check it in Subiekt.",
-            "Saved, but Nexo shows the invoice realizing document(s) 150 that were not requested; check it in Subiekt.",
-        }, Rules.CheckSavedRealization(new[] { 146, 147 }, new[] { 146, 150 }));
+            "Saved FZ 2023/12/9 (id 900), but Nexo does not show it realizing receipt(s) 147 (DokumentyRealizowane).",
+            "Saved FZ 2023/12/9 (id 900), but Nexo shows it realizing document(s) 150 that were not requested (DokumentyRealizowane).",
+        }, Rules.CheckSavedRealization(saved, new[] { 146, 147 }, new[] { 146, 150 }));
+        Assert.Equal(
+            "Saved FZ 2023/12/9 (id 900), but reading back the receipts it realizes (DokumentyRealizowane) failed (see the bridge log); " +
+            "check GET /api/documents/900 (relatedDocuments) and the PZ in Subiekt before going on.",
+            Rules.DocumentLinksReadBackFailed(saved, 900));
+    }
+
+    [Fact]
+    public void TheWriterAnswersADocumentLinkMissOrItsReadFailureAsNotKept()
+    {
+        // Source scan (comments aside): the document-level check and its read failure go to notKept, never to warnings.
+        var path = Path.Combine(SourceRoot(), "Helpers", "PurchaseInvoiceFromReceipts.cs");
+        var code = string.Join("\n", File.ReadAllLines(path).Where(line => !line.TrimStart().StartsWith("//", StringComparison.Ordinal)));
+
+        Assert.Contains("notKept.AddRange(Rules.CheckSavedRealization(", code);
+        Assert.Contains("notKept.Add(Rules.DocumentLinksReadBackFailed(", code);
+        Assert.DoesNotContain("Warnings.AddRange(Rules.CheckSavedRealization(", code);
+        // The line-level read-back has a name of its own: Rules.CheckSavedRealization is the document-level check.
+        Assert.Empty(System.Text.RegularExpressions.Regex.Matches(code, @"static\s+[\w<>]+\s+CheckSavedRealization\s*\("));
     }
 
     [Fact]

@@ -33,6 +33,89 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the breakdown), sums in `GROUP BY`; no `dynamic`, nothing opened or saved. Background, first-use protocol (compare today's answer with
   `stock/product/{id}` before using past dates) and the [unverified] list: `docs/stock-history.md`.
 
+### Fixed (2026-12-13) - gate-B follow-ups for FZ-from-PZ, purchase corrections, line links and number reservation
+- Breaking for error handling: a reserved number is no longer given back when `Zapisz()` throws. `POST
+  /api/documents/sales-invoice` and `receipt` (`documentNumber`), `customer-order` and `purchase-invoice`
+  (`reserveNumber`) give it back (`ZwolnijNumer`) only on a refusal before `Zapisz()` or when `Zapisz()` returned false.
+  A throw (the commit may have happened) keeps the number and answers 500 without `saved`: "Saving the ... threw: the
+  outcome is unknown, it may be saved as FS 2024/06/24. Check GET /api/documents/by-number/... before retrying; the
+  number is kept, not given back.", with `number: ... (kept)` first in `errors`. FS and PA answered such a throw with 400
+  when Nexo had validation messages; every throw is now 500 (the ILUO migrator treats 5xx as an unknown outcome and looks
+  the import up before retrying).
+- `POST /api/documents/purchase-invoice/from-receipts`: after the save, an FZ-PZ document link (`DokumentyRealizowane`)
+  that misses a requested PZ or names one not requested, or that cannot be read back, is 500 `notKept` with the saved
+  id, as a line-level miss is (it was a "Saved, but..." warning with 201). Quantities are the same when they round to the
+  same value at Nexo's 6 decimals (two stored values 0.000001 apart were taken as equal). A PZ line with a positive
+  quantity and a base-unit quantity of 0 or less counts as unknown and refuses. A realization record holding the
+  line-unit quantity (2 boxes of 12 instead of 24) is `notKept`: `RealizacjaPozycji.Ilosc` is in the base unit.
+  Production confirmed the records keep `Ilosc` 0 after the save (FZ 2023/01/2, `recordQuantity` 0.0, 13.12.2026).
+- Purchase corrections (KFZ, KPZ): the KSeF date warning recognises a Polish NIP by the supplier's registration country
+  (`Podmiot.PanstwoRejestracji`) and, without one, by the NIP check digit, not by ten digits alone. The VAT table may be
+  max(0.05, 0.01 × (changed lines + VAT rates)) from the line sums (was max(0.05, 0.01 × changed lines)). A linked line
+  whose delivery (`PozycjaDokumentu.Przyjecie`) or link collections cannot be read refuses; the delivery was silently
+  dropped.
+- `GET /api/documents/{id}/line-links`: every reference has `purchaseInvoice`, true for a purchase invoice or its
+  correction by document type (`Konfiguracja.TypDokumentu` in `TypDokumentu.Zakup`), whatever its symbol (a VAT RR
+  invoice counts); a PZ line is invoiced through `sourceLine.purchaseInvoice`, not through the FZ/KFZ symbols. A return
+  whose `returnLine` is hidden by branch withholds its `receiptId` too (`deliveriesIn[].receiptId` is now nullable).
+  Documented: a link to a cancelled document (`cancelled: true`) is unknown, to be checked by hand (IL: saving a purchase
+  invoice cancelled deletes its realization records except the automatic warehouse line's link; not checked on data);
+  `lineBaseQuantity: null` is unknown, not 0.
+
+### Added (2026-12-13) - cancel and delete a document (`POST /api/documents/{id}/cancel`, `DELETE /api/documents/{id}`)
+- Typed (`DocumentRemovalWriter`, `DocumentRemovalRules`), one document per request, no cascades. Cancel: FS, FZ, PZ, WZ,
+  with the cancel status of the document's type (`StatusDokumentu.Uniewazniony` whose `TypyDokumentow` holds its
+  `Konfiguracja.TypDokumentu`; `statusId` when Nexo has several), set on Nexo's copy so Nexo's own status handlers run;
+  the number stays. Delete: FZ, PZ, WZ (an issued FS is cancelled, not deleted), through Nexo's `MoznaUsunac` and
+  `Delete()` on the copy (`IPrzyjecieZewnetrzne.Usun(UsuwaniePlatnosci)`, `IWydanieZewnetrzne.Usun(UsuwaniePlatnosci)`,
+  `IBusinessObject.Delete()` for an FZ), then one `Zapisz()`; Nexo gives the number back to its counter.
+- Body (both): `expectedNumber`, `expectedGrossTotal` and `reason` required to save (409 on a different number or total,
+  the number first), `statusId` (cancel only), `validateOnly` (Nexo cancels or deletes its copy, nothing saved); unknown
+  fields refused.
+- Refused (400, every reason at once): KSeF (number, status outside the #120 allowlist, e-invoices, offline form),
+  settled or tied settlements, payments not deferred or with a finance document, booked (`StatusKsiegowy` 3–5) or sent
+  to the accounting office, any date in a locked period (Subiekt or accounting), an exported JPK_V7 covering an FS/FZ,
+  corrections, cost corrections, linked documents either way (also on Nexo's copy), issues or reservations from the
+  document's lots, already cancelled, other symbols; anything unreadable refuses. Branch scope: 404 as for a missing
+  document.
+- Read back in SQL after the save: cancel → cancel status, same number, the stock effect Nexo planned; delete → gone;
+  otherwise 500 with `notKept` and the id. Settlements left after the save are reported as warnings.
+- Capabilities: `documentRemoval` (`cancel`/`delete` → symbols), `documentRemovalFields`.
+- `PATCH /api/documents/{id}` still refuses a cancel status; its message now names `POST /api/documents/{id}/cancel`.
+### Fixed (2026-12-13) - customer id and NIP of two different cards are refused
+- Every endpoint that takes a contractor by id or NIP refuses both when they name different cards (400, nothing saved):
+  FS v3 (`sales-invoice`), the documents that set the customer through `SetCustomerOnDocument` (ZK, FZ, corrections
+  without an original, named receipt, advance and VAT margin invoices), cash KP/KW, `POST /api/customer-orders`, ZD and
+  offers (`/api/orders`), WZ and PZ. The id used to win silently over the NIP of another card. The check sits in
+  `CustomerReader.ContractorByIdOrNip` (`IdNipMismatch` for the endpoints that resolve the id their own way); the MCP
+  `CreateSalesInvoice` / `CreateCustomerOrder` already refused and now use the same check. BP/BW still take only one.
+
+### Fixed (2026-12-13) - `POST /api/customers` refuses what it does not write
+- A JSON property the request model does not have (also inside `address`) is refused by name (400), as on `PUT`; it
+  used to be dropped while the card was created without it.
+- `documentBlock: true` is refused (400): `Podmiot.BlokadaWystawianiaDokumentow` is unused in Nexo ("nie jest używane"),
+  and the bridge no longer writes it. `false` (the default) writes nothing.
+- A request ASP.NET refuses before `POST` or `PUT /api/customers` runs (a value over a length limit, a JSON value of the
+  wrong type) is answered as `ApiResponse` with `saved: false`, `message` "Invalid request; nothing was saved" and one
+  `field: message` per problem in `errors` (`StatesSavedAttribute`), instead of `ValidationProblemDetails` without
+  `saved`. Every other endpoint keeps the framework's answer.
+
+### Fixed (2026-12-13) - associations: branch scope of the writes, read-back in the list
+- `POST /api/documents/{id}/associations` (the dry run too) and `POST /api/warehouse-documents/{id}/associate` see only
+  the API key's branches: a document outside them answers 404 with the text of a missing one
+  (`Document {id}: not found, or not in a branch this API key was granted.`, now also for a missing document;
+  `POST {id}/associations` answered a missing one with 400 and `refusal`). The read-back (`applied`) was already there.
+- `GET /api/documents/{id}/associations` lists the documents associated either way round ("dokumenty skojarzone",
+  `relationType: related`, once each, after Nexo's own links), so an association saved by `POST {id}/associations` can
+  be read back there.
+- `POST /api/warehouse-documents/{id}/associate` is an alias of `POST /api/documents/{id}/associate`: a `Skojarzenie`,
+  read back, only `relationType: related`. It used to add to `DokumentyPowiazane` through `dynamic` calls and save the
+  whole document, with no read-back.
+
+### Changed (2026-12-13) - docs
+- `bankAccount` (`PUT`/`POST /api/customers`): when a new account makes it two on the card, Nexo itself reactivates an
+  inactive main account (`RachunekBankowyPart.RachunekOfWlascicielAdded`); stated in the endpoint and model docs too.
+
 ### Fixed (2026-12-10) - product model, group, kind and linked cards through typed members (COD-1261)
 - `GET /api/products/{id}`, `/by-symbol`, `/by-ean`, `POST /api/products` and `PUT /api/products/{id}` read the model,
   group, kind, custom flag, fund and linked cards only through the typed navigations (`Asortyment.Model`, `Grupa`,

@@ -682,7 +682,7 @@ public static class DocumentPartyWriter
             .FirstOrDefault();
 
     /// <summary>Corrections, accounting status and sale date, read through the typed manager of the symbol.</summary>
-    private static TypedRow? ReadTypedFacts(Uchwyt sfera, string symbol, int id) => symbol switch
+    internal static TypedRow? ReadTypedFacts(Uchwyt sfera, string symbol, int id) => symbol switch
     {
         "FS" => sfera.DokumentySprzedazy().Dane.Wszystkie()
             .Where(d => d.Id == id)
@@ -731,7 +731,7 @@ public static class DocumentPartyWriter
     /// associations both ways. <see cref="Links.Count"/> counts them independently of the listing. Null when any of it
     /// cannot be read.
     /// </summary>
-    private static Links? ReadLinks(Uchwyt sfera, int id)
+    internal static Links? ReadLinks(Uchwyt sfera, int id)
     {
         try
         {
@@ -781,7 +781,7 @@ public static class DocumentPartyWriter
             .ToList();
 
     /// <summary>Links on Nexo's opened copy; any, or a failure to read them, refuses.</summary>
-    private static List<string> CopyLinks(Dokument data, string name)
+    internal static List<string> CopyLinks(Dokument data, string name)
     {
         try
         {
@@ -805,7 +805,7 @@ public static class DocumentPartyWriter
     /// Exported or sent JPK_V7M/V7K files whose period covers a date of an FS or FZ (none for WZ and PZ). Null when they
     /// cannot be read.
     /// </summary>
-    private static List<string>? ReadVatFiles(Uchwyt sfera, string symbol, IReadOnlyList<Rules.DatedField> dates)
+    internal static List<string>? ReadVatFiles(Uchwyt sfera, string symbol, IReadOnlyList<Rules.DatedField> dates)
     {
         var days = dates.Where(d => d.Date.HasValue).Select(d => d.Date!.Value.Date).ToList();
         if (symbol is not ("FS" or "FZ") || days.Count == 0)
@@ -842,7 +842,7 @@ public static class DocumentPartyWriter
     /// The document's own settlement and its payments' settlements, each once, with the contractor it names, its
     /// repayment account and what else it is tied to.
     /// </summary>
-    private static List<Rules.Settlement> ReadSettlements(Uchwyt sfera, int id)
+    internal static List<Rules.Settlement> ReadSettlements(Uchwyt sfera, int id)
     {
         var documents = sfera.Dokumenty().Dane.Wszystkie();
         var own = documents
@@ -1237,7 +1237,7 @@ public static class DocumentPartyWriter
         public string? CustomerBankAccount { get; init; }
     }
 
-    private sealed record Links(List<Rules.LinkedDocument> Documents, int Count);
+    internal sealed record Links(List<Rules.LinkedDocument> Documents, int Count);
 
     private sealed class PartyRow
     {
@@ -1282,7 +1282,7 @@ public static class DocumentPartyWriter
         public decimal Gross { get; set; }
     }
 
-    private sealed class TypedRow
+    internal sealed class TypedRow
     {
         public int Corrections { get; set; }
         public byte? BookingStatus { get; set; }

@@ -34,14 +34,15 @@ public class DocumentLineLinksController : ControllerBase
     /// <remarks>
     /// Answers, before a write on a PZ, FZ, WZ or FS, "is this PZ line invoiced, by which FZ line, and has its stock left?".
     /// A PZ line is invoiced when its <c>realizedBy</c> has a record with <c>active</c> true and <c>kind</c>
-    /// <c>realization</c>, or when its <c>sourceLine</c> is an FZ or KFZ line (the automatic PZ of an FZ, which may have no
-    /// record). A record's <c>quantity</c> may be 0 (Nexo does not set it on PZ→FZ); what it covers is the other line's
-    /// <c>lineBaseQuantity</c>. What is left of the PZ line's lots is the sum of its <c>deliveriesIn[].remaining</c>,
+    /// <c>realization</c>, or when its <c>sourceLine</c> has <c>purchaseInvoice</c> true (a purchase invoice or its
+    /// correction by document type, whatever its symbol: the automatic PZ of an FZ, which may have no record). A link to a
+    /// document with <c>cancelled</c> true is unknown: check it by hand. A record's <c>quantity</c> may be 0 (Nexo does not
+    /// set it on PZ→FZ); what it covers is the other line's <c>lineBaseQuantity</c> (null: unknown, hidden by branch). What is left of the PZ line's lots is the sum of its <c>deliveriesIn[].remaining</c>,
     /// returns of its goods included.
     /// Lines by line number, <c>pageSize</c> per page (default 100, at most 500); <c>lineId</c> reads one line. Link and
     /// stock quantities are in the base unit. A linked document in a branch the API key was not granted keeps its link,
-    /// type symbol, <c>cancelled</c> and quantities, with <c>accessible: false</c> and no id, number or stock ids that lead
-    /// to it. 404, one message for both: no such document, or one in a branch the key was not granted; also 404 for a
+    /// type symbol, <c>purchaseInvoice</c>, <c>cancelled</c> and quantities, with <c>accessible: false</c> and no id,
+    /// number or stock ids that lead to it. 404, one message for both: no such document, or one in a branch the key was not granted; also 404 for a
     /// <c>lineId</c> not on the document. 500 naming the rows when Nexo holds two where one is expected. Nothing is
     /// written; the queries run as SQL, at most 9 per request whatever the number of lines, and are not one snapshot:
     /// read again right before a write.

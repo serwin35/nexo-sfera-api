@@ -51,9 +51,14 @@ endpoint can check without saving (`dryRun`, `validateOnly` or `apply: false`).
 | `POST {id}/issue-stock` | Issue the goods of a saved FS (status with automatic WZ) | yes | yes |
 | `POST {id}/reservations` | Release or restore reservations of a ZK | yes | yes |
 | `POST {id}/line-product` | Move one FZ line to another product card; Nexo carries it to the PZ | yes | yes |
-| `POST {id}/associations` | "Dokumenty skojarzone" | yes | yes |
+| `POST {id}/associations` | "Dokumenty skojarzone", read back. Both documents checked against the API key's branches first (404, the dry run too) | yes | yes |
 | `POST {id}/associate` | Older form of `{id}/associations` with `apply: true`: a `Skojarzenie`, read back. Only `relationType: related`; realization and correction links are Nexo's own (400). It used to add to `DokumentyPowiazane` on an entity and answer success without saving | yes | no |
+| `POST {id}/cancel` | **New.** Cancels an FS, FZ, PZ or WZ with the cancel status of its type; refuses linked, settled, booked, KSeF, locked-period documents and stock taken from its deliveries (3.4) | yes | yes |
+| `DELETE {id}` | **New.** Deletes an FZ, PZ or WZ (never an FS) under the same refusals; Nexo releases the number (3.4) | yes | yes |
 | `DELETE {id}/associations/{targetId}` | Deletes the `Skojarzenie` between the two (either way round) with `Skojarzenia().Znajdz(...).Usun()`, read back; a link Nexo keeps itself (`DokumentyPowiazane`, `DokumentyRealizujace`) is refused (400). It used to answer success without saving | yes | no |
+
+`GET {id}/associations` also lists the `Skojarzenie` entries (`relationType: related`), so `POST {id}/associations` can
+be read back there.
 
 Reads that pick a document: `GET by-number/{number}` of `/api/documents`, `/api/offers` and `/api/customer-orders` compare
 the full number exactly (letter case and surrounding blanks aside, `%2F` for '/'), answer 409 with the ids when several
@@ -69,13 +74,13 @@ number *contained* the one asked for (`FS 2024/07/7` could answer `FS 2024/07/77
 | `POST {id}/receipt-date` | PZ header date back to the day its stock entered (only within the number's month) | yes | yes |
 | `POST {id}/line-product` | Move one PZ line to another card | yes | yes |
 | `POST pz-correction` | KPZ of a saved PZ no FZ realizes (`PurchaseCorrectionWriter`, 3.5.1) | yes | yes |
-| `POST {id}/associate` | Writes `DokumentyPowiazane` directly, no read-back. Not changed yet: should become an alias of `POST /api/documents/{id}/associations` (follow-up) | dynamic | no |
+| `POST {id}/associate` | Alias of `POST /api/documents/{id}/associate` (`DocumentSkojarzenie.AssociateLegacy`): a `Skojarzenie`, read back, branch-scoped (404). It used to write `DokumentyPowiazane` through `dynamic` and save the whole document, with no read-back | yes | no |
 
 ### 1.3 Contractors and groups
 
 | Method and route | What it writes | Typed |
 |---|---|---|
-| `POST /api/customers` | New card | mixed |
+| `POST /api/customers` | New card. An unknown JSON field (also in `address`) and `documentBlock: true` are refused (400); every 400, the model validation's too, carries `saved: false` | mixed |
 | `PUT /api/customers/{id}` | See 2.2 | mixed |
 | `DELETE /api/customers/{id}` | `Usun()` on the card | dynamic |
 | `POST/PUT/DELETE /api/contractor-groups[/{id}]`, `POST {id}/contractors[/bulk]`, `DELETE {id}/contractors/{contractorId}` | Groups and membership | mixed |
@@ -132,7 +137,7 @@ None of them changes business data except the diagnostics pair; diagnostics answ
 | Issuing person (`WystawilaOsoba`) | none | `PATCH` `wystawilaOsobaId` is refused: the member is an `Osoba` [meta], and the id was looked up among contractors, so it never bound. |
 | Sale date (`DataSprzedazy`) | `PATCH` `saleDate` | ZK only, read back through `ZamowieniaOdKlientow()`. Refused (400) on sales and purchase documents and their corrections (`DokumentHandlowy`: there it is the VAT tax point, and `PATCH` has no KSeF, booking or VAT period check; an FZ has `PUT {id}/dates`) and on any other document. No caller sends it. |
 | Due date | `PATCH` `dueDate` | **Refused** (400): `Dokument` has no `TerminPlatnosci`; the term is `PlatnoscDokumentu.Termin` [meta]. Use `payment-terms` or, for an FZ, `dates`. |
-| Status | `PATCH` `statusId` | Checked on the opened copy. Refused (400): a status whose `TypyDokumentow` lacks the document's `Konfiguracja.TypDokumentu`, a cancel status (`Uniewazniony`; cancelling gets its own endpoint), a status change on a cancelled document, and a status that differs from the current one in anything but `Nazwa`, `Mnemonik`, `Opis`, `Kolejnosc` (allowlist: every other scalar member of `StatusDokumentu`, read by reflection, and the statuses it gives linked documents, read by SQL; stock and reservations go through `issue-stock`, `reservations`). The current status is accepted as is. |
+| Status | `PATCH` `statusId` | Checked on the opened copy. Refused (400): a status whose `TypyDokumentow` lacks the document's `Konfiguracja.TypDokumentu`, a cancel status (`Uniewazniony`; cancel with `POST {id}/cancel`, 3.4), a status change on a cancelled document, and a status that differs from the current one in anything but `Nazwa`, `Mnemonik`, `Opis`, `Kolejnosc` (allowlist: every other scalar member of `StatusDokumentu`, read by reflection, and the statuses it gives linked documents, read by SQL; stock and reservations go through `issue-stock`, `reservations`). The current status is accepted as is. |
 | Description | none | `PATCH` `description` is refused: `Opis` does not exist on `Dokument` [meta]; it used to overwrite the title (`Tytul`). |
 | Payment form and due date | `PUT {id}/payment-terms` | FS, KFS, FZ, KFZ; one deferred payment; refused when settled by anything else. |
 | FZ issue, receipt and purchase dates, due date, number | `PUT {id}/dates` | **New.** See section 4. |
@@ -177,7 +182,7 @@ Locks that recur below, and where the bridge reads them:
 |---|---|---|
 | Settled | `Dokument.Rozrachunek` (`Kwota`, `KwotaPozostala`), `PozycjaHarmonogramuRozrachunku.Rozliczenia` [meta] | "Nie można edytować gdy płatność odroczona została już rozliczona." (`BlokujPlatnosciGdyRozliczonoOdroczoneKomunikat`) [res] |
 | Booked | `DokumentHandlowy.DokumentDoKsiegowania`: `StatusKsiegowy` 0 Brak … 3 W przygotowaniu, 4 Zatwierdzony, 5 Zaksięgowany, 6 Nie podlega; `StatusWysylki`; `Nieaktualny` [meta, db] | None found in the Logistyka resources. The `Nieaktualny` column ("czy dokument do dekretacji jest nieaktualny względem dokumentu źródłowego") suggests Nexo marks the posting outdated instead of refusing [db, unverified]. The bridge must refuse itself. |
-| Linked | `DokumentyRealizowane`, `DokumentyRealizujace`, `DokumentyPowiazane`, `DokumentDZ.KorektyDokumentuZakupu` [meta]. Per line, with the deliveries each line brought in or took: `GET /api/documents/{id}/line-links` (`PozycjeRealizowane`/`PozycjeRealizujace`, `PozycjaZrodlowa`/`PozycjaAutomatyczna`, `WszystkiePozycjeKorekt`, `Przyjecie.Partie[].Przychody`, `Wydanie.Rozchody`), read only | "Nie można edytować dokumentu, dla którego istnieje korekta lub kolejna zaliczka." (`NieMoznaEdytowacGdyKorektaLubZaliczka`); "Nie można edytować dokumentu magazynowego powiązanego z dokumentem handlowym." (`NieMoznaEdytowacGdyPowiazanyZHandlowym`) [res] |
+| Linked | `DokumentyRealizowane`, `DokumentyRealizujace`, `DokumentyPowiazane`, `DokumentDZ.KorektyDokumentuZakupu` [meta]. Per line, with the deliveries each line brought in or took: `GET /api/documents/{id}/line-links` (`PozycjeRealizowane`/`PozycjeRealizujace`, `PozycjaZrodlowa`/`PozycjaAutomatyczna`, `WszystkiePozycjeKorekt`, `Przyjecie.Partie[].Przychody`, `Wydanie.Rozchody`), read only; a linked purchase invoice is told by its document type (`purchaseInvoice`: `Konfiguracja.TypDokumentu` in `TypDokumentu.Zakup`), not its symbol. Saving a purchase invoice in the cancelled status deletes its realization records, except an automatic warehouse line's link with its own invoice line (`DokumentPart.UsunRealizacjeDlaUniewaznionego`) [IL; **unverified on data**] | "Nie można edytować dokumentu, dla którego istnieje korekta lub kolejna zaliczka." (`NieMoznaEdytowacGdyKorektaLubZaliczka`); "Nie można edytować dokumentu magazynowego powiązanego z dokumentem handlowym." (`NieMoznaEdytowacGdyPowiazanyZHandlowym`) [res] |
 | KSeF | `NumerKSeFDokumentu.Numer`, `KSeFExtensions.StatusKSeF(Dokument)` [meta] | "Nie można unieważnić dokumentu, gdy wygenerowana e-Faktura ma nadany numer KSeF.", "Nie można usunąć e-Faktury przekazanej do wysyłki.", "Nie można zmieniać formy faktury gdy dokument został przekazany do KSeF." [res] |
 | Closed period | `sfera.BlokadyOkresowObrachunkowych().Dane` → `BlokadaOkresowObrachunkowych.DoSubiekt` (Subiekt), `Do` (accounting) [meta, db]. The lock follows **one** date per document type: `IParametryDokumentow.RodzajDatyDlaBlokadyOkresu(IKonfiguracjaObowiazujaca)` → `DataDlaBlokadyOkresu.DataOtrzymania` (0) or `DataOryginalu` (1), "Rodzaj daty sprawdzanej przy blokadzie okresu" [doc]; the configuration comes from `sfera.Konfiguracje().PobierzParametryKonfiguracji(Dokument)` [meta] | "Data nie może pochodzić z zablokowanego okresu{0}." (`UstawionoZablokowanaDateKomunikatBledu`) [res] |
 | Filed JPK_V7 | Nothing in Nexo locks a period because its JPK was filed, unless the period is locked above. `JednolitePlikiKontrolne` (read by `JPKController`, dynamic) lists Nexo-generated JPK files [bridge, unverified fields]. | None. The accountant decides. |
@@ -207,7 +212,10 @@ Locks that recur below, and where the bridge reads them:
    zwolniona"], allowed when `IZrodloNumerow.MoznaNadacNumerRecznie` [meta]. Free chronological numbers:
    `IZrodloNumerow.DostepneNumery(encja, rozszerzenie)` → `PrzedzialDostepnychNumerow` (`Poczatek`, `Koniec`,
    `PierwszaData`, `OstatniaData`) [doc].
-5. Giving a reservation back without saving: `IObiektNumerowany.ZwolnijNumer()` [doc: "Zwalnia zarezerwowany numer"]. On
+5. Giving a reservation back without saving: `IObiektNumerowany.ZwolnijNumer()` [doc: "Zwalnia zarezerwowany numer"].
+   The bridge gives a number reserved for a new document back only when the document is surely not saved (a refusal
+   before `Zapisz()`, or `Zapisz()` returned false); when `Zapisz()` throws, the commit may have happened, so the number
+   is kept and the answer is 500 "outcome unknown" with the number (`NumberReservation`, `ExplicitDocumentNumber`). On
    a saved document it is `ZwolnijNumer(false, false, true)`, which, read from the IL, releases only the current
    reservation and not the original number [IL; **unverified at runtime**: compiled-code reading only, not observed on a
    database].
@@ -474,29 +482,123 @@ requested (fix the card in Subiekt); absent means unknown (check the card with `
 
 ### 3.4 Deleting and cancelling documents
 
-**SDK 62 has both.** Delete: `IObiektBiznesowy.MoznaUsunac`, `Usun()` [doc]; `IPrzyjecieZewnetrzne.Usun(UsuwaniePlatnosci)`,
-`IWydanieZewnetrzne.Usun(UsuwaniePlatnosci)` / `Deaktywuj(UsuwaniePlatnosci)` [meta]
-(`UsuwaniePlatnosci.UsunPlatnosciNatychmiastowe` / `OdlaczPlatnosciNatychmiastowe`, gap report). Cancel: no public
-`Uniewaznij` member; a document is cancelled by a `StatusDokumentu` with `Uniewazniony` for its type [meta, gap report].
+`POST /api/documents/{id}/cancel` (unieważnij) and `DELETE /api/documents/{id}` (usuń), typed
+(`DocumentRemovalWriter`, `DocumentRemovalRules`). One document per request, never a cascade: a document linked to
+anything is refused.
 
-Nexo's own refusals [res]: "Nie można usunąć dokumentu, do którego istnieje korekta.", "… z którego rozchodowano
+**Which document, which operation (v1).**
+
+| Symbol | Cancel | Delete | Why |
+|---|---|---|---|
+| FS | yes | **no** | An issued invoice keeps its number as a VAT/JPK record; once in KSeF it is corrected (KFS), never cancelled. Cancel only before KSeF (status allowlist below). |
+| FZ | yes | yes | A purchase invoice entered by mistake (duplicate, wrong supplier). One that realizes a PZ is linked → refused (item 10 of the gap plan needs a follow-up). |
+| PZ | yes | yes | Only while nothing was issued or reserved from its lots. |
+| WZ | yes | yes | Gives its goods back to the lots they came from. |
+| KFS, KFZ, KWZ, KPZ | no | no | Corrections: Nexo's rules for removing a correction (the corrected document's state is recalculated) were not read [unverified]. |
+| PA, ZW | no | no | Fiscal receipts. |
+| ZK, ZD, RW, PW, MM, FW, others | no | no | Not verified in v1. ZK has its own `DELETE /api/customer-orders/{id}` (dynamic, unchanged). |
+
+**SDK 62.0.0.9537.**
+- Cancel has no member of its own (no public `Uniewaznij`) [meta]. A document is cancelled by a `StatusDokumentu` with
+  `Uniewazniony` whose `TypyDokumentow` holds the document's `Konfiguracja.TypDokumentu` [meta]; that is the path
+  Nexo's own handlers react to [IL]. The bridge reads every cancel status (`StatusyDokumentow().Dane`), keeps those of
+  the type: one → used; several → the request names one (`statusId`), the refusal lists them; none → refused. It sets
+  `Dane.StatusDokumentu` on the opened copy (as `PATCH` sets a status, #116).
+- Setting the status runs [IL]: `DokumentPart.StatusDokumentuOfDokumentSetting` (refuses a status when a correction of
+  the delivery cost exists, and a cancel status when a following correction is not cancelled:
+  `NieMoznaEdytowacGdyKorektaLubZaliczka`), `DokumentPart.<StatusDokumentuOfDokumentSet>` (the stock effect becomes the
+  status's: `PodajSkutekDlaStatusu` → `SkutekMagazynowyPrzyjecia` for PZ, KPZ, PW, KPW, MMP, otherwise
+  `SkutekMagazynowyWydania`; `ZezwalajNaNiepelnaRealizacje`; reservation type; cost forecasts cleared;
+  `UsunRealizacjeDlaUniewaznionego`), `DokumentHandlowyPart` (cost corrections checked, automatic documents switched
+  off for a cancelled trade document), `PlatnoscDokumentuPart` (payment term corrections cleared),
+  `KoordynatorDS`/`DZ.ObsluzZmianeStatusuDokumentu` (statuses given to automatic WZ/KWZ, realizations unlinked) and
+  `KoordynatorPZ`/`WZ.ObsluzZmianeStatusu`, `RozszerzenieDokumentuGenerujacegoEFakture.WalidujEdycjeDokumentuPrzekazanegoDoKSeF`.
+  No numbering call: the number stays.
+- Delete [IL]: `IObiektBiznesowy.Usun()` runs `Delete(…)` and then, when the object owns its unit of work, `Zapisz()`, in
+  one call (`BusinessObject`3.Usun3rdParty`); the bridge never calls it. `IPrzyjecieZewnetrzne.Usun(UsuwaniePlatnosci)` and `IWydanieZewnetrzne.Usun(UsuwaniePlatnosci)` set how
+  immediate payments go and call `Delete()` without saving; for an FZ (no such member) the bridge calls
+  `InsERT.Mox.BusinessObjects.IBusinessObject.Delete()`, which `DokumentZakupuBO` implements through `BusinessObject`3`
+  [meta], and refuses when the object does not implement it. `Delete()`: `CanDelete()` (else
+  `CannotDeleteEntityException` with Nexo's reason), Nexo's `Deleting` handlers, `Repository.Delete`; nothing is written
+  before `Zapisz()` [IL, unverified at runtime]. Before it the bridge reads `MoznaUsunac` (= `CanDelete()`; parts throw
+  `CannotDeleteEntityException` with the reason, which the bridge reports).
+- What Nexo refuses on delete [IL]: cost corrections (`DokumentPart.CanDelete`, `UsuwanieDokumentZKorektaKosztow`), a
+  document that corrects a cost, a date in the locked period; settled payments (`PlatnoscDokumentuPart.CanDelete`:
+  `KwotaPozostala` ≠ `Kwota`); permissions (`ZezwalajNaAnulowanieDokumentu` on FS/WZ); receipts whose deliveries were
+  issued (`DokumentZeSkutkiemPart.Deleting` → `SprawdzUsunietePrzyjecia`), an inactive product on a line with a stock
+  effect (`BlokadaUsuwaniaDokumentuAsortymentNieaktywny`).
+- Numbering on delete [IL]: `DokumentPart.Deleting` → `ObslugaNumeracji.ObsluzUsuwanie()` → `ZwolnijNumer(true,
+  false, false)`: the reservation is released and the original number goes back to the approving number source
+  (`ZrodloNumerowZatwierdzajace.ZwolnijNumer`), not the immediate path. Whether the next document takes it or it stays a
+  gap depends on the counter [unverified]; that the release happens only with `Zapisz()` [unverified].
+
+Nexo's own messages [res]: "Nie można usunąć dokumentu, do którego istnieje korekta.", "… z którego rozchodowano
 pozycje.", "… gdyż nie można wycofać skutków magazynowych.", "Nie można usunąć dokumentu zakupu, do którego wystawiono
 dokument sprzedaży {0}.", "Nie można usunąć e-Faktury przekazanej do wysyłki.", "Nie można unieważnić dokumentu, gdy
 wygenerowana e-Faktura ma nadany numer KSeF.", "Nie można unieważnić dokumentu przekazanego do wysyłki.", "Nie można
 unieważnić dokumentu.".
 
-Today: `DELETE` exists only for customers, products, ZK, production orders and associations. `PATCH statusId` no longer
-cancels: it refuses a cancel status, a status of another document type and a status change on a cancelled document, so
-the bridge cannot cancel a document until the endpoint below exists.
+**What happens to …**
+- Stock and reservations: cancel → the status's stock effect (`SkutekMagazynowy`, usually `Brak`), reported before and
+  after (`stockEffectBefore`, `stockEffectAfter`, `stockEffects`) and read back; delete → the document's receipts and
+  issues go with it, a WZ gives its goods back to its lots. A PZ whose lots were issued or reserved from
+  (`Partia.Rozchody`, `Przychod.Rozchody`) is refused: Nexo would move those issues to other deliveries or refuse.
+- Settlements: only a document with open, untied settlements and deferred payments without a finance document gets
+  through. What Nexo does with the open settlement on cancel or delete is not verified: the response lists each
+  settlement after the save (`existsAfter`, `remainingAfter`) and warns when one is still there.
+- Numbering: cancel keeps the number; delete gives it back to the counter (`numberEffect`).
+- Linked automatic documents (FS↔WZ, FZ↔PZ): never touched; any link either way refuses (v1 has no cascades). Cancelling
+  an FS with automatic WZ or deleting an FZ realizing a PZ needs a later version.
+- KSeF: an invoice with a KSeF number, a KSeF status outside `DoWyslaniaNieWygenerowano`, `NieDotyczy`,
+  `NiePodlegaWysylce`, an e-invoice (also deleted or linked) or an offline form is refused (same list as 3.2).
 
-Recommended:
-- `DELETE /api/documents/{id}?expectedNumber=…&validateOnly=true`: typed `Znajdz`, `MoznaUsunac` + `Bledy`, refused when
-  settled, booked, KSeF, corrected or linked; reports the number that becomes a gap and the VAT record that goes.
-- `POST /api/documents/{id}/cancel` `{expectedNumber, validateOnly}`: picks the type's `Uniewazniony` status itself.
-- ~~Remove `statusId` from `PATCH` (or check the status's type and refuse `Uniewazniony` there).~~ Done: `PATCH` checks
-  the type and refuses `Uniewazniony` (2.1).
+**Request** (JSON body on both, `DocumentRemovalRequest`): `expectedNumber` and `expectedGrossTotal`
+(`Wartosc.BruttoPoRabacie`, to the grosz) required to save, 409 when different (the number first); `reason` (3–500
+characters, one line) required to save, logged and echoed; `statusId` (cancel only, when Nexo has several cancel
+statuses for the type); `validateOnly`. Unknown fields refused (400).
 
-Whether deleting a 2024 FZ or PZ cascades to stock, payments and VAT records was not tested [unverified].
+**Refused (400, every reason at once, nothing saved; a document outside the key's branches is a 404 with the missing
+document's message):** another symbol; cancelled (cancel again or delete); status unreadable; KSeF (above); settled fully
+or in part, a settlement tied to anything (bank order, collection, assignment, note, compensation proposal, register
+entries, accounting lines), settlements unreadable; a payment not deferred or with a finance document; booked or being
+booked (`StatusKsiegowy` 3–5); sent to the accounting office (`StatusWysylki` 2); any date of the document on or before
+`DoSubiekt` or `Do` (stricter than PATCH: the whole document goes), lock unreadable; an exported or sent JPK_V7 covering an
+FS/FZ date, or JPK files unreadable; corrections; cost corrections (`KorektyKosztowDokumentu`); any link either way (listed
+in `linkedDocuments`), links unreadable; links on Nexo's copy, or a number or gross total there other than the facts read
+(changed meanwhile); issues or reservations from the document's lots; an
+FS/FZ whose own lines move stock; no cancel status for the type (or several without `statusId`); Nexo's `MoznaUsunac`,
+`CannotDeleteEntityException`, a refused status, `MoznaZapisac`.
+
+**`validateOnly`**: the same checks, then Nexo cancels or deletes its own copy, `MoznaZapisac` answers, and the copy is
+discarded: `200` with `numberEffect`, `stockEffects`, `statusAfter`/`stockEffectAfter` (cancel), `nexoMessages`.
+
+**After the save** (SQL read-back): cancel → status is the cancel status, number unchanged, stock effect as Nexo planned
+on the copy, else `500` with `notKept`; delete → the document is gone, else `500`. A `Zapisz()` that throws → `500`
+"read GET /api/documents/{id} before trying again" (not retried). Every `500` after a save says it was saved and names
+the id.
+
+**First use: protocol.** Nothing of this path has run against Nexo.
+1. `GET /api/documents/capabilities` → `documentRemoval`, `documentRemovalFields`.
+2. A throwaway document made for the test (a PZ of one cheap line, nothing issued; a WZ of it; an FZ without PZ): note
+   its number and the last numbers of its series (`GET /api/documents?…`), then `validateOnly: true`. Read
+   `stockEffects`, `numberEffect`, `nexoMessages`, `settlements`; check in Subiekt that the document and the series are
+   unchanged (nothing written by the dry run, no number released).
+3. The real call on the throwaway document; `GET /api/documents/{id}` (404 after delete; `statusId` and
+   `relatedDocuments` after cancel), the stock of its product (`GET` stock at date), the next document of the series
+   (does it take the released number?), and the settlement in Subiekt.
+4. Then one real document per symbol, each with `validateOnly` first. Any surprise: stop and check in Subiekt.
+
+**Not verified [unverified]:** the whole write path (compiled against 62.0.0.9537 only); that `Znajdz` returns an object
+implementing `IBusinessObject` for an FZ (else refused); that `Delete()` and the status change write nothing before
+`Zapisz()` (numbering release, cost corrections); gap vs reuse of a released number; what Nexo does with an open
+settlement on cancel and on delete; that EF6 translates the new projections (`KorektyKosztowDokumentu.Count()`,
+`Przyjecie.Partie.Rozchody`, `Rozrachunki().Dane`); the stock effect each cancel status gives; that a document held in
+Subiekt makes `Znajdz` throw (answered 400).
+
+Callers (read on 2026-12-13): WolfFire (develop ed5d56da3) and the migrator (iluo-to-insert, main 64a2fa4) call neither
+route; the migrator sends `statusId` only when creating documents and `DELETE` only for associations; no script in
+paperclipai calls them. The `PATCH` refusal of a cancel status now names `POST /api/documents/{id}/cancel`; no caller
+matches its text.
 
 ### 3.5 Corrections
 
@@ -531,8 +633,11 @@ Both endpoints take the same body (`PurchaseCorrectionRequest`) and answer `Purc
   then match a KFZ entered by hand is not provable from the SDK, so the bridge does not set it. Owner and accountant may
   relax this later. With `outsideKsefReason`, an e-invoice of the supplier (`PodmiotId` or `NIPSprzedawcy`) in the KSeF
   buffer with the same number (`NumerDokumentu`, spaces and case ignored) refuses, and so does a buffer that cannot be
-  read (fail closed). A supplier with a Polish NIP (ten digits, optionally `PL`) and a correction issued or received on or
-  after 2026-04-01 is a warning: it should be in KSeF unless exempt or KSeF failed.
+  read (fail closed). A supplier with a Polish NIP and a correction issued or received on or after 2026-04-01 is a
+  warning: it should be in KSeF unless exempt or KSeF failed. A Polish NIP is ten digits (optionally `PL`) and: the
+  supplier's registration country (`Podmiot.PanstwoRejestracji`: `KodPanstwaUE` "PL" or `Nazwa` "Polska") is Poland,
+  or, when Nexo holds no country, a valid check digit (mod 11, weights 6,5,7,2,3,4,5,6,7). Another registration country
+  gives no warning.
 - `items[]`: `originalPositionId` with `quantityCorrection` (the change: -2 takes two back) and/or `priceNetCorrection`
   (the net unit price after). A product swap ("korekta asortymentowa"): the replaced position goes to 0 in the same
   request, and a line with `replacesPositionId`, `productId` or `productSymbol`, `quantityCorrection` (its quantity) and
@@ -563,8 +668,8 @@ when the setting cannot be read for the unsaved correction); any line Nexo did n
 line's unit/VAT/warehouse, a line Nexo added on its own, an unrequested position changed); goods taken out that are not
 free on the warehouse day or later (`IMagazynier.IloscWolna` per product at the end of the day and with no date, the lower
 counts) or that Nexo reports missing (`IBraki`); goods a line takes out that are not left of **the delivery they came
-from** (see below); a KFZ with no VAT table, or a VAT table more than max(0.05, 0.01 × changed lines) from the sum of
-the line differences; the
+from** (see below); a KFZ with no VAT table, or a VAT table more than max(0.05, 0.01 × (changed lines + VAT rates))
+from the sum of the line differences; the
 change against `expectedGrossChange`/`expectedNetChange` beyond `tolerance`; a branch other than the corrected
 document's; `MoznaZapisac` false (Nexo's messages). Anything that throws before `Zapisz()` (`Przelicz` included) answers
 400 "nothing was saved". After the save the lines are read back from the database: a difference answers 500 (`NotKept`)
@@ -574,6 +679,8 @@ The delivery check: lowering a quantity takes goods back out of the corrected li
 (`PozycjaDokumentu.Przyjecie` of the PZ line; for a KFZ, of the PZ line the FZ line was made from,
 `PozycjeRealizowane`, or of the PZ line issued from the FZ line when the FZ was entered first, `PozycjeRealizujace` whose
 document is a PZ).
+A linked line whose delivery (`Przyjecie`) or whose link collections cannot be read refuses (fail closed: the deliveries
+found may then not be all of them).
 Exactly one delivery must be found (none or several: refused, correct it in Nexo), and the quantity (base unit) must not
 exceed the lowest of: the sum over its lots (`Przyjecie.Partie`) of `IloscWolna(day, Partia, Magazyn)` at the end of the
 warehouse day and with no date (receipts up to the day, issues and reservations of any day, so the days from the
@@ -582,8 +689,8 @@ date (what is left after every movement). Otherwise Nexo would move earlier issu
 
 Money: the expected change is compared with the document's change, the sums of Nexo's VAT table (`Dokument.TabeleVat`:
 `WartoscNetto`, `WartoscVat`, `WartoscBrutto` per rate, what the VAT register takes; `changeSource: "TabeleVat"`). The
-sum of the line differences (`linesNetChange`, `linesVatChange`, `linesGrossChange`) must agree with it to 0.05, or a
-grosz per changed line when more than five lines change (rounding per line against rounding per rate). A KPZ
+sum of the line differences (`linesNetChange`, `linesVatChange`, `linesGrossChange`) must agree with it to
+max(0.05, 0.01 × (changed lines + VAT rates)): each changed line rounds once and each rate of the VAT table once more. A KPZ
 with no VAT table uses the lines (`changeSource: "lines"`).
 
 The response states, line by line, quantity, net price, net, VAT and gross before and after and the change, the document

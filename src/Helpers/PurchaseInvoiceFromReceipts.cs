@@ -27,8 +27,10 @@ namespace NexoSferaApi.Helpers;
 /// the one deferred payment through the typed <c>IPlatnosciNaDokumencie</c> (<c>Usun</c> whatever the fill put there,
 /// <c>CzyMoznaDodacPlatnosc</c>, <c>DodajPlatnoscOdroczona(form)</c> with <c>Termin</c> or <c>TerminDni</c>). Every check of
 /// <see cref="PurchaseInvoiceFromReceiptsRules"/> runs before <c>Zapisz()</c>; any refusal saves nothing. After the save
-/// the saved lines and realization records are read back in SQL and each requested PZ line must be fully realized
-/// (<see cref="PurchaseInvoiceFromReceiptsRules.NotKeptRealization"/>), else the answer is <see cref="Status.NotKept"/>.
+/// the documents it realizes and its lines with their realization records are read back in SQL: the FZ↔PZ document link
+/// must name exactly the requested PZ (<see cref="PurchaseInvoiceFromReceiptsRules.CheckSavedRealization"/>) and each
+/// requested PZ line must be fully realized (<see cref="PurchaseInvoiceFromReceiptsRules.NotKeptRealization"/>), else the
+/// answer is <see cref="Status.NotKept"/> (500, saved, the id); a read-back that fails is not kept either.
 /// No number is reserved: Nexo gives it in <c>Zapisz()</c>, so a dry run (<c>validateOnly</c>) takes none. The number shown before
 /// the save is <c>ZrodloNumerowRezerwujace.PodajPrzewidywanyNumer</c>, which reserves nothing (as
 /// <see cref="NextNumberPreview"/>); this class never calls the reserving members (a unit test reads this file for them).
@@ -359,7 +361,8 @@ public static class PurchaseInvoiceFromReceipts
             }
         }
 
-        // Saved: nothing below may turn the answer into an error without the id. Each read-back that fails becomes a warning.
+        // Saved: nothing below may turn the answer into an error without the id. A failed payment read-back is a warning; a
+        // realization that is missing or cannot be read back is notKept (500 with the id).
         var documentId = result.DocumentId!.Value;
         try
         {
@@ -373,6 +376,8 @@ public static class PurchaseInvoiceFromReceipts
             result.Warnings.Add($"Saved; reading back its payments failed, see GET /api/documents/{documentId}.");
         }
 
+        var savedAs = $"Saved {result.Number ?? "the invoice"} (id {documentId})";
+        var notKept = new List<string>();
         try
         {
             result.RealizedReceiptIds = sfera.Dokumenty().Dane.Wszystkie()
@@ -381,15 +386,15 @@ public static class PurchaseInvoiceFromReceipts
                 .ToList()
                 .OrderBy(id => id)
                 .ToList();
-            result.Warnings.AddRange(Rules.CheckSavedRealization(ids, result.RealizedReceiptIds));
+            notKept.AddRange(Rules.CheckSavedRealization(savedAs, ids, result.RealizedReceiptIds));
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            logger.LogWarning(ex, "[FZ from PZ] Reading back what {Id} realizes failed", documentId);
-            result.Warnings.Add($"Saved; reading back the receipts it realizes failed, see GET /api/documents/{documentId} (relatedDocuments).");
+            logger.LogError(ex, "[FZ from PZ] Reading back what {Id} realizes failed", documentId);
+            notKept.Add(Rules.DocumentLinksReadBackFailed(savedAs, documentId));
         }
 
-        var notKept = CheckSavedRealization(sfera, documentId, ordered, result, logger);
+        notKept.AddRange(CheckSavedLineRealization(sfera, documentId, savedAs, ordered, result, logger));
         if (notKept.Count > 0)
         {
             result.NotKept.AddRange(notKept);
@@ -616,18 +621,19 @@ public static class PurchaseInvoiceFromReceipts
             .ToList();
 
     /// <summary>
-    /// After the save, how the saved invoice realizes the requested PZ, read back in SQL: <c>savedRealization</c>, and the
-    /// <c>notKept</c> statements of <see cref="Rules.NotKeptRealization"/>. A read-back that fails is itself not kept: the
-    /// full realization cannot be shown.
+    /// After the save, how the saved invoice's lines realize the requested PZ lines, read back in SQL:
+    /// <c>savedRealization</c>, and the <c>notKept</c> statements of <see cref="Rules.NotKeptRealization"/>. A read-back
+    /// that fails is itself not kept: the full realization cannot be shown. (The document-level link is
+    /// <see cref="Rules.CheckSavedRealization"/>.)
     /// </summary>
-    private static List<string> CheckSavedRealization(
+    private static List<string> CheckSavedLineRealization(
         Uchwyt sfera,
         int documentId,
+        string saved,
         IReadOnlyList<Rules.ReceiptFacts> receipts,
         PurchaseInvoiceFromReceiptsDto result,
         ILogger logger)
     {
-        var saved = $"Saved {result.Number ?? "the invoice"} (id {documentId})";
         List<string> notKept;
         try
         {

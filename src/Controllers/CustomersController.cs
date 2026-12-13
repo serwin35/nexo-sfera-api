@@ -1172,12 +1172,18 @@ public class CustomersController : ControllerBase
     /// else the lowest id) and <c>errors</c> names every card with the NIP. bankAccount, paymentTermSales,
     /// paymentTermPurchase, tradeCreditLimit, maxCreditPaymentTerm, alwaysUseEuVat (true), vatDeductible (false),
     /// agriculturalProducer, displayMessage, messageText and loyaltyProgramParticipant (true) are written as by
-    /// <c>PUT</c> (<see cref="CustomerCardFieldWriter"/>) and read back; sun, contractorType other than Customer and bankName
-    /// are refused with 400. 500 with <c>data</c>: the card was saved but Nexo did not keep <c>allowTradeCredit</c> or one
-    /// of those fields.
+    /// <c>PUT</c> (<see cref="CustomerCardFieldWriter"/>) and read back; sun, contractorType other than Customer, bankName
+    /// and documentBlock true (unused in Nexo) are refused with 400. A JSON property the request model does not have (also
+    /// inside <c>address</c>) is refused with 400 by name, as on <c>PUT</c>, instead of being dropped. 500 with
+    /// <c>data</c>: the card was saved but Nexo did not keep <c>allowTradeCredit</c> or one of those fields.
+    /// </para>
+    /// <para>
+    /// Every answer states <c>saved</c>, also a 400 of the framework's model validation (a value over a length limit, a
+    /// JSON value of the wrong type): <c>ApiResponse</c> with <c>saved: false</c> (<see cref="StatesSavedAttribute"/>).
     /// </para>
     /// </remarks>
     [HttpPost]
+    [StatesSaved]
     [ProducesResponseType(typeof(ApiResponse<CustomerDto>), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ApiResponse<CustomerDto>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<CustomerDto>), StatusCodes.Status409Conflict)]
@@ -1311,7 +1317,8 @@ public class CustomersController : ControllerBase
     /// address, only the fields sent; a card without one gets a new main address and then needs city and postalCode; an
     /// address held as lines is replaced only whole), isActive (<c>Podmiot.Aktywny</c>), and through
     /// <see cref="CustomerCardFieldWriter"/>: bankAccount (becomes the main account; an existing account with the number or
-    /// a new one; nothing is deleted), paymentTermSales, paymentTermPurchase, tradeCreditLimit, maxCreditPaymentTerm,
+    /// a new one; nothing is deleted or deactivated, but when the card reaches two accounts Nexo reactivates an inactive
+    /// main account, <c>RachunekBankowyPart.RachunekOfWlascicielAdded</c>), paymentTermSales, paymentTermPurchase, tradeCreditLimit, maxCreditPaymentTerm,
     /// euTaxId, isEuTaxpayer, alwaysUseEuVat, vatDeductible, agriculturalProducer, displayMessage, messageText, notes,
     /// isOneTime, loyaltyProgramParticipant (<see cref="CustomerCardFieldRules"/>). sun, contractorType, bankName and
     /// documentBlock are rejected with 400, with the reason, and nothing is saved.
@@ -1323,7 +1330,8 @@ public class CustomersController : ControllerBase
     /// </para>
     /// <para>
     /// <c>saved</c> in the response: false = nothing was saved (every 400, 404, 409, <c>validateOnly</c>); true = saved
-    /// (200, or 500 "saved, but not as requested"); absent after an unexpected 500 = unknown, check with GET.
+    /// (200, or 500 "saved, but not as requested"); absent after an unexpected 500 = unknown, check with GET. A 400 of the
+    /// framework's model validation is an <c>ApiResponse</c> with <c>saved: false</c> too (<see cref="StatesSavedAttribute"/>).
     /// </para>
     /// <para>
     /// The NIP is stored normalised (<see cref="CustomerNipRules.Normalize"/>) and written only when it changes; a NIP that
@@ -1333,6 +1341,7 @@ public class CustomersController : ControllerBase
     /// </para>
     /// </remarks>
     [HttpPut("{id}")]
+    [StatesSaved]
     [ProducesResponseType(typeof(ApiResponse<CustomerDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<CustomerDto>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<CustomerDto>), StatusCodes.Status404NotFound)]

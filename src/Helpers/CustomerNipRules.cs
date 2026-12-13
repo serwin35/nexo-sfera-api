@@ -43,7 +43,7 @@ public static class CustomerNipRules
         /// <summary>Neither an id nor a NIP: the endpoint goes on without one, as before.</summary>
         None,
 
-        /// <summary>By id; an id wins over a NIP sent with it.</summary>
+        /// <summary>By id; a NIP sent with it must be the card's (<see cref="IdNipMismatchMessage"/>), else refused.</summary>
         ById,
 
         /// <summary>By NIP, compared normalised (<see cref="Resolve"/>).</summary>
