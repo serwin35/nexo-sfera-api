@@ -45,19 +45,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `field: message` per problem in `errors` (`StatesSavedAttribute`), instead of `ValidationProblemDetails` without
   `saved`. Every other endpoint keeps the framework's answer.
 
-### Fixed (2026-12-13) - branch scope of document reads and associations
-- `GET /api/documents/{id}`, `GET /api/documents/{id}/associations`, `POST /api/documents/{id}/associations` (the dry run
-  too) and `POST /api/warehouse-documents/{id}/associate` see only the API key's branches: a document outside them
-  answers 404 with the text of a missing one (`Document {id}: not found, or not in a branch this API key was granted.`,
-  now also for a missing document; `POST {id}/associations` answered a missing one with 400). A linked document outside
-  them is left out of `relatedDocuments` and of the associations list, and `message` says how many were; a correction
-  of a document outside them keeps `correction` without the original's id and number. A key without branches sees
-  everything, as before.
-- `GET /api/inventory/lot-trace`: for a key limited to branches, a document of another branch keeps its place, type and
-  quantities but not its number ("WZ in a branch this API key was not granted"), as `line-links` answers it.
+### Fixed (2026-12-13) - associations: branch scope of the writes, read-back in the list
+- `POST /api/documents/{id}/associations` (the dry run too) and `POST /api/warehouse-documents/{id}/associate` see only
+  the API key's branches: a document outside them answers 404 with the text of a missing one
+  (`Document {id}: not found, or not in a branch this API key was granted.`, now also for a missing document;
+  `POST {id}/associations` answered a missing one with 400 and `refusal`). The read-back (`applied`) was already there.
 - `GET /api/documents/{id}/associations` lists the documents associated either way round ("dokumenty skojarzone",
   `relationType: related`, once each, after Nexo's own links), so an association saved by `POST {id}/associations` can
-  be read back there. It reads the document typed instead of iterating every document.
+  be read back there.
 - `POST /api/warehouse-documents/{id}/associate` is an alias of `POST /api/documents/{id}/associate`: a `Skojarzenie`,
   read back, only `relationType: related`. It used to add to `DokumentyPowiazane` through `dynamic` calls and save the
   whole document, with no read-back.

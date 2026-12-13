@@ -230,13 +230,6 @@ w oddziale IT:
 - `branchSymbol` przyjmują: faktura sprzedaży, paragon (zwykły, imienny, fiskalny), faktura zaliczkowa, faktura VAT marża,
   faktura zakupu i zamówienie od klienta (`/api/documents/...`) oraz WZ, PZ, RW i PW (`/api/warehouse-documents/...`).
   Pełna lista: `GET /api/documents/capabilities` → `requestBranch`. Każdy inny endpoint odrzuca to pole (400).
-- Klucz z oddziałami (`DefaultBranch` lub `AllowedBranches`) czyta i wiąże tylko dokumenty swoich oddziałów.
-  `GET /api/documents/{id}`, `GET /api/documents/{id}/associations`, `POST /api/documents/{id}/associations`,
-  `POST /api/documents/{id}/associate` i `POST /api/warehouse-documents/{id}/associate` odpowiadają na dokument spoza
-  nich `404` z tym samym komunikatem co brak dokumentu. Powiązany dokument spoza nich znika z `relatedDocuments` i z listy
-  `associations`, a `message` mówi, ile ich pominięto. `lot-trace` pokazuje taki dokument tylko z typem („WZ in a branch
-  this API key was not granted”), bez numeru. Klucz bez oddziałów widzi wszystko jak dotąd. Dokument bez jednostki
-  (`MiejsceWprowadzenia` puste) jest poza każdym oddziałem.
 - Korekty (korekta faktury sprzedaży, zwrot do paragonu, korekta faktury zakupu, korekta PZ) nie przyjmują `branchSymbol`: Nexo
   zakłada je w oddziale korygowanego dokumentu. Most sprawdza to przed zapisem i odrzuca korektę, którą Nexo umieściłby
   gdzie indziej.
@@ -812,9 +805,7 @@ PUT /api/customer-orders/4567   { "deliveryMethodId": 5 }
 - `associated-by` — „Dokumenty skojarzone”, w których ten dokument jest skojarzony.
 
 Ten sam dokument może pojawić się raz w każdej relacji. Pusta lista oznacza dokument bez powiązań. Wcześniej pole
-zawsze było `null`. Klucz z oddziałami nie widzi dokumentów spoza nich: brak dokumentu i dokument z innego oddziału dają
-ten sam `404`, a powiązany dokument z innego oddziału znika z listy (`message` mówi, ile ich pominięto). Korekta
-dokumentu z innego oddziału zachowuje `correction`, ale bez `originalDocumentId` i `originalDocumentNumber`.
+zawsze było `null`.
 
 ### Powiązania pozycji dokumentu (`line-links`)
 
@@ -1648,8 +1639,7 @@ Trzy odczyty, które niczego nie zapisują ani nie rezerwują (wymagają klucza 
   przychód karty (`Przychody`) z dokumentem, który go przyjął, i każdym rozchodem (`Rozchody.PrzychodZrodlowy_Id`),
   który z niego wziął, z dokumentem wydania (przez `Wydania`) albo rezerwacji (przez `Rezerwacje`) i ilością, która
   została (`remaining`). Mówi, czemu dokument z datą wsteczną nie ma wolnego stanu: starą dostawę zabrał późniejszy
-  rozchód albo rezerwacja. Klucz z oddziałami widzi numer dokumentu tylko ze swoich oddziałów; inny dokument zostaje na
-  swoim miejscu z typem i ilościami, bez numeru („WZ in a branch this API key was not granted”), jak w `line-links`.
+  rozchód albo rezerwacja.
 - `POST /api/inventory/lot-swap` `{ "issueId": <Rozchody.Id>, "toReceiptId": <Przychody.Id>, "quantity": 2,
   "apply": false }`: przenosi część wydania na inną dostawę tej samej karty i magazynu przez egzekutor Nexo
   (`IMagazynier.Znajdz(Wydanie)`, `IWydanie.Wycofaj` z obecnej dostawy, `IWydanie.Zadysponuj` z nowej,

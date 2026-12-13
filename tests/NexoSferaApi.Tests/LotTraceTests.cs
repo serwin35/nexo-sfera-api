@@ -312,33 +312,4 @@ public sealed class LotTraceTests
 
         Assert.NotNull(refusal);
     }
-
-    private static string Entries(params (string Number, string Symbol, string? Branch)[] documents) =>
-        string.Join(LotTrace.RecordSeparator, documents.Select(d => string.Join(LotTrace.FieldSeparator, d.Number, d.Symbol, d.Branch ?? "")));
-
-    [Fact]
-    public void AKeyWithoutBranchesSeesTheNumbersAsBefore()
-    {
-        var aggregated = Entries(("WZ MG/2026/02/19", "WZ", "DMs"), ("RW MG/2026/02/1", "RW", "IT"), ("PZ 1", "PZ", null));
-
-        Assert.Equal("WZ MG/2026/02/19, RW MG/2026/02/1, PZ 1", LotTrace.Documents(aggregated, Array.Empty<string>()));
-        Assert.Null(LotTrace.Documents(null, Array.Empty<string>()));
-    }
-
-    [Fact]
-    public void ALimitedKeySeesAnotherBranchsDocumentOnlyByItsType()
-    {
-        var aggregated = Entries(("WZ MG/2026/02/19", "WZ", "DMs"), ("RW MG/2026/02/1", "RW", "IT"), ("PZ 1", "PZ", null));
-
-        Assert.Equal(
-            "WZ MG/2026/02/19, RW in a branch this API key was not granted, PZ in a branch this API key was not granted",
-            LotTrace.Documents(aggregated, new[] { "DMs" }));
-    }
-
-    [Fact]
-    public void AnEntryWithoutItsUnitIsHiddenFromALimitedKey()
-    {
-        Assert.Equal("a document in a branch this API key was not granted", LotTrace.Documents("FS 1/2026", new[] { "DMs" }));
-        Assert.Equal("FS 1/2026", LotTrace.Documents("FS 1/2026", Array.Empty<string>()));
-    }
 }
