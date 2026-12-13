@@ -602,6 +602,16 @@ cancel note; no cancel status for the type (or several without `statusId`); Nexo
 `CannotDeleteEntityException`, a refused status or note, `MoznaZapisac`. 500 without a save: the audit log could not be
 written.
 
+**Read again once Nexo holds it (gate B, L3).** The facts above are read in SQL before `Znajdz` opens (and locks) the
+document, and a bank import, an issue from its lots or a KSeF send can change them without editing the document. After
+`Znajdz` the bridge reads them again in SQL (projections, not the shared context's cached entity) and on Nexo's copy
+(`KSeFExtensions.StatusKSeF`, the copy's own and its payments' `Rozrachunek`, `PlatnosciDokumentow`): any change of
+status, number, gross total, KSeF status or number, e-invoices, settlements, payments or stock taken from its deliveries
+refuses ("it changed since it was checked, before Nexo opened it: …; read it again before retrying"), a fact that cannot
+be read again refuses, and every refusal above is checked again on what is true now ("Read again once Nexo opened it:
+…", e.g. a quantity reservation made meanwhile). The window between this read and `Zapisz()` stays open; on delete
+Nexo's own `CanDelete` (settled payments) covers part of it.
+
 **`validateOnly`**: the same checks (a settlement or payment, a link, a planned stock effect other than `Brak`, goods
 no longer free: the same 400, saying why), then Nexo cancels or deletes its own copy (cancel: status and cancel note),
 `MoznaZapisac` answers, and the copy is discarded: `200` with `numberEffect`, `stockEffects`, `freeStock`,
@@ -618,6 +628,17 @@ on the copy, the notes hold the cancel note, else `500` with `notKept`; delete �
    restart; `GET /api/documents/capabilities` → `documentRemoval`, `documentRemovalFields`. Also a `validateOnly`
    `PUT {id}/party` on any unlinked document still passes (the shared link reader now counts more kinds; an EF
    translation failure would refuse every party change with "links could not be read").
+   Read-only, in the nexo database, the cancel statuses and the stock effect each gives:
+   ```sql
+   SELECT Id, Nazwa, TypyDokumentow, SkutekMagazynowyPrzyjecia, SkutekMagazynowyWydania, TypRezerwacji, Zamkniety
+   FROM ModelDanychContainer.StatusyDokumentow
+   WHERE Uniewazniony = 1
+   ORDER BY Id;
+   ```
+   A PZ is cancelled with `SkutekMagazynowyPrzyjecia`, a WZ with `SkutekMagazynowyWydania`; v1 cancels only when that
+   value is 0 (`Brak`). `TypyDokumentow` must hold the document's `Konfiguracja.TypDokumentu` (the bridge lists the
+   candidates in `cancelStatuses`). No such status for a type → its cancel is always refused; note which `statusId` to
+   send when there are several.
 1. **Numbering check (before any real delete).** In a test series: note the last PZ of the series (`GET
    /api/documents?…`), `validateOnly` `DELETE` it, check in Subiekt that nothing changed and no number was released; then
    create the next PZ through the same bridge process (`POST` as the migrator/WolfFire does): it must get last+1. Only
@@ -639,7 +660,9 @@ implementing `IBusinessObject` for an FZ (else refused); that `Delete()` and the
 projections (`KorektyKosztowDokumentu.Count()`, `Przyjecie.Partie.Rozchody`, `OfType<DokumentHandlowy|DokumentWZ|DokumentPZ>()`
 with `Automatyczne*`, `NotyKorygujace`, `DokumentZrodlowy`, `DokumentyRW`, `DokumentyDS`,
 `PozycjaDlaKtorejDokumentZwiekszaKoszt.Dokument`, `OdbiorSprzedazy`); the stock effect each cancel status gives; that
-`IloscWolna` with and without a date counts quantity reservations as the check assumes; that Nexo accepts and keeps
+`IloscWolna` with and without a date counts quantity reservations as the check assumes; that the KSeF status of
+Nexo's copy equals the one read from the shared context for an unchanged document, and that the copy's settlements and
+payments are read fresh at `Znajdz` (if not, every request is refused: step 2 shows it); that Nexo accepts and keeps
 `Uwagi` set with a status change in one save; that the service account can write the audit folder; that a document
 held in Subiekt makes `Znajdz` throw (answered 400).
 

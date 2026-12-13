@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after `Zapisz()` succeeded (also with `notKept`), false for 400, 404, 409 and `validateOnly`, absent when `Zapisz()`
   threw; model-binding 400s carry `saved: false` (`StatesSaved`). `data.saved` was false after a throw.
 - The `PATCH` refusal of a cancel status names the symbols `POST {id}/cancel` takes and that the bridge must enable it.
+- Once Nexo holds the document (`Znajdz`), its facts are read again in SQL and on Nexo's copy (KSeF status, settlements,
+  payments, stock taken from its deliveries, status, number, gross total); any change since the first read, or any
+  refusal true only now, refuses (a bank import settling a payment meanwhile).
 
 ### Fixed (2026-12-13) - gate-B follow-ups for FZ-from-PZ, purchase corrections, line links and number reservation
 - Breaking for error handling: a reserved number is no longer given back when `Zapisz()` throws. `POST

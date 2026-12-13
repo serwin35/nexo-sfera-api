@@ -1241,6 +1241,9 @@ curl -X POST http://localhost:5000/api/documents/130001/cancel \
   `%ProgramData%\NexoSferaApi\audit\document-removal.jsonl`, poza folderem aplikacji), potem wynik (`saved`, `notKept`,
   `saveFailed`, `saveRefused`). Gdy linii `attempt` nie da się zapisać, nic nie jest zapisywane (`500`, `saved: false`).
   Powód usuniętego dokumentu zostaje tylko tam.
+- Po otwarciu dokumentu w nexo (`Znajdz`, blokada) most czyta fakty jeszcze raz, w SQL i na kopii nexo: status, numer,
+  kwota, status i numer KSeF, rozrachunki, płatności, wydania i rezerwacje z dostaw. Jakakolwiek zmiana od pierwszego
+  odczytu (np. import bankowy rozliczył płatność) albo odmowa prawdziwa dopiero teraz → `400`, nic nie jest zapisane.
 - Każda odpowiedź podaje `saved`: `true` po udanym `Zapisz()` (także przy `500` z `notKept`), `false` przy `400`, `404`,
   `409` i `validateOnly`, brak pola, gdy `Zapisz()` rzucił wyjątek (stan nieznany, sprawdź dokument). Tak samo
   `PUT /api/documents/{id}/party`.

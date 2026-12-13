@@ -551,6 +551,147 @@ public static class DocumentRemovalRules
     }
 
     /// <summary>
+    /// What Nexo's copy says of the facts that change without Nexo's lock on the document, read once it is opened.
+    /// </summary>
+    /// <param name="KsefStatus"><c>KSeFExtensions.StatusKSeF</c> of the copy; null when unreadable.</param>
+    /// <param name="Settlements">
+    /// Distinct settlements on the copy (<c>Rozrachunek</c> and its payments' <c>Rozrachunek</c>); null when unreadable.
+    /// </param>
+    /// <param name="Payments">Payments on the copy (<c>PlatnosciDokumentow</c>); null when unreadable.</param>
+    public sealed record CopyFacts(string? KsefStatus, int? Settlements, int? Payments);
+
+    /// <summary>
+    /// The check after <c>Znajdz</c> (gate B, L3): the facts were read in SQL before Nexo opened the document, and a bank
+    /// import, an issue from its lots or a KSeF send can change them meanwhile without editing the document. Read again in
+    /// SQL (<paramref name="again"/>, null when unreadable) and on Nexo's copy (<paramref name="copy"/>): any change to its
+    /// status, number, gross total, KSeF state, settlements, payments or stock taken from its deliveries refuses, and so
+    /// does every refusal of <see cref="CheckDocument"/> on what is true now (a reservation made meanwhile, a link, a
+    /// booking). A change after this check and before <c>Zapisz()</c> is not seen here.
+    /// </summary>
+    public static List<string> CheckAgain(
+        DocumentFacts before, DocumentFacts? again, CopyFacts copy, string operation, IReadOnlyCollection<string> grantedBranches)
+    {
+        var name = Name(before);
+        var done = Done(operation);
+        var retry = $"Nothing was saved; read it again (GET /api/documents/{before.Id}) before retrying.";
+        if (again == null)
+        {
+            return new List<string>
+            {
+                $"{name}: it could not be read again once Nexo opened it, so it cannot be shown that nothing changed since it " +
+                $"was checked; it is not {done}. {retry}",
+            };
+        }
+
+        var changes = new List<string>();
+        if (again.CurrentStatus?.Id != before.CurrentStatus?.Id)
+        {
+            changes.Add($"status {before.CurrentStatus?.Id.ToString() ?? "(none)"} → {again.CurrentStatus?.Id.ToString() ?? "(unreadable)"}");
+        }
+
+        if (!DocumentDatesRules.SameNumber(before.Number, again.Number))
+        {
+            changes.Add($"number {before.Number ?? "(none)"} → {again.Number ?? "(none)"}");
+        }
+
+        if (decimal.Round(again.GrossTotal, 2) != decimal.Round(before.GrossTotal, 2))
+        {
+            changes.Add($"gross total {Money(before.GrossTotal)} → {Money(again.GrossTotal)}");
+        }
+
+        if (copy.KsefStatus == null && before.KsefStatus != null)
+        {
+            changes.Add("its KSeF status could not be read on Nexo's copy");
+        }
+        else if (!string.Equals(copy.KsefStatus, before.KsefStatus, StringComparison.Ordinal))
+        {
+            changes.Add($"KSeF status {before.KsefStatus ?? "(unreadable)"} → {copy.KsefStatus} on Nexo's copy");
+        }
+
+        if (!string.Equals(again.KsefStatus, before.KsefStatus, StringComparison.Ordinal))
+        {
+            changes.Add($"KSeF status {before.KsefStatus ?? "(unreadable)"} → {again.KsefStatus ?? "(unreadable)"}");
+        }
+
+        if (!string.Equals(again.KsefNumber, before.KsefNumber, StringComparison.Ordinal))
+        {
+            changes.Add($"KSeF number {before.KsefNumber ?? "(none)"} → {again.KsefNumber ?? "(none)"}");
+        }
+
+        if (again.ElectronicDocuments != before.ElectronicDocuments)
+        {
+            changes.Add($"e-invoices {before.ElectronicDocuments} → {again.ElectronicDocuments}");
+        }
+
+        if (again.SettlementsUnreadable)
+        {
+            changes.Add("its settlements and payments could not be read again");
+        }
+        else
+        {
+            if (!before.Settlements.Select(SettlementText).SequenceEqual(again.Settlements.Select(SettlementText), StringComparer.Ordinal))
+            {
+                changes.Add($"settlements {Listed(before.Settlements.Select(SettlementText))} → {Listed(again.Settlements.Select(SettlementText))}");
+            }
+
+            if (!before.Payments.Select(PaymentText).SequenceEqual(again.Payments.Select(PaymentText), StringComparer.Ordinal))
+            {
+                changes.Add($"payments {Listed(before.Payments.Select(PaymentText))} → {Listed(again.Payments.Select(PaymentText))}");
+            }
+        }
+
+        if (copy.Settlements != before.Settlements.Count)
+        {
+            changes.Add(copy.Settlements is int settlementsOnCopy
+                ? $"settlements {before.Settlements.Count} → {settlementsOnCopy} on Nexo's copy"
+                : "its settlements could not be read on Nexo's copy");
+        }
+
+        if (copy.Payments != before.Payments.Count)
+        {
+            changes.Add(copy.Payments is int paymentsOnCopy
+                ? $"payments {before.Payments.Count} → {paymentsOnCopy} on Nexo's copy"
+                : "its payments could not be read on Nexo's copy");
+        }
+
+        if (again.StockFacts == null && before.StockFacts != null)
+        {
+            changes.Add("what was taken from its deliveries could not be read again");
+        }
+        else if (again.StockFacts != before.StockFacts)
+        {
+            changes.Add($"stock {StockText(before.StockFacts)} → {StockText(again.StockFacts)}");
+        }
+
+        var errors = new List<string>();
+        if (changes.Count > 0)
+        {
+            errors.Add($"{name}: it changed since it was checked, before Nexo opened it: {string.Join("; ", changes)}. {retry}");
+        }
+
+        // What is true now refuses as it would have before (a reservation made meanwhile lowers the free quantity).
+        errors.AddRange(CheckDocument(again, operation, grantedBranches).Select(e => $"Read again once Nexo opened it: {e}"));
+        return errors;
+    }
+
+    private static string SettlementText(Party.Settlement s) => $"{s.Id} ({Money(s.Amount)}, {Money(s.Remaining)} open)";
+
+    private static string PaymentText(Party.Payment p) =>
+        $"{p.Id} (RodzajPlatnosci {p.Kind}, {Money(p.Amount)}{(p.HasCashFlow ? ", with a finance document" : "")})";
+
+    private static string StockText(Stock? s) =>
+        s == null
+            ? "(unreadable)"
+            : $"{s.Lots} lot(s), {s.IssuedFromLots} issue(s) and {s.DispositionsOnLots} disposition(s) from its lots, " +
+              $"{s.ReceiptLines} receipt and {s.IssueLines} issue line(s)";
+
+    private static string Listed(IEnumerable<string> items)
+    {
+        var list = items.ToList();
+        return list.Count == 0 ? "(none)" : string.Join(", ", list);
+    }
+
+    /// <summary>
     /// Refusals of Nexo's copy after the cancel status was set: the number changed meanwhile, the status is not the cancel
     /// status, or the stock effect is not one the bridge can let through (a receipt's stock that was issued is refused
     /// before; here only the copy's status is checked).

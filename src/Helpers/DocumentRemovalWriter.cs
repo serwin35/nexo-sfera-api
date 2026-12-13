@@ -30,13 +30,15 @@ namespace NexoSferaApi.Helpers;
 /// <para>
 /// Order: SQL facts and every refusal (branch, symbol, cancelled, KSeF and e-invoices, any settlement or payment,
 /// booking, period lock, JPK_V7, corrections, cost corrections, linked documents, stock taken from its deliveries, an
-/// invoice's own stock effect, free quantity a receipt would leave below zero), then the document is opened and its links
-/// are checked again on Nexo's copy. Cancel: the cancel status is set on the copy and Nexo's own status handlers run; the
-/// stock effect Nexo plans must be Brak; the cancel note goes to the notes (<c>Uwagi</c>). Delete: Nexo's
-/// <c>MoznaUsunac</c>, then <c>Delete()</c> on the copy. Then Nexo's <c>MoznaZapisac</c>; <c>validateOnly</c> stops here
-/// and discards the copy. Before <c>Zapisz()</c> the attempt is written to the audit log (<see cref="DocumentRemovalAudit"/>);
-/// no line, no save. After the save the document is read back in SQL: gone, or cancelled with its number, the stock effect
-/// Nexo planned and the cancel note; the outcome is written to the audit log.
+/// invoice's own stock effect, free quantity a receipt would leave below zero), then the document is opened (Nexo locks
+/// it), its links, number and gross total are checked again on Nexo's copy, and the facts are read again in SQL and on the
+/// copy (KSeF status, settlements, payments, stock): any change or refusal now refuses. Cancel: the cancel status is set
+/// on the copy and Nexo's own status handlers run; the stock effect Nexo plans must be Brak; the cancel note goes to the
+/// notes (<c>Uwagi</c>). Delete: Nexo's <c>MoznaUsunac</c>, then <c>Delete()</c> on the copy. Then Nexo's
+/// <c>MoznaZapisac</c>; <c>validateOnly</c> stops here and discards the copy. Before <c>Zapisz()</c> the attempt is
+/// written to the audit log (<see cref="DocumentRemovalAudit"/>); no line, no save. After the save the document is read
+/// back in SQL: gone, or cancelled with its number, the stock effect Nexo planned and the cancel note; the outcome is
+/// written to the audit log.
 /// </para>
 /// <para>Must run on the SDK thread.</para>
 /// </remarks>
@@ -228,9 +230,11 @@ public static class DocumentRemovalWriter
         Applied applied;
         try
         {
+            // Now that Nexo holds the document: what changes without its lock is read again, in SQL and on the copy.
+            var changed = CheckAgain(sfera, opened.Data, id, symbol, operation, facts, grantedBranches, logger);
             applied = operation == Rules.Cancel
-                ? ApplyCancel(sfera, opened, request, facts, cancelStatus!, result, name, audit, logger)
-                : ApplyDelete(opened, request, facts, result, name, audit, logger);
+                ? ApplyCancel(sfera, opened, request, facts, cancelStatus!, changed, result, name, audit, logger)
+                : ApplyDelete(opened, request, facts, changed, result, name, audit, logger);
         }
         finally
         {
@@ -262,6 +266,7 @@ public static class DocumentRemovalWriter
         DocumentRemovalRequest request,
         Rules.DocumentFacts facts,
         Rules.Status chosen,
+        List<string> changed,
         DocumentRemovalDto result,
         string name,
         DocumentRemovalAudit.Context audit,
@@ -270,6 +275,7 @@ public static class DocumentRemovalWriter
         var data = opened.Data;
         var errors = PartyWriter.CopyLinks(data, name);
         errors.AddRange(CheckOpenedCopy(data, facts));
+        errors.AddRange(changed);
 
         // On the opened copy: the status this save would replace, not the one the query saw before.
         var copyStatus = SdkMember.Read<int?>(() => data.StatusDokumentuId, null);
@@ -371,6 +377,7 @@ public static class DocumentRemovalWriter
         Opened opened,
         DocumentRemovalRequest request,
         Rules.DocumentFacts facts,
+        List<string> changed,
         DocumentRemovalDto result,
         string name,
         DocumentRemovalAudit.Context audit,
@@ -378,6 +385,7 @@ public static class DocumentRemovalWriter
     {
         var errors = PartyWriter.CopyLinks(opened.Data, name);
         errors.AddRange(CheckOpenedCopy(opened.Data, facts));
+        errors.AddRange(changed);
         if (errors.Count > 0)
         {
             return Applied.Refusal(Refused($"{name} was not deleted", errors, result));
@@ -435,6 +443,41 @@ public static class DocumentRemovalWriter
 
         return Finish(opened, request, facts, result, name, Rules.Delete, null, null, audit, logger);
     }
+
+    /// <summary>
+    /// Gate B, L3: the facts read again once <c>Znajdz</c> holds the document: in SQL (projections, so not the values the
+    /// shared context cached) and on Nexo's copy (KSeF status, settlements, payments). See <see cref="Rules.CheckAgain"/>.
+    /// </summary>
+    private static List<string> CheckAgain(
+        Uchwyt sfera, Dokument data, int id, string symbol, string operation, Rules.DocumentFacts facts,
+        IReadOnlyCollection<string> grantedBranches, ILogger logger)
+    {
+        Rules.DocumentFacts? again;
+        try
+        {
+            again = ReadFacts(sfera, id, symbol);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            logger.LogWarning(ex, "[DocumentRemoval] Document {Id} could not be read again once opened", id);
+            again = null;
+        }
+
+        var copy = new Rules.CopyFacts(
+            SdkMember.Read<string?>(() => KSeFExtensions.StatusKSeF(data).ToString(), null),
+            SdkMember.Read<int?>(() => CopySettlements(data), null),
+            SdkMember.Read<int?>(() => data.PlatnosciDokumentow.Count, null));
+        return Rules.CheckAgain(facts, again, copy, operation, grantedBranches);
+    }
+
+    /// <summary>Distinct settlements on Nexo's copy: its own and its payments'.</summary>
+    private static int CopySettlements(Dokument data) =>
+        data.PlatnosciDokumentow
+            .Select(p => p.Rozrachunek == null ? (int?)null : p.Rozrachunek.Id)
+            .Append(data.Rozrachunek == null ? null : data.Rozrachunek.Id)
+            .Where(s => s != null)
+            .Distinct()
+            .Count();
 
     /// <summary>The number and gross total on Nexo's copy as opened, against the facts.</summary>
     private static List<string> CheckOpenedCopy(Dokument data, Rules.DocumentFacts facts) =>

@@ -702,6 +702,92 @@ public sealed class DocumentRemovalRulesTests
     [Fact]
     public void AnAuditFailureIsAServerError() => Assert.Equal(500, Writer.HttpStatusOf(Writer.Status.AuditFailed));
 
+    // ---- Read again once Nexo holds the document (gate B, L3) ----
+
+    private static Rules.CopyFacts Copy(string? ksefStatus = "NieDotyczy", int? settlements = 0, int? payments = 0) =>
+        new(ksefStatus, settlements, payments);
+
+    [Fact]
+    public void NothingChangedOnceOpenedPasses()
+    {
+        Assert.Empty(Rules.CheckAgain(Doc(), Doc(), Copy(), Rules.Delete, NoBranches));
+        Assert.Empty(Rules.CheckAgain(Doc(), Doc(), Copy(), Rules.Cancel, NoBranches));
+    }
+
+    [Fact]
+    public void ASettlementMadeMeanwhileRefuses()
+    {
+        // A bank import settles a payment between the first read and Znajdz.
+        var again = Doc(settlements: new[] { new Party.Settlement(501, 1230m, 0m, 1, 7) },
+            payments: new[] { new Party.Payment(701, 3, 1230m, true) });
+
+        var errors = Rules.CheckAgain(Doc(), again, Copy(settlements: 1, payments: 1), Rules.Cancel, NoBranches);
+
+        var changed = errors[0];
+        Assert.StartsWith("documentId 130001 (PZ 12/12/2026): it changed since it was checked, before Nexo opened it: ", changed);
+        Assert.Contains("settlements (none) → 501 (1230.00, 0.00 open)", changed);
+        Assert.Contains("payments (none) → 701 (RodzajPlatnosci 3, 1230.00, with a finance document)", changed);
+        Assert.Contains("settlements 0 → 1 on Nexo's copy", changed);
+        Assert.Contains("payments 0 → 1 on Nexo's copy", changed);
+        Assert.EndsWith("Nothing was saved; read it again (GET /api/documents/130001) before retrying.", changed);
+        Assert.Contains(errors, e => e.StartsWith(
+            "Read again once Nexo opened it: documentId 130001 (PZ 12/12/2026): it has settlement(s) 501", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ACopyThatDisagreesRefusesEvenWhenSqlDoesNot()
+    {
+        var changed = Assert.Single(Rules.CheckAgain(Doc(), Doc(), Copy(ksefStatus: "DoWyslaniaWygenerowano", payments: 1), Rules.Delete, NoBranches));
+        Assert.Contains("KSeF status NieDotyczy → DoWyslaniaWygenerowano on Nexo's copy", changed);
+        Assert.Contains("payments 0 → 1 on Nexo's copy", changed);
+    }
+
+    [Fact]
+    public void AKsefSendOrAnIssueMeanwhileRefuses()
+    {
+        var again = Doc(ksefStatus: "Wyslano", stock: NoStockTaken with { IssuedFromLots = 1 }, status: new Rules.Status(9, "Wysłany", 0, false));
+
+        var changed = Rules.CheckAgain(Doc(), again, Copy(ksefStatus: "Wyslano"), Rules.Delete, NoBranches)[0];
+
+        Assert.Contains("status 1 → 9", changed);
+        Assert.Contains("KSeF status NieDotyczy → Wyslano on Nexo's copy", changed);
+        Assert.Contains("KSeF status NieDotyczy → Wyslano;", changed);
+        Assert.Contains("stock 2 lot(s), 0 issue(s) and 0 disposition(s) from its lots, 2 receipt and 0 issue line(s) → " +
+                        "2 lot(s), 1 issue(s) and 0 disposition(s) from its lots", changed);
+    }
+
+    [Fact]
+    public void WhatCannotBeReadAgainRefuses()
+    {
+        Assert.Contains("it could not be read again once Nexo opened it",
+            Assert.Single(Rules.CheckAgain(Doc(), null, Copy(), Rules.Cancel, NoBranches)));
+
+        var again = Doc(stockUnreadable: true) with { SettlementsUnreadable = true };
+        var changed = Rules.CheckAgain(Doc(), again, new Rules.CopyFacts(null, null, null), Rules.Delete, NoBranches)[0];
+
+        Assert.Contains("its KSeF status could not be read on Nexo's copy", changed);
+        Assert.Contains("its settlements and payments could not be read again", changed);
+        Assert.Contains("its settlements could not be read on Nexo's copy", changed);
+        Assert.Contains("its payments could not be read on Nexo's copy", changed);
+        Assert.Contains("what was taken from its deliveries could not be read again", changed);
+    }
+
+    [Fact]
+    public void ARefusalTrueOnlyNowRefuses()
+    {
+        // A quantity reservation made meanwhile: the document is the same, but its goods are no longer free.
+        var again = Doc() with
+        {
+            FreeStock = new[] { new Rules.FreeStock(501, "KURTKA-M", "MG", 10m, 10m, 6m) },
+            StockDay = new DateTime(2026, 12, 12),
+        };
+
+        var error = Assert.Single(Rules.CheckAgain(Doc(), again, Copy(), Rules.Delete, NoBranches));
+
+        Assert.StartsWith("Read again once Nexo opened it: documentId 130001 (PZ 12/12/2026): it takes 10 of KURTKA-M out of MG, " +
+                          "but only 6 is free", error);
+    }
+
     // ---- The writer ----
 
     [Fact]
@@ -779,6 +865,27 @@ public sealed class DocumentRemovalRulesTests
             Assert.True(readLinks.Contains(member, StringComparison.Ordinal), $"ReadLinks does not count {member}");
             Assert.True(copyLinks.Contains(member, StringComparison.Ordinal), $"CopyLinks does not count {member}");
         }
+    }
+
+    [Fact]
+    public void TheFactsAreReadAgainOnceNexoHoldsTheDocument()
+    {
+        var path = System.IO.Path.Combine(SourceRoot(), "Helpers", "DocumentRemovalWriter.cs");
+        var code = string.Join("\n", File.ReadAllLines(path).Where(line => !line.TrimStart().StartsWith("//", StringComparison.Ordinal)));
+        var run = Body(code, "private static Outcome Run(");
+        var open = run.IndexOf("Open(sfera, symbol, id)", StringComparison.Ordinal);
+        var again = run.IndexOf("CheckAgain(sfera, opened.Data, id, symbol, operation, facts, grantedBranches, logger)", StringComparison.Ordinal);
+        Assert.True(open >= 0 && again > open, "the facts are not read again after Znajdz");
+        Assert.True(again < run.IndexOf("ApplyCancel(", StringComparison.Ordinal), "the facts are read again after the cancel");
+        Assert.True(again < run.IndexOf("ApplyDelete(", StringComparison.Ordinal), "the facts are read again after the delete");
+        Assert.Equal(2, Regex.Matches(code, @"errors\.AddRange\(changed\);").Count);
+
+        var reread = Body(code, "private static List<string> CheckAgain(");
+        Assert.Contains("again = ReadFacts(sfera, id, symbol);", reread);
+        Assert.Contains("KSeFExtensions.StatusKSeF(data)", reread);
+        Assert.Contains("CopySettlements(data)", reread);
+        Assert.Contains("data.PlatnosciDokumentow.Count", reread);
+        Assert.Contains("Rules.CheckAgain(facts, again, copy, operation, grantedBranches)", reread);
     }
 
     /// <summary>The text of the member that starts with <paramref name="signature"/>, up to the next member's doc comment.</summary>

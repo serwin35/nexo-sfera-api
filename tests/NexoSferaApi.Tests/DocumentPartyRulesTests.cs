@@ -440,6 +440,31 @@ public sealed class DocumentPartyRulesTests
         Assert.Contains("it is linked to FS 15/12/2026 (id 120001, linked-to)", Assert.Single(Rules.CheckDocument(wz, Rules.Recipient, NoBranches)));
     }
 
+    [Theory]
+    [InlineData(Rules.Automatic)]
+    [InlineData(Rules.AutomaticOf)]
+    [InlineData(Rules.WarehouseDocument)]
+    [InlineData(Rules.AddsCostTo)]
+    public void TheLinksNexoCascadesOverRefuseAPartyChange(string relation)
+    {
+        // Gate B of #123 (M1): the shared link reader lists these too, and PUT party (#120) refuses them as any other link.
+        var fs = Fs(linked: new[] { new Rules.LinkedDocument(120005, "WZ", "WZ 41/12/2026", relation) }) with { LinkCount = 1 };
+        Assert.Contains(Rules.CheckDocument(fs, Rules.Buyer, NoBranches),
+            e => e.Contains($"it is linked to WZ 41/12/2026 (id 120005, {relation})", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void APartyChangeReadsTheSharedLinkReaders()
+    {
+        // The party writer counts every link ReadLinks counts (also the counted-only ones: correction notes, a sale pickup),
+        // and checks Nexo's copy with the same CopyLinks as cancel and delete.
+        var path = System.IO.Path.Combine(SourceRoot(), "Helpers", "DocumentPartyWriter.cs");
+        var code = File.ReadAllText(path);
+        Assert.Contains("var links = ReadLinks(sfera, id);", code);
+        Assert.Contains("LinkCount = links?.Count ?? 0,", code);
+        Assert.Contains("errors.AddRange(CopyLinks(data, name));", code);
+    }
+
     [Fact]
     public void AnExportedVatFileIsAWarning()
     {
