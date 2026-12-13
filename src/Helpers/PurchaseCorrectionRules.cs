@@ -1,4 +1,5 @@
 using System.Globalization;
+using InsERT.Moria.Dokumenty.Logistyka;
 using System.Text.Json;
 using NexoSferaApi.Models.Requests;
 
@@ -918,6 +919,19 @@ public static class PurchaseCorrectionRules
     public sealed record RealizationLink(bool ReceiptLine, int? DeliveryId);
 
     /// <summary>
+    /// A line of an external receipt (PZ) by its document type (<c>Konfiguracja.TypDokumentu</c>
+    /// <c>TypDokumentu.PrzyjecieZewnetrzne</c>), whatever its symbol.
+    /// </summary>
+    public static bool IsReceipt(int? documentType) => documentType == (int)TypDokumentu.PrzyjecieZewnetrzne;
+
+    /// <summary>
+    /// The VAT rates of Nexo's VAT table the correction changes (net, VAT or gross not 0): each rounds once, so each
+    /// counts in <see cref="CheckDocumentChange"/>.
+    /// </summary>
+    public static int ChangedVatRates(IEnumerable<(decimal Net, decimal Vat, decimal Gross)> rates) =>
+        rates.Count(r => r.Net != 0m || r.Vat != 0m || r.Gross != 0m);
+
+    /// <summary>
     /// The deliveries a corrected position's goods came from, without repeats: its own (a PZ line), those of the lines it
     /// realizes (<c>PozycjeRealizowane</c>: the PZ lines an FZ line was made from) and those of the PZ lines that realize it
     /// (<c>PozycjeRealizujace</c>: an FZ entered first and its PZ issued from it). Realizing lines of other documents count
@@ -1006,8 +1020,9 @@ public static class PurchaseCorrectionRules
 
     /// <summary>
     /// The document's change (Nexo's VAT table, what the VAT register takes) against the sum of the line differences: more
-    /// than max(<see cref="MaxRounding"/>, 0.01 × (changed lines + VAT rates)) apart refuses, since which one Nexo books is
-    /// then not clear. Each changed line rounds once and each rate of the VAT table once more. Null when they agree.
+    /// than max(<see cref="MaxRounding"/>, 0.01 × (changed lines + changed VAT rates)) apart refuses, since which one Nexo
+    /// books is then not clear. Each changed line rounds once and each rate the correction changes once more
+    /// (<see cref="ChangedVatRates"/>). Null when they agree.
     /// </summary>
     public static string? CheckDocumentChange(string what, decimal linesChange, decimal documentChange, int changedLines, int vatRates)
     {

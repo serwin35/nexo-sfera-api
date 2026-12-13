@@ -34,6 +34,91 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Once Nexo holds the document (`Znajdz`), its facts are read again in SQL and on Nexo's copy (KSeF status, settlements,
   payments, stock taken from its deliveries, status, number, gross total); any change since the first read, or any
   refusal true only now, refuses (a bank import settling a payment meanwhile).
+### Fixed (2026-12-13) - resolve the outcome of a throwing `Zapisz()` instead of keeping the number
+- `POST /api/documents/sales-invoice` and `receipt` (`documentNumber`), `customer-order` and `purchase-invoice`
+  (`reserveNumber`): when `Zapisz()` throws, the bridge now reads the database afresh for a document holding the reserved
+  number: by full number (`NumerWewnetrzny.PelnaSygnatura`, the same symbol and branch), by the document's in-memory id,
+  and by numbering counter and sequence number (`IdLicznika`, `Numer`, the extension). One found: 500 with `saved: true`, "Saving
+  the ... threw, but Nexo holds it as FS 2024/06/24 (id 120731): saved, not as confirmed. Check it with GET
+  /api/documents/120731; do not send it again.", `documentId: 120731 (FS 2024/06/24)` first in `errors`. None found by
+  all three reads: the number is given back through the same reservation (`ZwolnijNumer`) and the answer is 500 with `saved: false`, "...
+  not saved. The number was given back; sending the request again is safe." (`number: ... (given back)`); when giving it
+  back fails, `saved: false` and the number stays taken (`number: ... (still reserved)`). When a read fails or cannot
+  run (unknown branch, counter or sequence), more than one document holds the number, or no number was reserved, the
+  outcome is unknown: 500 without `saved`, the number kept (as before). A reservation is its own committed row in Nexo (`ZrodloNumerow.Zarezerwuj`, IL), so a number kept after a
+  throw before the commit refused every retry with "Żądany numer N jest już zajęty" until the bridge's session closed.
+  The unknown and "still reserved" answers name the manual recovery: by-number found = saved; absent → `POST
+  /api/health/reconnect` with that key or a graceful restart (never a kill), then the same request again. Ending the
+  bridge's session deletes its unconfirmed reservations (`mox.tr_InsteadOfDeleteApplicationSession`) and never a saved
+  document's number (`ZatwierdzRezerwacje` confirms it in the document's transaction); read from IL/SQL, not observed on
+  a database. README: "Numer, gdy Zapisz() rzuci wyjątek".
+- `POST /api/documents/purchase-invoice/from-receipts`: an extra document in the saved FZ's `DokumentyRealizowane` is
+  `notKept` only when it is a receipt by type (PZ `TypDokumentu.PrzyjecieZewnetrzne` or KPZ) or its type cannot be read;
+  another type (the ZD behind a PZ) is a warning with 201, naming its id and symbol.
+- Purchase corrections (KFZ, KPZ): a line that realizes the corrected line counts as a PZ line by its document type
+  (`TypDokumentu.PrzyjecieZewnetrzne`), not by the "PZ" symbol, and a type that cannot be read refuses like an unreadable
+  delivery. Only VAT rates the correction changes (net, VAT or gross not 0) add a grosz to the VAT-table tolerance.
+- `GET /api/documents/{id}/line-links`: `purchaseInvoice` is true for document type `DokumentZakupu` or
+  `KorektaDokumentuZakupu` exactly (was any type sharing a bit with `TypDokumentu.Zakup`).
+### Added (2026-12-13) - stock of every product at the end of a day (`GET /api/inventory/stock-history`)
+- Read only. Per product of a warehouse (`warehouse`, default MG), at the end of `date`: `receivedQuantity`
+  (Σ `Przychody.Ilosc` dated up to the day, returns and transfers in included), `issuedQuantity` (Σ `Rozchody.Ilosc`
+  of real issues, `Wydanie` set, dated up to the day, taken from those receipts), `stockQuantity`, `receivedValue`,
+  `issuedCost`, `stockValue` (PLN at the delivery's cost on the day: last cost correction dated up to it, else the
+  original cost, plus additional costs per unit), `unit` (warehouse unit), `receiptRows`, `issueRows`. Header:
+  `movementsBefore` (D + 1 day, 00:00), `dateField`, `rule`, `totals` over all pages, `warnings`, `readAt`.
+- The rule is Nexo's "Remanent na dzień" (`RaportRemanentuNaDzien.PobierzDaneWstepneZoptymalizowane`, read in IL):
+  reservations and dispositions (`Rozchody` without `Wydanie`) never count. Like the report, movements Nexo still
+  holds for cancelled documents (`StatusDokumentu.Uniewazniony`) count; they are listed as a warning in
+  `cancelledDocumentMovements` with the rows, the documents and the quantities per product (expected empty).
+- `productSymbol` (one card, zeros when it has no movement), `page`/`pageSize` (default and at most 20000: the whole
+  warehouse in one call; products by symbol), `onlyNonZero`. A key limited by `AllowedBranches` reads a warehouse when one of the units using it
+  (`Magazyn.JednostkiOrganizacyjne`) was granted, or when no unit uses it (it belongs to no branch: the read rule of
+  #126); otherwise 404 with the text of a missing warehouse. Cancelled documents outside the key's branches are counted,
+  not named; one without a unit is named.
+- `groupBy=documentSymbol` (with optional `from`, default the first movement): each item carries `byDocumentSymbol`
+  (received and issued in [from, date] per `Dokument.Symbol` of the line holding the movement: the `Zwrot`'s line
+  for a return or a transfer in, which keeps the moved lot (MMP; MMW for the issue out); `unknown` for a receipt made
+  from an issue without a `Zwrot`, whose lot's delivery is another document; the delivery's line for other receipts;
+  the issue's line for issues; `unknown` when none), `periodReceivedQuantity`, `periodIssuedQuantity` and
+  `breakdownAddsUp` (false when the breakdown does not add up to the period's movements counted without documents,
+  e.g. a delivery held by two lines). `totals.byDocumentSymbol` sums only the products whose breakdown adds up; the
+  others are in `totals.unreliableByDocumentSymbol`, with `totals.breakdownAddsUp` and
+  `totals.productsWithUnreliableBreakdown`; warnings likewise.
+  The stock figures always count from the first movement; without `groupBy` neither the breakdown nor the period
+  sums are read.
+- Typed LINQ over `IMagazynier.Dane.Przychody()`/`Rozchody()` and `sfera.Dokumenty()`, at most 6 SQL queries (9 with
+  the breakdown), sums in `GROUP BY`; no `dynamic`, nothing opened or saved. One call holds the SDK thread and each
+  query runs under the SDK's SQL command timeout (ADO.NET's 30 s when unset, [unverified]); over it, a 500.
+  Background, first-use protocol (off-hours, one call at a time; today's full list against `GET /api/inventory/stock`,
+  then one year-end's full list against Nexo's "Remanent na dzień" export, quantity exact and value within 0.01 zł
+  per product) and the [unverified] list:
+  `docs/stock-history.md`.
+### Security (2026-12-13) - branch scope of document reads
+- Deploy precondition met: the owner confirmed that WolfFire's API key is granted DMs and IT. WolfFire
+  (`SyncDocumentDetailsFromNexoJob`) takes a 404 on `GET /api/documents/{id}` for a deleted document and cancels its
+  copy of the document when a 404 comes again 20 h or more later (COD-950/COD-965), so a key limited to fewer branches
+  than WolfFire's documents would cancel them in WolfFire. Shipped in #122, taken out by #124 before this confirmation.
+- `GET /api/documents/{id}` and `GET /api/documents/{id}/associations` see only the API key's branches: a document outside
+  them answers 404 with the text of a missing one (`Document {id}: not found, or not in a branch this API key was
+  granted.`, now also for a missing document; it was `Document with ID {id} not found`). A linked document outside them
+  is left out of `relatedDocuments` and of the associations list, and `message` says how many were; a correction of a
+  document outside them keeps `correction` without the original's id and number.
+- `GET /api/inventory/lot-trace`: for a key limited to branches, a document of another branch keeps its place, type and
+  quantities but not its number ("WZ in a branch this API key was not granted"), as `line-links` answers it.
+- A document without a unit (`MiejsceWprowadzeniaId` null) belongs to no branch: these reads show it to every key. A
+  document whose unit has no symbol, or whose unit cannot be read, stays hidden from a limited key. The writes still
+  answer a document without a unit 404 for a key limited to branches. A key without branches sees everything, as before,
+  with no extra query.
+- `GET /api/documents/{id}/line-links` follows the same rule: the document asked for and every linked document without a
+  unit are read whole by a limited key (they were hidden, `accessible: false`, and the document asked for answered 404);
+  a unit without a symbol stays closed.
+- `GET /api/documents/{id}/associations` is whole or not answered: a related or realizing document that cannot be
+  mapped, or one read without its id, answers 500 "Associations could not be read; nothing reliable to list." with the
+  cause in `errors` (it was logged and left out of a 200). WolfFire (`SyncOrderLinksFromNexoJob`) takes a 200 as the
+  complete list and deletes every link missing from it; after a 5xx it keeps the links and retries. A failure to read
+  the associations (`Skojarzenie`) answers the same 500, and a 500 now carries that message instead of "Error getting
+  document associations".
 
 ### Fixed (2026-12-13) - gate-B follow-ups for FZ-from-PZ, purchase corrections, line links and number reservation
 - Breaking for error handling: a reserved number is no longer given back when `Zapisz()` throws. `POST
@@ -47,7 +132,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `POST /api/documents/purchase-invoice/from-receipts`: after the save, an FZ-PZ document link (`DokumentyRealizowane`)
   that misses a requested PZ or names one not requested, or that cannot be read back, is 500 `notKept` with the saved
   id, as a line-level miss is (it was a "Saved, but..." warning with 201). Quantities are the same when they round to the
-  same value at Nexo's 6 decimals (two stored values 0.000001 apart were taken as equal). A PZ line with a positive
+  same value at Nexo's 6 decimals, away from zero. Values 0.000001 apart already differed (`|a - b| < 0.000001`); what
+  changed is values with more decimals: 0.3333335 and 0.333333 were equal, now they differ. A PZ line with a positive
   quantity and a base-unit quantity of 0 or less counts as unknown and refuses. A realization record holding the
   line-unit quantity (2 boxes of 12 instead of 24) is `notKept`: `RealizacjaPozycji.Ilosc` is in the base unit.
   Production confirmed the records keep `Ilosc` 0 after the save (FZ 2023/01/2, `recordQuantity` 0.0, 13.12.2026).
@@ -57,7 +143,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whose delivery (`PozycjaDokumentu.Przyjecie`) or link collections cannot be read refuses; the delivery was silently
   dropped.
 - `GET /api/documents/{id}/line-links`: every reference has `purchaseInvoice`, true for a purchase invoice or its
-  correction by document type (`Konfiguracja.TypDokumentu` in `TypDokumentu.Zakup`), whatever its symbol (a VAT RR
+  correction by document type (`Konfiguracja.TypDokumentu` `DokumentZakupu` or `KorektaDokumentuZakupu`), whatever its symbol (a VAT RR
   invoice counts); a PZ line is invoiced through `sourceLine.purchaseInvoice`, not through the FZ/KFZ symbols. A return
   whose `returnLine` is hidden by branch withholds its `receiptId` too (`deliveriesIn[].receiptId` is now nullable).
   Documented: a link to a cancelled document (`cancelled: true`) is unknown, to be checked by hand (IL: saving a purchase

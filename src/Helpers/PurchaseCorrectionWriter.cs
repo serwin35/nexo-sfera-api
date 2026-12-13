@@ -332,8 +332,8 @@ public static class PurchaseCorrectionWriter
             errors.Add(Rules.NoVatTable);
         }
         else if (result.ChangeSource == Rules.VatTableSource && (kind == Rules.Kind.InvoiceCorrection
-                     ? Rules.CheckDocumentChange("gross", result.LinesGrossChange, result.GrossChange, ChangedLines(result), result.Vat.Count)
-                     : Rules.CheckDocumentChange("net", result.LinesNetChange, result.NetChange, ChangedLines(result), result.Vat.Count)) is { } apart)
+                     ? Rules.CheckDocumentChange("gross", result.LinesGrossChange, result.GrossChange, ChangedLines(result), ChangedVatRates(result))
+                     : Rules.CheckDocumentChange("net", result.LinesNetChange, result.NetChange, ChangedLines(result), ChangedVatRates(result))) is { } apart)
         {
             errors.Add(apart);
         }
@@ -635,12 +635,17 @@ public static class PurchaseCorrectionWriter
     /// <summary>Lines whose value the correction changes (a grosz of rounding each between the VAT table and the lines).</summary>
     private static int ChangedLines(PurchaseCorrectionDto result) => result.Lines.Count(l => l.GrossChange != 0m || l.NetChange != 0m);
 
+    /// <summary>Rates of the VAT table the correction changes (a grosz of rounding each).</summary>
+    private static int ChangedVatRates(PurchaseCorrectionDto result) =>
+        Rules.ChangedVatRates(result.Vat.Select(v => (v.NetChange, v.VatChange, v.GrossChange)));
+
     /// <summary>
     /// The deliveries a corrected position's goods came from (<c>PozycjaDokumentu.Przyjecie</c>), each with its line's
     /// warehouse: its own (a PZ line), those of the lines it realizes (<c>PozycjeRealizowane</c>: the PZ lines an FZ line
     /// was made from) and those of the PZ lines that realize it (<c>PozycjeRealizujace</c>: an FZ entered first, its PZ
-    /// issued from it). Which ones count is <see cref="Rules.DeliveryIds"/>. <c>Unreadable</c>: link collections and lines
-    /// whose delivery could not be read (a read that throws is not "no delivery"); any refuses in
+    /// issued from it; a PZ line by its document type, <see cref="Rules.IsReceipt"/>). Which ones count is
+    /// <see cref="Rules.DeliveryIds"/>. <c>Unreadable</c>: link collections and linked lines whose delivery or document type
+    /// could not be read (a read that throws is not "no delivery" or "not a PZ"); any refuses in
     /// <see cref="Rules.CheckDeliveries"/>.
     /// </summary>
     private static (List<(Przyjecie Delivery, Magazyn? Warehouse)> Deliveries, int Unreadable) DeliveriesOf(PozycjaDokumentu original)
@@ -664,11 +669,25 @@ public static class PurchaseCorrectionWriter
         unreadable += read.Count(r => !r.Read.Ok);
         var found = read.Select(r => (r.Line, r.Read.Delivery)).ToList();
         int? DeliveryOf(PozycjaDokumentu line) => found.First(f => ReferenceEquals(f.Line, line)).Delivery?.Id;
-        Rules.RealizationLink Link(PozycjaDokumentu line) => new(
-            SdkMember.Text(() => line.Dokument.Symbol) == Rules.CorrectedSymbol(Rules.Kind.ReceiptCorrection),
-            DeliveryOf(line));
+        // A realized line's delivery counts whatever its type (Rules.DeliveryIds): its type is not read.
+        List<Rules.RealizationLink> RealizedLinks() => realized.Select(line => new Rules.RealizationLink(false, DeliveryOf(line))).ToList();
 
-        var ids = Rules.DeliveryIds(DeliveryOf(original), realized.Select(Link), realizing.Select(Link));
+        // A realizing line counts only when it is a PZ line: a type that cannot be read is unreadable, never "not a PZ".
+        List<Rules.RealizationLink> RealizingLinks() => realizing
+            .Select(line => (Line: line, Type: SdkMember.Read(
+                () => (Ok: true, Value: (int?)line.Dokument.Konfiguracja.TypDokumentu), (Ok: false, Value: (int?)null))))
+            .Select(t =>
+            {
+                if (!t.Type.Ok)
+                {
+                    unreadable++;
+                }
+
+                return new Rules.RealizationLink(Rules.IsReceipt(t.Type.Value), DeliveryOf(t.Line));
+            })
+            .ToList();
+
+        var ids = Rules.DeliveryIds(DeliveryOf(original), RealizedLinks(), RealizingLinks());
         var deliveries = ids
             .Select(id => found.First(f => f.Delivery?.Id == id))
             .Select(f => (f.Delivery!, SdkMember.Read(() => f.Line.Magazyn ?? f.Line.Dokument.Magazyn, (Magazyn?)null)))

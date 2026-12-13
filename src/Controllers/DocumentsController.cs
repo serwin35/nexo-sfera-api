@@ -881,38 +881,69 @@ public class DocumentsController : ControllerBase
     /// <summary>
     /// Get document by ID
     /// </summary>
+    /// <remarks>
+    /// Scoped to the API key's branches (<see cref="DocumentReadScope"/>): 404, one message for both, when there is no such
+    /// document or it is in a branch the key was not granted. A linked document (<c>relatedDocuments</c>) outside those
+    /// branches is left out, a correction's original outside them loses its id and number (<c>correction</c> stays), and
+    /// <c>message</c> says how many documents were hidden. A document without a unit belongs to no branch: every key reads
+    /// it (<see cref="DocumentReadScope.Readable"/>).
+    /// </remarks>
     [HttpGet("{id}")]
+    [ProducesResponseType(typeof(ApiResponse<DocumentDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<DocumentDto>), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<ApiResponse<DocumentDto>>> GetDocument(int id)
     {
+        var grantedBranches = RequestBranch.Granted(User);
         try
         {
-            var result = await _sferaService.ExecuteWithLockAsync<(bool ManagerMissing, DocumentDto? Dto)>(() =>
+            var result = await _sferaService.ExecuteWithLockAsync<(bool ManagerMissing, DocumentDto? Dto, string? Message)>(() =>
             {
                 var dokumentyManager = _sferaService.GetManager("Dokumenty");
                 if (dokumentyManager == null)
-                    return (true, null);
+                    return (true, null, null);
+
+                // A document outside the key's branches is answered exactly as a missing one, before it is read.
+                var sfera = _sferaService.GetSfera();
+                if (DocumentReadScope.Hidden(sfera, id, grantedBranches))
+                    return (false, null, null);
 
                 dynamic? dokument = DynamicPropertyHelper.FindById(dokumentyManager, id);
 
                 if (dokument == null)
-                    return (false, null);
+                    return (false, null, null);
 
                 DocumentDto dto = MapDocumentToDto(dokument);
+                string? message = null;
                 if (dokument is InsERT.Moria.ModelDanych.Dokument typed)
                 {
-                    dto.RelatedDocuments = DocumentLinks.Read(typed);
+                    // Linked documents and a correction's original outside the key's branches are hidden (DocumentReadScope).
+                    var links = DocumentLinks.Read(typed);
+                    var referenced = links.Select(l => l.Id).ToList();
+                    if (dto.Correction?.OriginalDocumentId is int originalId)
+                    {
+                        referenced.Add(originalId);
+                    }
+
+                    message = DocumentReadScope.ScopeDetail(dto, links,
+                        DocumentReadScope.Branches(sfera, referenced, grantedBranches), grantedBranches);
+                }
+                else if (grantedBranches.Count > 0)
+                {
+                    // Not a typed document: nothing to check the links against, so none is shown (fail closed).
+                    dto.RelatedDocuments = null;
+                    dto.Correction = null;
                 }
 
-                return (false, (DocumentDto?)dto);
+                return (false, (DocumentDto?)dto, message);
             });
 
             if (result.ManagerMissing)
                 return StatusCode(500, ApiResponse<DocumentDto>.Error("Failed to get Dokumenty manager"));
 
             if (result.Dto == null)
-                return NotFound(ApiResponse<DocumentDto>.Error($"Document with ID {id} not found"));
+                return NotFound(ApiResponse<DocumentDto>.Error(RequestBranch.NotAccessible("Document", id)));
 
-            return Ok(ApiResponse<DocumentDto>.Ok(result.Dto));
+            return Ok(ApiResponse<DocumentDto>.Ok(result.Dto, result.Message));
         }
         catch (Exception ex)
         {
@@ -1100,9 +1131,10 @@ public class DocumentsController : ControllerBase
     /// 2. Call ZarezerwujNumer() to reserve document number
     /// 3. Add items using Pozycje.Dodaj(towarId)
     /// 4. Call Zapisz() to save
-    /// A reserved number is given back only when nothing was saved for sure (a refusal before Zapisz(), or Zapisz()
-    /// returned false: 400). When Zapisz() throws, the outcome is unknown: 500 without <c>saved</c>, the number kept
-    /// and named; check <c>GET /api/documents/by-number/{number}</c> before retrying.
+    /// A reserved number is given back when nothing was saved for sure (a refusal before Zapisz(), or Zapisz() returned
+    /// false: 400). When Zapisz() throws, a fresh read for the reserved number decides, 500 each time: found →
+    /// <c>saved: true</c> with the id; none → the number given back, <c>saved: false</c>, safe to retry; the read failed
+    /// or found several → unknown, no <c>saved</c>, the number kept and named.
     /// </remarks>
     [HttpPost("sales-invoice")]
     [AppliesDocumentNumber]
@@ -2594,6 +2626,7 @@ public class DocumentsController : ControllerBase
                     // Zapisz() returns false: a throw leaves the outcome unknown.
                     object? saveResult = null;
                     Exception? saveException = null;
+                    var saveTarget = SavedNumberLookup.Of((object)dane, (object)faktura);
                     explicitNumber.MarkSaveAttempted();
                     try
                     {
@@ -2893,10 +2926,12 @@ public class DocumentsController : ControllerBase
 
                         if (saveException != null)
                         {
-                            // Zapisz() threw (SQL timeout, deadlock, ...), validation messages or not: the commit may have
-                            // happened. The stated number is kept; 500 "outcome unknown", never a 400 refusal.
-                            throw new SaveOutcomeUnknownException("the sales invoice", explicitNumber.NumberBeforeSave,
-                                errors ?? new List<string>(), saveException);
+                            // Zapisz() threw (SQL timeout, deadlock, ...), validation messages or not: never a 400 refusal.
+                            // A fresh read for the stated number decides: saved (its id), not saved (number given back) or unknown.
+                            throw SaveThrewException.Resolve("the sales invoice", explicitNumber.NumberBeforeSave,
+                                SavedNumberLookup.Find(_sferaService.GetSfera(), SavedNumberLookup.Set.Documents,
+                                    explicitNumber.NumberBeforeSave, saveTarget.After((object)dane), _logger),
+                                explicitNumber.ReleaseAfterFailedSave, errors ?? new List<string>(), saveException);
                         }
 
                         return (false, null, "Failed to create sales invoice", errors ?? new List<string>());
@@ -2917,10 +2952,9 @@ public class DocumentsController : ControllerBase
                 return StatusCode(500, ApiResponse<DocumentDto>.Error(result.Message));
             }
         }
-        catch (SaveOutcomeUnknownException unknown)
+        catch (SaveThrewException threw)
         {
-            // Logged where Zapisz() threw; no "saved" in the answer: it is unknown.
-            return StatusCode(500, ApiResponse<DocumentDto>.Error(unknown.Message, unknown.Errors.ToList()));
+            return SaveThrewAnswer(threw);
         }
         catch (Exception ex)
         {
@@ -2939,9 +2973,10 @@ public class DocumentsController : ControllerBase
     /// 2. Call ZarezerwujNumer() to reserve document number
     /// 3. Add items using Pozycje.Dodaj(towarId)
     /// 4. Call Zapisz() to save
-    /// A reserved number is given back only when nothing was saved for sure (a refusal before Zapisz(), or Zapisz()
-    /// returned false: 400). When Zapisz() throws, the outcome is unknown: 500 without <c>saved</c>, the number kept
-    /// and named; check <c>GET /api/documents/by-number/{number}</c> before retrying.
+    /// A reserved number is given back when nothing was saved for sure (a refusal before Zapisz(), or Zapisz() returned
+    /// false: 400). When Zapisz() throws, a fresh read for the reserved number decides, 500 each time: found →
+    /// <c>saved: true</c> with the id; none → the number given back, <c>saved: false</c>, safe to retry; the read failed
+    /// or found several → unknown, no <c>saved</c>, the number kept and named.
     /// </remarks>
     [HttpPost("customer-order")]
     [AppliesRequestBranch]
@@ -3087,6 +3122,7 @@ public class DocumentsController : ControllerBase
                     }
 
                     bool isSaved;
+                    var saveTarget = SavedNumberLookup.Of((object)zamowienie.Dokument, (object)zamowienie);
                     reservation.SaveAttempted();
                     try
                     {
@@ -3094,9 +3130,11 @@ public class DocumentsController : ControllerBase
                     }
                     catch (Exception saveEx) when (saveEx is not OutOfMemoryException)
                     {
-                        // The commit may have happened: keep the number, answer "outcome unknown" (500).
-                        _logger.LogError(saveEx, "Saving the customer order threw; the outcome is unknown (number {Number} kept)", reservedNumber ?? "none reserved");
-                        throw new SaveOutcomeUnknownException("the customer order", reservedNumber, Array.Empty<string>(), saveEx);
+                        // The commit may have happened: a fresh read for the reserved number decides (500 either way).
+                        _logger.LogError(saveEx, "Saving the customer order threw; resolving the outcome for number {Number}", reservedNumber ?? "none reserved");
+                        throw SaveThrewException.Resolve("the customer order", reservedNumber,
+                            SavedNumberLookup.Find(_sferaService.GetSfera(), SavedNumberLookup.Set.CustomerOrders, reservedNumber, saveTarget.After((object)zamowienie.Dokument), _logger),
+                            reservation.ReleaseAfterFailedSave, Array.Empty<string>(), saveEx);
                     }
 
                     if (isSaved)
@@ -3130,10 +3168,9 @@ public class DocumentsController : ControllerBase
                 return StatusCode(500, ApiResponse<DocumentDto>.Error(result.Message));
             }
         }
-        catch (SaveOutcomeUnknownException unknown)
+        catch (SaveThrewException threw)
         {
-            // Logged where Zapisz() threw; no "saved" in the answer: it is unknown.
-            return StatusCode(500, ApiResponse<DocumentDto>.Error(unknown.Message, unknown.Errors.ToList()));
+            return SaveThrewAnswer(threw);
         }
         catch (Exception ex)
         {
@@ -3152,9 +3189,10 @@ public class DocumentsController : ControllerBase
     /// 2. Call ZarezerwujNumer() to reserve document number
     /// 3. Add items using Pozycje.Dodaj(towarId)
     /// 4. Call Zapisz() to save
-    /// A reserved number is given back only when nothing was saved for sure (a refusal before Zapisz(), or Zapisz()
-    /// returned false: 400). When Zapisz() throws, the outcome is unknown: 500 without <c>saved</c>, the number kept
-    /// and named; check <c>GET /api/documents/by-number/{number}</c> before retrying.
+    /// A reserved number is given back when nothing was saved for sure (a refusal before Zapisz(), or Zapisz() returned
+    /// false: 400). When Zapisz() throws, a fresh read for the reserved number decides, 500 each time: found →
+    /// <c>saved: true</c> with the id; none → the number given back, <c>saved: false</c>, safe to retry; the read failed
+    /// or found several → unknown, no <c>saved</c>, the number kept and named.
     /// </remarks>
     [HttpPost("purchase-invoice")]
     [AppliesRequestBranch]
@@ -3298,6 +3336,7 @@ public class DocumentsController : ControllerBase
                     }
 
                     bool isSaved;
+                    var saveTarget = SavedNumberLookup.Of((object)faktura.Dokument, (object)faktura);
                     reservation.SaveAttempted();
                     try
                     {
@@ -3305,9 +3344,11 @@ public class DocumentsController : ControllerBase
                     }
                     catch (Exception saveEx) when (saveEx is not OutOfMemoryException)
                     {
-                        // The commit may have happened: keep the number, answer "outcome unknown" (500).
-                        _logger.LogError(saveEx, "Saving the purchase invoice threw; the outcome is unknown (number {Number} kept)", reservedNumber ?? "none reserved");
-                        throw new SaveOutcomeUnknownException("the purchase invoice", reservedNumber, Array.Empty<string>(), saveEx);
+                        // The commit may have happened: a fresh read for the reserved number decides (500 either way).
+                        _logger.LogError(saveEx, "Saving the purchase invoice threw; resolving the outcome for number {Number}", reservedNumber ?? "none reserved");
+                        throw SaveThrewException.Resolve("the purchase invoice", reservedNumber,
+                            SavedNumberLookup.Find(_sferaService.GetSfera(), SavedNumberLookup.Set.Documents, reservedNumber, saveTarget.After((object)faktura.Dokument), _logger),
+                            reservation.ReleaseAfterFailedSave, Array.Empty<string>(), saveEx);
                     }
 
                     if (isSaved)
@@ -3341,10 +3382,9 @@ public class DocumentsController : ControllerBase
                 return StatusCode(500, ApiResponse<DocumentDto>.Error(result.Message));
             }
         }
-        catch (SaveOutcomeUnknownException unknown)
+        catch (SaveThrewException threw)
         {
-            // Logged where Zapisz() threw; no "saved" in the answer: it is unknown.
-            return StatusCode(500, ApiResponse<DocumentDto>.Error(unknown.Message, unknown.Errors.ToList()));
+            return SaveThrewAnswer(threw);
         }
         catch (Exception ex)
         {
@@ -3704,9 +3744,10 @@ public class DocumentsController : ControllerBase
     /// 2. Call ZarezerwujNumer() to reserve document number
     /// 3. Add items using Pozycje.Dodaj(towarId)
     /// 4. Call Zapisz() to save
-    /// A reserved number is given back only when nothing was saved for sure (a refusal before Zapisz(), or Zapisz()
-    /// returned false: 400). When Zapisz() throws, the outcome is unknown: 500 without <c>saved</c>, the number kept
-    /// and named; check <c>GET /api/documents/by-number/{number}</c> before retrying.
+    /// A reserved number is given back when nothing was saved for sure (a refusal before Zapisz(), or Zapisz() returned
+    /// false: 400). When Zapisz() throws, a fresh read for the reserved number decides, 500 each time: found →
+    /// <c>saved: true</c> with the id; none → the number given back, <c>saved: false</c>, safe to retry; the read failed
+    /// or found several → unknown, no <c>saved</c>, the number kept and named.
     /// </remarks>
     [HttpPost("receipt")]
     [AppliesDocumentNumber]
@@ -4165,7 +4206,8 @@ public class DocumentsController : ControllerBase
                 _logger.LogInformation("[PA] Calling Zapisz()...");
                 bool saveResult = false;
                 Exception? saveException = null;
-                // From here a stated number is kept unless Zapisz() returns false: a throw leaves the outcome unknown.
+                // From here a stated number is kept unless Zapisz() returns false: a throw is resolved from the database.
+                var saveTarget = SavedNumberLookup.Of((object)dane, (object)paragon);
                 explicitNumber.MarkSaveAttempted();
                 try
                 {
@@ -4244,9 +4286,12 @@ public class DocumentsController : ControllerBase
                     var saveErrors = ((object)paragon) is InsERT.Mox.ObiektyBiznesowe.IObiektBiznesowy receiptObject
                         ? SdkMember.Read(() => SdkErrors.Of(receiptObject), new List<string>())
                         : new List<string>();
-                    // Zapisz() threw (SQL timeout, deadlock, ...), validation messages or not: the commit may have
-                    // happened. The stated number is kept; 500 "outcome unknown", never a 400 refusal.
-                    throw new SaveOutcomeUnknownException("the receipt", explicitNumber.NumberBeforeSave, saveErrors, saveException);
+                    // Zapisz() threw (SQL timeout, deadlock, ...), validation messages or not: never a 400 refusal.
+                    // A fresh read for the stated number decides: saved (its id), not saved (number given back) or unknown.
+                    throw SaveThrewException.Resolve("the receipt", explicitNumber.NumberBeforeSave,
+                        SavedNumberLookup.Find(_sferaService.GetSfera(), SavedNumberLookup.Set.Documents,
+                            explicitNumber.NumberBeforeSave, saveTarget.After((object)dane), _logger),
+                        explicitNumber.ReleaseAfterFailedSave, saveErrors, saveException);
                 }
 
                 if (isSaved)
@@ -4399,10 +4444,9 @@ public class DocumentsController : ControllerBase
                 return StatusCode(500, ApiResponse<DocumentDto>.Error(result.Message));
             }
         }
-        catch (SaveOutcomeUnknownException unknown)
+        catch (SaveThrewException threw)
         {
-            // Logged where Zapisz() threw; no "saved" in the answer: it is unknown.
-            return StatusCode(500, ApiResponse<DocumentDto>.Error(unknown.Message, unknown.Errors.ToList()));
+            return SaveThrewAnswer(threw);
         }
         catch (Exception ex)
         {
@@ -5316,21 +5360,40 @@ public class DocumentsController : ControllerBase
         return errors;
     }
 
-    /// <summary>Gives back a number reserved for a document that is not saved (<c>IObiektNumerowany.ZwolnijNumer</c>).</summary>
-    private void ReleaseReservedNumber(object document, string kind)
+    /// <summary>
+    /// Gives back a number reserved for a document that is not saved (<c>IObiektNumerowany.ZwolnijNumer</c>): true when it
+    /// did, false when it failed or the document is not numbered (logged).
+    /// </summary>
+    private bool ReleaseReservedNumber(object document, string kind)
     {
         try
         {
             if (document is InsERT.Moria.Numeracja.IObiektNumerowany numbered)
             {
                 numbered.ZwolnijNumer();
+                return true;
             }
+
+            _logger.LogError("Releasing the reserved {Kind} number failed: the document is not IObiektNumerowany", kind);
+            return false;
         }
         catch (Exception ex)
         {
             // A reservation that stays can block the number; the log is the only trace of it.
             _logger.LogError(ex, "Releasing the reserved {Kind} number failed", kind);
+            return false;
         }
+    }
+
+    /// <summary>
+    /// The 500 for a <c>Zapisz()</c> that threw (logged where it threw): <c>saved</c> true with the document id in the
+    /// errors, false (not saved, the number given back or still reserved), or absent when the outcome is unknown.
+    /// </summary>
+    private ObjectResult SaveThrewAnswer(SaveThrewException threw)
+    {
+        var response = ApiResponse<DocumentDto>.Error(threw.Message, threw.Errors.ToList());
+        response.Saved = threw.Saved;
+        return StatusCode(500, response);
     }
 
     /// <summary>Sets a line price on the first member that takes it: <paramref name="onPrice"/> on <c>Cena</c>, then <paramref name="onLine"/>.</summary>
@@ -7744,101 +7807,76 @@ public class DocumentsController : ControllerBase
     /// Lists the documents Nexo links to this one (<c>DokumentyPowiazane</c>, <c>relationType</c> null; documents realizing
     /// it, <c>realization</c>) and, once each, the documents associated with it either way round ("dokumenty skojarzone",
     /// <c>Skojarzenie</c>, <c>relationType: related</c>: what <c>POST {id}/associations</c> and <c>POST {id}/associate</c>
-    /// write), so a saved association can be read back here.
+    /// write). Scoped to the API key's branches (<see cref="DocumentReadScope"/>): 404, one message for both, when there is
+    /// no such document or it is in a branch the key was not granted; a listed document outside those branches is left
+    /// out, and <c>message</c> says how many were. A document without a unit belongs to no branch: every key reads it.
+    /// Whole or not at all: a 200 is the complete list (WolfFire's <c>SyncOrderLinksFromNexoJob</c> deletes every link
+    /// missing from it), so a collection that cannot be loaded or a document that cannot be read answers 500
+    /// (<see cref="DocumentSkojarzenie.AssociationsUnreadable"/>), never a shorter list.
     /// </remarks>
     /// <param name="id">Document ID</param>
     /// <returns>List of associated documents</returns>
     [HttpGet("{id}/associations")]
+    [ProducesResponseType(typeof(ApiResponse<List<DocumentListItemDto>>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<List<DocumentListItemDto>>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<List<DocumentListItemDto>>), StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<ApiResponse<List<DocumentListItemDto>>>> GetDocumentAssociations(int id)
     {
+        var grantedBranches = RequestBranch.Granted(User);
         try
         {
-            var result = await _sferaService.ExecuteWithLockAsync<(bool Found, List<DocumentListItemDto> Associations)>(() =>
+            var result = await _sferaService.ExecuteWithLockAsync<(bool Found, List<DocumentListItemDto> Associations, string? Message)>(() =>
             {
-                // Find the document using iteration (same pattern as GetDocument)
-                dynamic? document = null;
-                var dokumentyManager = _sferaService.GetManager("Dokumenty");
-                if (dokumentyManager != null)
-                {
-                    try
-                    {
-                        foreach (var d in DynamicPropertyHelper.SafeGetAll((object)dokumentyManager))
-                        {
-                            if (DynamicPropertyHelper.GetId(d) == id)
-                            {
-                                document = d;
-                                break;
-                            }
-                        }
-                    }
-                    catch { }
-                }
+                var sfera = _sferaService.GetSfera();
 
+                // A document outside the key's branches is answered exactly as a missing one, before it is read.
+                var document = DocumentReadScope.Find(sfera, id, grantedBranches);
                 if (document == null)
                 {
-                    return (false, new List<DocumentListItemDto>());
+                    return (false, new List<DocumentListItemDto>(), null);
                 }
 
-                var associations = new List<DocumentListItemDto>();
-
-                // Get DokumentyPowiazane collection
-                var dokumentyPowiazane = DynamicPropertyHelper.GetProperty(document, "DokumentyPowiazane");
-                if (dokumentyPowiazane != null)
-                {
-                    foreach (var powiazany in dokumentyPowiazane)
-                    {
-                        try
-                        {
-                            associations.Add(MapToListItemDto(powiazany));
-                        }
-                        catch (Exception ex)
-                        {
-                            _logger.LogWarning(ex, "Could not map associated document");
-                        }
-                    }
-                }
-
-                // Also check DokumentyRealizujace (documents that realize this one)
-                var dokumentyRealizujace = DynamicPropertyHelper.GetProperty(document, "DokumentyRealizujace");
-                if (dokumentyRealizujace != null)
-                {
-                    foreach (var realizujacy in dokumentyRealizujace)
-                    {
-                        try
-                        {
-                            var dto = MapToListItemDto(realizujacy);
-                            dto.RelationType = "realization";
-                            associations.Add(dto);
-                        }
-                        catch (Exception ex)
-                        {
-                            _logger.LogWarning(ex, "Could not map realizing document");
-                        }
-                    }
-                }
-
-                // Then the associations ("dokumenty skojarzone"), either way round, in the order they were made, once per
-                // document not listed above.
-                var associated = DocumentSkojarzenie.AssociatedDocuments(_sferaService.GetSfera(), id)
+                // Whole or not at all: WolfFire takes a 200 as the complete list and deletes every link missing from it, so
+                // nothing here is skipped. A collection that cannot be loaded, or a document read without its id, throws and
+                // the request answers 500.
+                // Nexo's own links: related documents (DokumentyPowiazane), then the documents realizing this one.
+                var linked = DocumentSkojarzenie.WholeOrThrow(document.DokumentyPowiazane.ToList()
                     .Select(d => (DocumentListItemDto)MapToListItemDto(d))
-                    .ToList();
-                associations = DocumentSkojarzenie.WithAssociated(associations, associated);
+                    .ToList(), "related documents");
+                var realizing = DocumentSkojarzenie.WholeOrThrow(document.DokumentyRealizujace.ToList()
+                    .Select(d => (DocumentListItemDto)MapToListItemDto(d))
+                    .ToList(), "realizing documents");
+                foreach (var dto in realizing)
+                {
+                    dto.RelationType = "realization";
+                }
 
-                FillBranchSymbols(_sferaService.GetSfera(), associations);
-                return (true, associations);
+                linked.AddRange(realizing);
+
+                // Then the associations ("dokumenty skojarzone"), either way round, in the order they were made.
+                var associated = DocumentSkojarzenie.WholeOrThrow(DocumentSkojarzenie.AssociatedDocuments(sfera, id)
+                    .Select(d => (DocumentListItemDto)MapToListItemDto(d))
+                    .ToList(), "associated documents");
+                var associations = DocumentSkojarzenie.WithAssociated(linked, associated);
+
+                var (visible, hidden) = DocumentReadScope.Visible(associations, a => a.Id,
+                    DocumentReadScope.Branches(sfera, associations.Select(a => a.Id), grantedBranches), grantedBranches);
+                FillBranchSymbols(sfera, visible);
+                return (true, visible, DocumentReadScope.HiddenMessage(hidden));
             });
 
             if (!result.Found)
             {
-                return NotFound(ApiResponse<List<DocumentListItemDto>>.Error($"Document with ID {id} not found"));
+                return NotFound(ApiResponse<List<DocumentListItemDto>>.Error(RequestBranch.NotAccessible("Document", id)));
             }
 
-            return Ok(ApiResponse<List<DocumentListItemDto>>.Ok(result.Associations));
+            return Ok(ApiResponse<List<DocumentListItemDto>>.Ok(result.Associations, result.Message));
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting document associations for {Id}", id);
-            return StatusCode(500, ApiResponse<List<DocumentListItemDto>>.Error("Error getting document associations", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<DocumentListItemDto>>.Error(
+                DocumentSkojarzenie.AssociationsUnreadable, new List<string> { ex.Message }));
         }
     }
 

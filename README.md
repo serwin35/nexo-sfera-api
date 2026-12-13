@@ -230,6 +230,15 @@ w oddziale IT:
 - `branchSymbol` przyjmują: faktura sprzedaży, paragon (zwykły, imienny, fiskalny), faktura zaliczkowa, faktura VAT marża,
   faktura zakupu i zamówienie od klienta (`/api/documents/...`) oraz WZ, PZ, RW i PW (`/api/warehouse-documents/...`).
   Pełna lista: `GET /api/documents/capabilities` → `requestBranch`. Każdy inny endpoint odrzuca to pole (400).
+- Klucz z oddziałami (`DefaultBranch` lub `AllowedBranches`) czyta i wiąże tylko dokumenty swoich oddziałów.
+  `GET /api/documents/{id}`, `GET /api/documents/{id}/associations`, `POST /api/documents/{id}/associations`,
+  `POST /api/documents/{id}/associate` i `POST /api/warehouse-documents/{id}/associate` odpowiadają na dokument spoza
+  nich `404` z tym samym komunikatem co brak dokumentu. Powiązany dokument spoza nich znika z `relatedDocuments` i z listy
+  `associations`, a `message` mówi, ile ich pominięto. `lot-trace` pokazuje taki dokument tylko z typem („WZ in a branch
+  this API key was not granted”), bez numeru. Klucz bez oddziałów widzi wszystko jak dotąd. Dokument bez jednostki
+  (`MiejsceWprowadzeniaId` puste) nie należy do żadnego oddziału: te trzy odczyty pokazują go każdemu kluczowi, a zapisy
+  (`POST …/associations`, `…/associate`) odpowiadają na niego kluczowi z oddziałami `404`, jak dotąd. Dokument z jednostką
+  bez symbolu (albo z jednostką, której nie da się odczytać) jest dla klucza z oddziałami ukryty.
 - Korekty (korekta faktury sprzedaży, zwrot do paragonu, korekta faktury zakupu, korekta PZ) nie przyjmują `branchSymbol`: Nexo
   zakłada je w oddziale korygowanego dokumentu. Most sprawdza to przed zapisem i odrzuca korektę, którą Nexo umieściłby
   gdzie indziej.
@@ -567,12 +576,40 @@ rozszerzenia, kończy się to 400 i nic nie jest zapisane; numer nigdy nie jest 
 `POST /api/documents/receipt`, odmawiają pola (400). `GET /api/documents/{id}` podaje rozszerzenie w `numberExtension`.
 
 **Numer, gdy `Zapisz()` rzuci wyjątek** - `POST /api/documents/sales-invoice` i `receipt` (`documentNumber`),
-`customer-order` i `purchase-invoice` (`reserveNumber`). Numer zarezerwowany wraca do serii (`ZwolnijNumer`) tylko wtedy,
-gdy dokument na pewno nie został zapisany: odmowa przed `Zapisz()` albo `Zapisz()` zwróciło `false` (`400`). Gdy `Zapisz()`
-rzuci wyjątek (np. timeout SQL po zatwierdzeniu transakcji), wynik jest nieznany: numer zostaje zarezerwowany, a odpowiedź
-to `500` bez `saved`, z komunikatem „the outcome is unknown” i numerem w `errors` (`number: FS 2024/06/24 (kept)`).
-Przed ponowieniem sprawdź `GET /api/documents/by-number/{numer}` (`/` jako `%2F`); bez zarezerwowanego numeru — listę
-dokumentów. Wcześniej FS i PA z komunikatami walidacji po wyjątku dostawały `400`; teraz każdy wyjątek z `Zapisz()` to `500`.
+`customer-order` i `purchase-invoice` (`reserveNumber`). Numer zarezerwowany wraca do serii (`ZwolnijNumer`), gdy dokument
+na pewno nie został zapisany: odmowa przed `Zapisz()` albo `Zapisz()` zwróciło `false` (`400`). Gdy `Zapisz()` rzuci
+wyjątek (np. timeout SQL), most od razu czyta bazę na świeżo, trzema zapytaniami: dokument z tym pełnym numerem
+(`NumerWewnetrzny.PelnaSygnatura`), tym samym symbolem i oddziałem; wiersz o identyfikatorze, który dokument dostał w
+pamięci podczas zapisu; dokument z tym samym licznikiem numeracji i numerem kolejnym (`NumerWewnetrzny.IdLicznika`,
+`Numer`, rozszerzenie), niezależnie od tego, jak numer jest zapisany tekstem. Każdy z wyników to `500`:
+
+- jest jeden — `saved: true`, „saved, not as confirmed”, w `errors` najpierw `documentId: 120731 (FS 2024/06/24)`. Dokument
+  jest zapisany: sprawdź go `GET /api/documents/{id}`, nie wysyłaj żądania ponownie;
+- nie ma żadnego i wszystkie trzy zapytania się wykonały — `saved: false`, numer wrócił do serii
+  (`number: ... (given back)`), ponowienie jest bezpieczne. Gdy oddanie numeru się nie uda: `saved: false` i
+  `number: ... (still reserved)` — nic nie zapisano, ale numer jest zajęty (odzyskanie niżej);
+- w każdym innym przypadku wynik jest nieznany: bez `saved`, numer zostaje (`number: ... (kept)`). Tak jest, gdy odczyt
+  bazy się nie udał, numer ma więcej niż jeden dokument, numeru nie zarezerwowano, oddział dokumentu jest nieznany albo
+  licznik lub numer kolejny nie dał się odczytać (wtedy brak dokumentu po tekście numeru nie jest dowodem). Odzyskanie
+  niżej; bez numeru sprawdź listę dokumentów.
+
+Rezerwacja to osobny, od razu zatwierdzony wiersz `Przedzialy` w bazie Nexo (`ZrodloNumerow.Zarezerwuj`), więc numer, który
+został zarezerwowany, a dokumentu z nim nie ma, Nexo odrzuca przy każdym ponowieniu („Żądany numer N jest już zajęty”).
+Wiersz należy do sesji aplikacji mostu: `Przedzialy.SesjaRezerwujaca` to klucz obcy do `mox.application_session`. Gdy
+sesja się kończy (`sp_application_session_stop` z `SqlApplicationSession.Dispose` albo czyszczenie wygasłych sesji),
+trigger `mox.tr_InsteadOfDeleteApplicationSession` kasuje jej niezatwierdzone rezerwacje. Zapis dokumentu zatwierdza
+rezerwację w swojej transakcji (`ZatwierdzRezerwacje` zeruje `SesjaRezerwujaca`), więc koniec sesji nigdy nie zwalnia
+numeru zapisanego dokumentu (odczyt IL/SQL SDK 62, nie sprawdzone na bazie). Most zamyka sesję (`Uchwyt.Dispose`) przy
+`POST /api/health/reconnect` i przy łagodnym zatrzymaniu.
+
+Ręczne odzyskanie, gdy most nie mógł rozstrzygnąć wyniku (wynik nieznany) albo oddanie numeru się nie udało:
+
+1. `GET /api/documents/by-number/{numer}` (`/` jako `%2F`). Jest dokument — zapisany, nie wysyłaj ponownie.
+2. Nie ma (`404`) — `POST /api/health/reconnect` kluczem tej firmy (rekonektuje tylko jej połączenie) albo łagodny restart
+   mostu. Nigdy `kill -9` ani twarde ubicie procesu: sesja zostaje wtedy do jej wygaśnięcia, a numer zajęty.
+3. Wyślij to samo żądanie z tym samym numerem.
+
+Wcześniej FS i PA z komunikatami walidacji po wyjątku dostawały `400`; każdy wyjątek z `Zapisz()` to `500`.
 
 ### Utworzenie paragonu
 
@@ -813,7 +850,9 @@ PUT /api/customer-orders/4567   { "deliveryMethodId": 5 }
 - `associated-by` — „Dokumenty skojarzone”, w których ten dokument jest skojarzony.
 
 Ten sam dokument może pojawić się raz w każdej relacji. Pusta lista oznacza dokument bez powiązań. Wcześniej pole
-zawsze było `null`.
+zawsze było `null`. Klucz z oddziałami nie widzi dokumentów spoza nich: brak dokumentu i dokument z innego oddziału dają
+ten sam `404`, a powiązany dokument z innego oddziału znika z listy (`message` mówi, ile ich pominięto). Korekta
+dokumentu z innego oddziału zachowuje `correction`, ale bez `originalDocumentId` i `originalDocumentNumber`.
 
 ### Powiązania pozycji dokumentu (`line-links`)
 
@@ -903,7 +942,9 @@ curl -H "Authorization: Bearer your-api-key" "http://localhost:5000/api/document
   i `lineBaseQuantity`; znikają też id magazynowe, które do niego prowadzą (`receiptId`, `receiptDate`, `lotId`,
   `lotNumber` wydania, gdy ukryta jest `sourceLine`; `receiptId` i `returnOfIssueId` zwrotu, gdy ukryta jest
   `returnLine`, bo dostawa zwrotu prowadzi przez `lot-trace` do dokumentu zwrotu). Pominięcie powiązania odpowiadałoby
-  „niezafakturowana” dla PZ zafakturowanej w innym oddziale.
+  „niezafakturowana” dla PZ zafakturowanej w innym oddziale. Dokument bez jednostki (`MiejsceWprowadzeniaId` puste) nie
+  należy do żadnego oddziału i każdy klucz widzi go w całości, jak w `GET /api/documents/{id}`; dokument z jednostką bez
+  symbolu zostaje ukryty.
 - Gdy Nexo ma dwa wiersze tam, gdzie model SDK ma jedno odwołanie (dwie pozycje automatyczne jednej pozycji, dwie
   poprzednie postacie korekty, dwie pozycje jednego przyjęcia partii), odpowiedź to `500` z komunikatem, który je
   wymienia. Most nie wybiera jednego.
@@ -933,7 +974,9 @@ tylko skojarzenie. Żaden z dokumentów nie jest otwierany do edycji, więc pozy
 - `applied` jest odczytywane z bazy po zapisie.
 - `GET /api/documents/{id}/associations` pokazuje dokumenty powiązane (`relationType: null`), realizujące
   (`realization`) i teraz także skojarzone w którąkolwiek stronę (`related`, raz na dokument, po tamtych). Wcześniej
-  skojarzenia zapisanego tym endpointem nie było na tej liście.
+  skojarzenia zapisanego tym endpointem nie było na tej liście. Lista jest cała albo wcale: gdy któregoś dokumentu albo
+  kolekcji nie da się odczytać, odpowiedź to `500` „Associations could not be read; nothing reliable to list.”, nigdy
+  krótsza lista z `200` (WolfFire usuwa powiązania, których nie ma w odpowiedzi `200`).
 - Starsza ścieżka `POST /api/documents/{id}/associate` z `{"targetDocumentId": 123}` zapisuje to samo skojarzenie
   (jak `apply: true`) i też odczytuje je z bazy; wcześniej dopisywała dokument do `DokumentyPowiazane` i zwracała sukces bez
   zapisu. Przyjmuje tylko `relationType: related` (domyślnie); `realization` i `correction` → `400`, bo te powiązania nexo
@@ -1686,13 +1729,58 @@ Trzy odczyty, które niczego nie zapisują ani nie rezerwują (wymagają klucza 
     ani nie uruchamia zdarzeń korekty), więc seria wynika z daty i magazynu, a `basis` to mówi.
   - Odpowiedź: `fullNumber`, `sequence` i `basis`.
 
+### Stan magazynu na koniec dnia, wszystkie karty (`stock-history`)
+
+`GET /api/inventory/stock-history?date=2025-12-31&warehouse=MG&onlyNonZero=true` (tylko odczyt): dla
+każdej karty magazynu stan na **koniec** dnia `date`, policzony z ruchu magazynowego tak, jak liczy go raport Nexo
+„Remanent na dzień”. Do porównania stanów na koniec roku z ILUO. `stock-at-date` odpowiada „ile można wydać”, nie
+„ile było na koniec dnia”. Tło, różnice wobec raportu i lista niezweryfikowanych: [docs/stock-history.md](docs/stock-history.md).
+
+- Reguła: przychody (`Przychody`, ze zwrotami i przyjęciami MM) z datą do końca dnia minus rozchody z nich, które są
+  wydaniem (`Rozchody` z `Wydanie`), z datą do końca dnia. Rezerwacje i dyspozycje (`Rozchody` bez `Wydanie`) się nie
+  liczą. Ruch, który Nexo trzyma jeszcze dla anulowanych dokumentów (`StatusDokumentu.Uniewazniony`), liczy się jak w
+  raporcie Nexo i jest wymieniony jako ostrzeżenie w `cancelledDocumentMovements` z ilościami na kartę
+  (`products[]`; oczekiwane zero).
+- Pozycja: `receivedQuantity`, `issuedQuantity`, `stockQuantity`, `receivedValue`, `issuedCost`, `stockValue`, `unit`,
+  `receiptRows`, `issueRows`. Ilości w jednostce magazynowej karty. Wartości w PLN kosztem dostawy na ten dzień
+  (ostatnia korekta kosztu do tego dnia albo koszt pierwotny, plus koszty dodatkowe), zaokrąglone do groszy.
+- Nagłówek: `movementsBefore` (granica: D + 1 dzień, 00:00), `dateField`, `rule`, `totals` (po wszystkich stronach),
+  `warnings` (godzina w datach ruchu, anulowane dokumenty, ujemne stany, przychody bez dostawy), `readAt`.
+- `productSymbol` zawęża do jednej karty (karta bez ruchu: zera), `page`/`pageSize` (domyślnie 1 i 20000, czyli cały
+  magazyn w jednym wywołaniu; każda strona liczy wszystko od nowa), `onlyNonZero`.
+- Jedno wywołanie trzyma wątek SDK mostu; każde zapytanie SQL działa pod limitem czasu polecenia z SDK (bez ustawienia
+  30 s z ADO.NET [unverified]); przekroczenie to 500. Wywołuj poza godzinami pracy, jedno naraz.
+- `groupBy=documentSymbol` (opcjonalnie `from=yyyy-MM-dd`, domyślnie od pierwszego ruchu): każda karta dostaje
+  `byDocumentSymbol[]` = przyjęte i wydane w okresie od `from` do końca `date` według symbolu dokumentu, którego pozycja
+  trzyma ruch (`Dokument.Symbol`: PZ, WZ, MMW przy wydaniu MM i MMP przy przyjęciu MM, KWZ…, dokładne napisy
+  [unverified]; `unknown`, gdy żadna albo gdy przychód z rozchodu nie ma `Zwrot`), oraz `periodReceivedQuantity`,
+  `periodIssuedQuantity` i `breakdownAddsUp` (false: rozbicie nie sumuje się do ruchu w okresie, nie używać).
+  `totals.byDocumentSymbol` sumuje tylko karty, których rozbicie się sumuje; pozostałe są w
+  `totals.unreliableByDocumentSymbol`, a `totals.breakdownAddsUp` mówi, czy takich nie ma. Stan liczy się zawsze od
+  pierwszego ruchu. Bez `groupBy` rozbicie i sumy okresu nie są liczone. Na koniec roku: `from` = 1 stycznia tego
+  roku; wywołanie z `groupBy` mierz osobno.
+- Klucz z `AllowedBranches` widzi magazyn, gdy ma oddział, który go używa (`Magazyn.JednostkiOrganizacyjne`), albo gdy
+  magazynu nie używa żadna jednostka (nie należy do żadnego oddziału, jak dokumenty w #126); inaczej 404 jak dla
+  nieistniejącego magazynu.
+- **Pierwsze użycie** (poza godzinami pracy, WolfFire i migrator stoją, jedno wywołanie naraz; 500 z limitu czasu =
+  stop, bez ponawiania):
+  1. dzisiejsza data, **cała lista** wobec `GET /api/inventory/stock?warehouseSymbol=MG&pageSize=20000&refresh=true`,
+     po `productId`; każda niewyjaśniona różnica = stop;
+  2. jeden koniec roku, **cała lista** wobec eksportu raportu Nexo „Remanent na dzień” (MG, według symbolu, towary na
+     magazynie, bez rezerwacji dostaw): ilość dokładnie, wartość do 0,01 zł na kartę (więcej = stop);
+  3. dopiero potem pozostałe lata.
+
+  Klucz z oddziałami: MG bez jednostki organizacyjnej czyta każdy klucz, MG z jednostkami tylko klucz z jedną z nich.
+  Pełny protokół w [docs/stock-history.md](docs/stock-history.md#pierwsze-użycie-protokół).
+
 ### Partie: kto wziął dostawę i zamiana dostawy na wydaniu
 
 - `GET /api/inventory/lot-trace?symbol=SYM&warehouse=MG` (tylko odczyt, SQL w transakcji wycofywanej na końcu): każdy
   przychód karty (`Przychody`) z dokumentem, który go przyjął, i każdym rozchodem (`Rozchody.PrzychodZrodlowy_Id`),
   który z niego wziął, z dokumentem wydania (przez `Wydania`) albo rezerwacji (przez `Rezerwacje`) i ilością, która
   została (`remaining`). Mówi, czemu dokument z datą wsteczną nie ma wolnego stanu: starą dostawę zabrał późniejszy
-  rozchód albo rezerwacja.
+  rozchód albo rezerwacja. Klucz z oddziałami widzi numer dokumentu tylko ze swoich oddziałów; inny dokument zostaje na
+  swoim miejscu z typem i ilościami, bez numeru („WZ in a branch this API key was not granted”), jak w `line-links`.
 - `POST /api/inventory/lot-swap` `{ "issueId": <Rozchody.Id>, "toReceiptId": <Przychody.Id>, "quantity": 2,
   "apply": false }`: przenosi część wydania na inną dostawę tej samej karty i magazynu przez egzekutor Nexo
   (`IMagazynier.Znajdz(Wydanie)`, `IWydanie.Wycofaj` z obecnej dostawy, `IWydanie.Zadysponuj` z nowej,

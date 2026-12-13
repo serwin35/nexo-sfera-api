@@ -1,4 +1,5 @@
 using System.Globalization;
+using InsERT.Moria.Dokumenty.Logistyka;
 using NexoSferaApi.Models.Requests;
 
 namespace NexoSferaApi.Helpers;
@@ -861,28 +862,58 @@ public static class PurchaseInvoiceFromReceiptsRules
     }
 
     /// <summary>
-    /// After the save: the documents Nexo says the invoice realizes (<c>Dokument.DokumentyRealizowane</c>, read back in
-    /// SQL), against the request. Each statement is <c>notKept</c> (500, saved, the id), as a line-level miss is: the
-    /// realized-PZ guard reads this link, so without it a retry would invoice the PZ again. Empty when they match.
+    /// A document the saved invoice realizes (<c>Dokument.DokumentyRealizowane</c>), with its type
+    /// (<c>Konfiguracja.TypDokumentu</c>) and symbol, read back in SQL; the type is null when it could not be read.
+    /// </summary>
+    public sealed record RealizedDocument(int Id, int? DocumentType, string? Symbol);
+
+    /// <summary>
+    /// After the save: the documents Nexo says the invoice realizes, against the request. <c>NotKept</c> (500, saved, the
+    /// id), as a line-level miss is: a requested PZ missing (the realized-PZ guard reads this link, so a retry would
+    /// invoice the PZ again), an extra receipt (PZ or KPZ by type) or an extra document whose type cannot be read (fail
+    /// closed). <c>Warnings</c>: an extra document of another type, such as the supplier order (ZD) behind a PZ.
     /// <paramref name="saved"/>: "Saved FZ 2023/01/2 (id 123)".
     /// </summary>
-    public static List<string> CheckSavedRealization(string saved, IReadOnlyCollection<int> requested, IReadOnlyCollection<int> realized)
+    public static (List<string> NotKept, List<string> Warnings) CheckSavedRealization(
+        string saved, IReadOnlyCollection<int> requested, IReadOnlyCollection<RealizedDocument> realized)
     {
-        var missing = requested.Except(realized).OrderBy(id => id).ToList();
-        var extra = realized.Except(requested).OrderBy(id => id).ToList();
+        var missing = requested.Except(realized.Select(r => r.Id)).OrderBy(id => id).ToList();
+        var extra = realized.Where(r => !requested.Contains(r.Id)).OrderBy(r => r.Id).ToList();
+        var receipts = extra.Where(r => IsReceiptType(r.DocumentType)).ToList();
+        var unknown = extra.Where(r => r.DocumentType == null).ToList();
+        var others = extra.Except(receipts).Except(unknown).ToList();
         var notKept = new List<string>();
+        var warnings = new List<string>();
         if (missing.Count > 0)
         {
             notKept.Add($"{saved}, but Nexo does not show it realizing receipt(s) {string.Join(", ", missing)} (DokumentyRealizowane).");
         }
 
-        if (extra.Count > 0)
+        if (receipts.Count > 0)
         {
-            notKept.Add($"{saved}, but Nexo shows it realizing document(s) {string.Join(", ", extra)} that were not requested (DokumentyRealizowane).");
+            notKept.Add($"{saved}, but Nexo shows it realizing receipt(s) {string.Join(", ", receipts.Select(r => r.Id))} that were not " +
+                        "requested (DokumentyRealizowane).");
         }
 
-        return notKept;
+        if (unknown.Count > 0)
+        {
+            notKept.Add($"{saved}, but Nexo shows it realizing document(s) {string.Join(", ", unknown.Select(r => r.Id))} of a type that " +
+                        "could not be read (DokumentyRealizowane).");
+        }
+
+        if (others.Count > 0)
+        {
+            warnings.Add($"{saved}; Nexo also shows it realizing document(s) " +
+                         $"{string.Join(", ", others.Select(r => $"{r.Id} ({r.Symbol ?? "?"})"))} that are not receipts " +
+                         "(DokumentyRealizowane), e.g. the supplier order behind a PZ; check it in Subiekt.");
+        }
+
+        return (notKept, warnings);
     }
+
+    /// <summary>A PZ or KPZ by document type (<c>TypDokumentu.PrzyjecieZewnetrzne</c>, <c>KorektaPrzyjeciaZewnetrznego</c>).</summary>
+    private static bool IsReceiptType(int? documentType) =>
+        documentType == (int)TypDokumentu.PrzyjecieZewnetrzne || documentType == (int)TypDokumentu.KorektaPrzyjeciaZewnetrznego;
 
     /// <summary>The <c>notKept</c> statement when the documents the saved invoice realizes cannot be read back.</summary>
     public static string DocumentLinksReadBackFailed(string saved, int documentId) =>
