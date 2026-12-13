@@ -1701,7 +1701,7 @@ każdej karty magazynu stan na **koniec** dnia `date`, policzony z ruchu magazyn
   1. dzisiejsza data, **cała lista** wobec `GET /api/inventory/stock?warehouseSymbol=MG&pageSize=20000&refresh=true`,
      po `productId`; każda niewyjaśniona różnica = stop;
   2. jeden koniec roku, **cała lista** wobec eksportu raportu Nexo „Remanent na dzień” (MG, według symbolu, towary na
-     magazynie, bez rezerwacji dostaw): ilość dokładnie, wartość do groszy;
+     magazynie, bez rezerwacji dostaw): ilość dokładnie, wartość do 0,01 zł na kartę (więcej = stop);
   3. dopiero potem pozostałe lata.
 
   Klucz z oddziałami: MG bez jednostki organizacyjnej czyta każdy klucz, MG z jednostkami tylko klucz z jedną z nich.

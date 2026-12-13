@@ -38,7 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the breakdown), sums in `GROUP BY`; no `dynamic`, nothing opened or saved. One call holds the SDK thread and each
   query runs under the SDK's SQL command timeout (ADO.NET's 30 s when unset, [unverified]); over it, a 500.
   Background, first-use protocol (off-hours, one call at a time; today's full list against `GET /api/inventory/stock`,
-  then one year-end's full list against Nexo's "Remanent na dzień" export) and the [unverified] list:
+  then one year-end's full list against Nexo's "Remanent na dzień" export, quantity exact and value within 0.01 zł
+  per product) and the [unverified] list:
   `docs/stock-history.md`.
 
 ### Fixed (2026-12-13) - gate-B follow-ups for FZ-from-PZ, purchase corrections, line links and number reservation

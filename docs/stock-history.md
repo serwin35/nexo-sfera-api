@@ -158,7 +158,7 @@ przychodu, `stockValue` = różnica przed zaokrągleniem, czyli stan × koszt ma
 (`Partia` albo `Przyjecie` puste) liczy się w ilości, a jego wartość to 0, jak w raporcie
 (`totals.receiptRowsWithoutDelivery` i ostrzeżenie). Wartości w PLN, na pozycji zaokrąglone do groszy (połówki od
 zera); sumy w `totals` zaokrąglone raz z dokładnej sumy, więc suma pozycji może się różnić o grosze. Wydruk raportu
-Nexo może zaokrąglać inaczej [unverified].
+Nexo może zaokrąglać inaczej [unverified]; przy porównaniu z nim tolerowane jest do 0,01 zł na kartę (protokół, krok 2).
 
 ## Oddziały (klucz z `AllowedBranches`)
 
@@ -211,7 +211,8 @@ Zanim użyjesz dat historycznych. Zasady każdego kroku:
    `receiptRowsWithTimeOfDay` / `issueRowsWithTimeOfDay`, rozstrzygają, czy daty ruchu niosą godzinę).
 2. **Jeden koniec roku, cała lista** wobec eksportu raportu Nexo „Remanent na dzień” (magazyn MG, według symbolu,
    towary na magazynie, bez rezerwacji dostaw) na ten sam dzień. Porównaj po symbolu wszystkie karty: **ilość
-   dokładnie, wartość do groszy**. Każda inna różnica: stop, zgłosić.
+   dokładnie; wartość z tolerancją do 0,01 zł na kartę** (skala `decimal` w SQL wobec raportu). Większa różnica
+   wartości albo jakakolwiek różnica ilości: stop, zgłosić.
 3. Rozbicie: `groupBy=documentSymbol&from=<1 stycznia>` dla dzisiejszej daty, osobnym wywołaniem i z osobnym
    pomiarem czasu. `totals.breakdownAddsUp` ma być `true` (`productsWithUnreliableBreakdown` 0); sprawdź, jakie symbole
    wyszły (zwłaszcza MMW / MMP i korekty) i ile wierszy jest w `unknown`. Dla jednej karty z MM porównaj z listą jej
