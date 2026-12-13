@@ -337,22 +337,20 @@ public static class DocumentSkojarzenie
             .ToList();
 
     /// <summary>
-    /// The <c>message</c> of <c>GET /api/documents/{id}/associations</c> when the associations could not be read: Nexo's own
-    /// links are still listed, the associated documents may be missing.
+    /// The 500 of <c>GET /api/documents/{id}/associations</c> when any part of the list cannot be read: nothing is listed.
     /// </summary>
-    public const string AssociationsUnreadable =
-        "The associated documents (dokumenty skojarzone) could not be read; the list may miss them.";
+    public const string AssociationsUnreadable = "Associations could not be read; nothing reliable to list.";
 
     /// <summary>
-    /// The <c>message</c> of <c>GET /api/documents/{id}/associations</c>: <paramref name="hidden"/>
-    /// (<see cref="DocumentReadScope.HiddenMessage"/>) and <see cref="AssociationsUnreadable"/> when
-    /// <paramref name="associationsUnreadable"/>, joined; null when neither applies.
+    /// <paramref name="listed"/> when every document in it was read with its id; else throws, so
+    /// <c>GET /api/documents/{id}/associations</c> answers 500 instead of a list that misses a document. WolfFire
+    /// (<c>SyncOrderLinksFromNexoJob</c>) takes a 200 as the complete list and deletes every link missing from it, and the
+    /// dynamic mapping reads an id it cannot read as 0.
     /// </summary>
-    public static string? ListMessage(string? hidden, bool associationsUnreadable)
-    {
-        var parts = new[] { hidden, associationsUnreadable ? AssociationsUnreadable : null }.OfType<string>().ToList();
-        return parts.Count == 0 ? null : string.Join(" ", parts);
-    }
+    public static List<DocumentListItemDto> WholeOrThrow(List<DocumentListItemDto> listed, string what) =>
+        listed.FirstOrDefault(d => d.Id <= 0) is null
+            ? listed
+            : throw new InvalidOperationException($"A document of the {what} could not be read (no id); nothing is listed.");
 
     /// <summary>
     /// <c>GET /api/documents/{id}/associations</c>: adds the associated documents (<paramref name="associated"/>) to the

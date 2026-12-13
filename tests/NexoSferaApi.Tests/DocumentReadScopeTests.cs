@@ -132,18 +132,25 @@ public sealed class DocumentReadScopeTests
     }
 
     [Fact]
-    public void TheAssociationsListSaysWhenItsAssociationsCouldNotBeRead()
+    public void TheAssociationsListIsWholeOrNotAnswered()
     {
-        Assert.Null(DocumentSkojarzenie.ListMessage(null, false));
-        Assert.Equal(DocumentSkojarzenie.AssociationsUnreadable, DocumentSkojarzenie.ListMessage(null, true));
-        Assert.Equal("1 linked document in a branch this API key was not granted is not listed. " + DocumentSkojarzenie.AssociationsUnreadable,
-            DocumentSkojarzenie.ListMessage(DocumentReadScope.HiddenMessage(1), true));
+        // A document read without its id (the dynamic mapping reads an unreadable id as 0) fails the list, so WolfFire,
+        // which deletes every link missing from a 200, never gets a shorter list.
+        var whole = new List<DocumentListItemDto> { new() { Id = 11 }, new() { Id = 12 } };
+        Assert.Same(whole, DocumentSkojarzenie.WholeOrThrow(whole, "related documents"));
+        var broken = new List<DocumentListItemDto> { new() { Id = 11 }, new() { Id = 0, Symbol = "NULL" } };
+        Assert.Contains("related documents", Assert.Throws<InvalidOperationException>(() => DocumentSkojarzenie.WholeOrThrow(broken, "related documents")).Message);
 
-        // The append is guarded: a failure to read the associations does not turn the whole list into a 500.
+        // Not a 200 on any read failure: nothing is skipped or swallowed inside the action, and its one catch answers 500.
         var body = ActionBody("Controllers/DocumentsController.cs", "GetDocumentAssociations(int id)");
-        var read = body.IndexOf("DocumentSkojarzenie.AssociatedDocuments(", StringComparison.Ordinal);
-        Assert.True(read > body.LastIndexOf("try", read, StringComparison.Ordinal) && body.LastIndexOf("try", read, StringComparison.Ordinal) > 0);
-        Assert.Contains("associationsUnreadable = true;", body);
+        Assert.DoesNotContain("SdkMember.Read(", body);
+        Assert.DoesNotContain("LogWarning", body);
+        Assert.Equal(1, Occurrences(body, "catch ("));
+        var handler = body[body.IndexOf("catch (", StringComparison.Ordinal)..];
+        Assert.Contains("StatusCode(500", handler);
+        Assert.Contains("DocumentSkojarzenie.AssociationsUnreadable", handler);
+        Assert.DoesNotContain("Ok(", handler);
+        Assert.Equal(3, Occurrences(body, "DocumentSkojarzenie.WholeOrThrow("));
     }
 
     [Fact]

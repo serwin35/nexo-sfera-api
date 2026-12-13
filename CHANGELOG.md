@@ -26,8 +26,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `GET /api/documents/{id}/line-links` follows the same rule: the document asked for and every linked document without a
   unit are read whole by a limited key (they were hidden, `accessible: false`, and the document asked for answered 404);
   a unit without a symbol stays closed.
-- `GET /api/documents/{id}/associations`: when the associations (`Skojarzenie`) cannot be read, Nexo's own links are still
-  listed, a warning is logged and `message` says the list may miss them (it was a 500 for the whole list).
+- `GET /api/documents/{id}/associations` is whole or not answered: a related or realizing document that cannot be
+  mapped, or one read without its id, answers 500 "Associations could not be read; nothing reliable to list." with the
+  cause in `errors` (it was logged and left out of a 200). WolfFire (`SyncOrderLinksFromNexoJob`) takes a 200 as the
+  complete list and deletes every link missing from it; after a 5xx it keeps the links and retries. A failure to read
+  the associations (`Skojarzenie`) answers the same 500, and a 500 now carries that message instead of "Error getting
+  document associations".
 
 ### Fixed (2026-12-13) - gate-B follow-ups for FZ-from-PZ, purchase corrections, line links and number reservation
 - Breaking for error handling: a reserved number is no longer given back when `Zapisz()` throws. `POST

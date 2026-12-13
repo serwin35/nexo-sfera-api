@@ -946,7 +946,9 @@ tylko skojarzenie. Żaden z dokumentów nie jest otwierany do edycji, więc pozy
 - `applied` jest odczytywane z bazy po zapisie.
 - `GET /api/documents/{id}/associations` pokazuje dokumenty powiązane (`relationType: null`), realizujące
   (`realization`) i teraz także skojarzone w którąkolwiek stronę (`related`, raz na dokument, po tamtych). Wcześniej
-  skojarzenia zapisanego tym endpointem nie było na tej liście.
+  skojarzenia zapisanego tym endpointem nie było na tej liście. Lista jest cała albo wcale: gdy któregoś dokumentu albo
+  kolekcji nie da się odczytać, odpowiedź to `500` „Associations could not be read; nothing reliable to list.”, nigdy
+  krótsza lista z `200` (WolfFire usuwa powiązania, których nie ma w odpowiedzi `200`).
 - Starsza ścieżka `POST /api/documents/{id}/associate` z `{"targetDocumentId": 123}` zapisuje to samo skojarzenie
   (jak `apply: true`) i też odczytuje je z bazy; wcześniej dopisywała dokument do `DokumentyPowiazane` i zwracała sukces bez
   zapisu. Przyjmuje tylko `relationType: related` (domyślnie); `realization` i `correction` → `400`, bo te powiązania nexo

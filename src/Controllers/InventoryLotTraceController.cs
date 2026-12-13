@@ -36,8 +36,10 @@ public class InventoryLotTraceController : ControllerBase
     /// One document of an aggregated list: full number, type symbol, unit symbol (<c>Dokumenty.MiejsceWprowadzeniaId</c>
     /// → <c>JednostkiOrganizacyjne.Symbol</c>) and whether it has a unit at all (<see cref="LotTrace.NoUnit"/> when
     /// <c>MiejsceWprowadzeniaId</c> is null, else "1"; a unit the join misses keeps "1" and an empty symbol, so it stays
-    /// closed), split by <see cref="LotTrace.FieldSeparator"/>; a document without a number is skipped by
-    /// <c>STRING_AGG</c>, as before. <c>nvarchar(max)</c>: no 8000-byte limit on the aggregate.
+    /// closed), split by <see cref="LotTrace.FieldSeparator"/>. Every document is listed, as before: the number column is
+    /// <c>NOT NULL</c> (default empty, gate-B review of #126), so one without a number gives an empty number field; a NULL
+    /// would leave the entry out, as the old <c>STRING_AGG</c> of the bare number did. <c>nvarchar(max)</c>: no 8000-byte
+    /// limit on the aggregate.
     /// </summary>
     private const string DocumentEntry =
         "CAST(d.NumerWewnetrzny_PelnaSygnatura + @fieldSeparator + ISNULL(d.Symbol, N'') + @fieldSeparator + ISNULL(jo.Symbol, N'')"

@@ -7751,14 +7751,17 @@ public class DocumentsController : ControllerBase
     /// <c>Skojarzenie</c>, <c>relationType: related</c>: what <c>POST {id}/associations</c> and <c>POST {id}/associate</c>
     /// write). Scoped to the API key's branches (<see cref="DocumentReadScope"/>): 404, one message for both, when there is
     /// no such document or it is in a branch the key was not granted; a listed document outside those branches is left
-    /// out, and <c>message</c> says how many were. A document without a unit belongs to no branch: every key reads it. When
-    /// the associations cannot be read, Nexo's own links are still listed and <c>message</c> says the list may miss them.
+    /// out, and <c>message</c> says how many were. A document without a unit belongs to no branch: every key reads it.
+    /// Whole or not at all: a 200 is the complete list (WolfFire's <c>SyncOrderLinksFromNexoJob</c> deletes every link
+    /// missing from it), so a collection that cannot be loaded or a document that cannot be read answers 500
+    /// (<see cref="DocumentSkojarzenie.AssociationsUnreadable"/>), never a shorter list.
     /// </remarks>
     /// <param name="id">Document ID</param>
     /// <returns>List of associated documents</returns>
     [HttpGet("{id}/associations")]
     [ProducesResponseType(typeof(ApiResponse<List<DocumentListItemDto>>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<List<DocumentListItemDto>>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<List<DocumentListItemDto>>), StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<ApiResponse<List<DocumentListItemDto>>>> GetDocumentAssociations(int id)
     {
         var grantedBranches = RequestBranch.Granted(User);
@@ -7775,57 +7778,33 @@ public class DocumentsController : ControllerBase
                     return (false, new List<DocumentListItemDto>(), null);
                 }
 
-                var linked = new List<DocumentListItemDto>();
-
-                // Get DokumentyPowiazane collection
-                foreach (var powiazany in SdkMember.Read(() => document.DokumentyPowiazane.ToList(), new List<InsERT.Moria.ModelDanych.Dokument>()))
+                // Whole or not at all: WolfFire takes a 200 as the complete list and deletes every link missing from it, so
+                // nothing here is skipped. A collection that cannot be loaded, or a document read without its id, throws and
+                // the request answers 500.
+                // Nexo's own links: related documents (DokumentyPowiazane), then the documents realizing this one.
+                var linked = DocumentSkojarzenie.WholeOrThrow(document.DokumentyPowiazane.ToList()
+                    .Select(d => (DocumentListItemDto)MapToListItemDto(d))
+                    .ToList(), "related documents");
+                var realizing = DocumentSkojarzenie.WholeOrThrow(document.DokumentyRealizujace.ToList()
+                    .Select(d => (DocumentListItemDto)MapToListItemDto(d))
+                    .ToList(), "realizing documents");
+                foreach (var dto in realizing)
                 {
-                    try
-                    {
-                        linked.Add(MapToListItemDto(powiazany));
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(ex, "Could not map associated document");
-                    }
+                    dto.RelationType = "realization";
                 }
 
-                // Also check DokumentyRealizujace (documents that realize this one)
-                foreach (var realizujacy in SdkMember.Read(() => document.DokumentyRealizujace.ToList(), new List<InsERT.Moria.ModelDanych.Dokument>()))
-                {
-                    try
-                    {
-                        var dto = MapToListItemDto(realizujacy);
-                        dto.RelationType = "realization";
-                        linked.Add(dto);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(ex, "Could not map realizing document");
-                    }
-                }
+                linked.AddRange(realizing);
 
-                // Then the associations ("dokumenty skojarzone"), either way round, in the order they were made. If they cannot
-                // be read, Nexo's own links are still answered and the message says the list may miss them.
-                var associations = linked;
-                var associationsUnreadable = false;
-                try
-                {
-                    var associated = DocumentSkojarzenie.AssociatedDocuments(sfera, id)
-                        .Select(d => (DocumentListItemDto)MapToListItemDto(d))
-                        .ToList();
-                    associations = DocumentSkojarzenie.WithAssociated(linked, associated);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "Could not read the associations (Skojarzenie) of document {Id}", id);
-                    associationsUnreadable = true;
-                }
+                // Then the associations ("dokumenty skojarzone"), either way round, in the order they were made.
+                var associated = DocumentSkojarzenie.WholeOrThrow(DocumentSkojarzenie.AssociatedDocuments(sfera, id)
+                    .Select(d => (DocumentListItemDto)MapToListItemDto(d))
+                    .ToList(), "associated documents");
+                var associations = DocumentSkojarzenie.WithAssociated(linked, associated);
 
                 var (visible, hidden) = DocumentReadScope.Visible(associations, a => a.Id,
                     DocumentReadScope.Branches(sfera, associations.Select(a => a.Id), grantedBranches), grantedBranches);
                 FillBranchSymbols(sfera, visible);
-                return (true, visible, DocumentSkojarzenie.ListMessage(DocumentReadScope.HiddenMessage(hidden), associationsUnreadable));
+                return (true, visible, DocumentReadScope.HiddenMessage(hidden));
             });
 
             if (!result.Found)
@@ -7838,7 +7817,8 @@ public class DocumentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting document associations for {Id}", id);
-            return StatusCode(500, ApiResponse<List<DocumentListItemDto>>.Error("Error getting document associations", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<DocumentListItemDto>>.Error(
+                DocumentSkojarzenie.AssociationsUnreadable, new List<string> { ex.Message }));
         }
     }
 
