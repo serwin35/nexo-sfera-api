@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (2026-12-13) - document cancel and delete: gate-B follow-up of #123
+- Breaking: `POST /api/documents/{id}/cancel` and `DELETE /api/documents/{id}` are off unless `DocumentRemoval:Enabled`
+  is `true` (both 404, as on a bridge without them; capabilities omit `documentRemoval` and `documentRemovalFields`).
+  The template and development settings ship it `false`.
+- Breaking: an FS is no longer cancelled (400 "Issue a correction (KFS)"); capabilities list `cancel: [FZ, PZ, WZ]`.
+  The conditions for bringing it back are in `docs/BRIDGE-EDIT-CAPABILITIES.md` 3.4.
+- Any settlement or payment refuses cancel and delete (was: only settled or tied ones, non-deferred payments or ones
+  with a finance document); `validateOnly` says so.
+- The links read before cancel, delete and `PUT /api/documents/{id}/party`, and again on Nexo's copy, include automatic
+  WZ/PZ/KWZ/KPZ (`DokumentHandlowy.Automatyczne*`), the trade document of an automatic WZ/PZ (`DokumentZrodlowy`),
+  `DokumentyRW`, `DokumentyDS`, `PozycjaDlaKtorejDokumentZwiekszaKoszt`, `NotyKorygujace` and `OdbiorSprzedazy`; any
+  refuses (new relations in `linkedDocuments`: `automatic`, `automatic-of`, `warehouse-document`, `adds-cost-to`). An
+  FS/FZ with a stock effect of its own is refused.
+- Cancel of a PZ or WZ is refused unless the stock effect Nexo plans for the cancelled copy is `Brak`; `stockEffects` is
+  worded from that planned value. Removing a PZ in stock is refused when a product's free quantity
+  (`IMagazynier.IloscWolna` on its day and with no date) would fall below zero (`freeStock`).
+- The reason is kept: every save first appends an `attempt` line to an append-only JSON-lines audit log
+  (`DocumentRemoval:AuditLog`, default `%ProgramData%\NexoSferaApi\audit\document-removal.jsonl`), then the outcome;
+  no line, no save (500, `saved: false`). Cancel also appends "Unieważniono przez API … (klucz …): reason" to the notes
+  (`Uwagi`, `cancelNote`), read back after the save.
+- `saved` is stated on every answer of cancel, delete and `PUT /api/documents/{id}/party` (envelope and `data`): true
+  after `Zapisz()` succeeded (also with `notKept`), false for 400, 404, 409 and `validateOnly`, absent when `Zapisz()`
+  threw; model-binding 400s carry `saved: false` (`StatesSaved`). `data.saved` was false after a throw.
+- The `PATCH` refusal of a cancel status names the symbols `POST {id}/cancel` takes and that the bridge must enable it.
+- Once Nexo holds the document (`Znajdz`), its facts are read again in SQL and on Nexo's copy (KSeF status, settlements,
+  payments, stock taken from its deliveries, status, number, gross total); any change since the first read, or any
+  refusal true only now, refuses (a bank import settling a payment meanwhile).
 ### Fixed (2026-12-13) - resolve the outcome of a throwing `Zapisz()` instead of keeping the number
 - `POST /api/documents/sales-invoice` and `receipt` (`documentNumber`), `customer-order` and `purchase-invoice`
   (`reserveNumber`): when `Zapisz()` throws, the bridge now reads the database afresh for a document holding the reserved

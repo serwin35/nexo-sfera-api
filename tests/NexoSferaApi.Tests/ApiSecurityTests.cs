@@ -266,6 +266,7 @@ public sealed class ApiSecurityTests(NexoApiFactory factory) : IClassFixture<Nex
             AssertFlagDisabled(document.RootElement, "Diagnostics", "WriteEnabled");
             AssertFlagDisabled(document.RootElement, "Settings", "ConnectionWriteEnabled");
             AssertFlagDisabled(document.RootElement, "Swagger", "Enabled");
+            AssertFlagDisabled(document.RootElement, "DocumentRemoval", "Enabled");
 
             if (document.RootElement.TryGetProperty("ApiKeys", out var apiKeys)
                 && apiKeys.TryGetProperty("Keys", out var keys))
@@ -296,6 +297,26 @@ public sealed class ApiSecurityTests(NexoApiFactory factory) : IClassFixture<Nex
             AssertFlagDisabled(document.RootElement, "Diagnostics", "WriteEnabled");
             AssertFlagDisabled(document.RootElement, "Settings", "ConnectionWriteEnabled");
             AssertFlagDisabled(document.RootElement, "Swagger", "Enabled");
+            AssertFlagDisabled(document.RootElement, "DocumentRemoval", "Enabled");
+        }
+    }
+
+    [Fact]
+    public void DocumentRemovalEndpointsRequireTheirFlag()
+    {
+        var endpoints = GetControllerEndpoints().Where(candidate =>
+            (GetNormalizedPath(candidate) == "/api/documents/{id}/cancel"
+             && candidate.Metadata.GetMetadata<Microsoft.AspNetCore.Routing.IHttpMethodMetadata>()?.HttpMethods.Contains("POST") == true)
+            || (GetNormalizedPath(candidate) == "/api/documents/{id}"
+                && candidate.Metadata.GetMetadata<Microsoft.AspNetCore.Routing.IHttpMethodMetadata>()?.HttpMethods.Contains("DELETE") == true))
+            .ToList();
+
+        Assert.Equal(2, endpoints.Count);
+        foreach (var endpoint in endpoints)
+        {
+            var action = Assert.IsType<ControllerActionDescriptor>(endpoint.Metadata.GetMetadata<ControllerActionDescriptor>());
+            Assert.Contains(action.MethodInfo.GetCustomAttributes(true), attribute =>
+                attribute is ConfigurationFlagAttribute flag && flag.ConfigurationKey == "DocumentRemoval:Enabled");
         }
     }
 

@@ -73,6 +73,14 @@ public static class DocumentPartyWriter
         public DocumentPartyDto? Result { get; init; }
     }
 
+    /// <summary>
+    /// <c>saved</c> as the response states it: true once <c>Zapisz()</c> succeeded (also when the read-back finds the
+    /// change not kept), false when nothing was saved (400, 404, 409, <c>validateOnly</c>, a replay), null (absent) when
+    /// <c>Zapisz()</c> threw and the outcome is unknown.
+    /// </summary>
+    public static bool? SavedOf(Outcome outcome) =>
+        outcome.Status == Status.SaveFailed ? null : outcome.Result?.Saved ?? false;
+
     /// <summary>The settlement fields read in SQL, with what else the settlement is tied to.</summary>
     private static readonly Expression<Func<Rozrachunek, SettlementRow>> SettlementProjection = r => new SettlementRow
     {
@@ -475,6 +483,7 @@ public static class DocumentPartyWriter
         {
             // Not retried: a fiscal write whose outcome is unknown.
             logger.LogError(ex, "[DocumentParty] Zapisz() threw for document {Id} ({Role} {Before} -> {Target})", facts.Id, role, current, target);
+            result.Saved = null;
             var failed = new Outcome
             {
                 Status = Status.SaveFailed,
@@ -727,9 +736,14 @@ public static class DocumentPartyWriter
 
     /// <summary>
     /// Every document linked to <paramref name="id"/>, read in SQL: the document it was made with
-    /// (<c>DokumentPowiazany</c>), documents made with it, <c>DokumentyPowiazane</c>, realization both ways and
-    /// associations both ways. <see cref="Links.Count"/> counts them independently of the listing. Null when any of it
-    /// cannot be read.
+    /// (<c>DokumentPowiazany</c>), documents made with it, <c>DokumentyPowiazane</c>, realization both ways, associations
+    /// both ways, and what Nexo cascades over on cancel and delete: the automatic WZ/PZ/KWZ/KPZ of a trade document
+    /// (<c>DokumentHandlowy.AutomatyczneWZ</c>, <c>…PZ</c>, <c>…KWZ</c>, <c>…KPZ</c>) and the trade document of an automatic
+    /// WZ/PZ (<c>DokumentWZ.DokumentZrodlowy</c>, <c>DokumentPZ.DokumentZrodlowy</c>), its RW and DS documents
+    /// (<c>Dokument.DokumentyRW</c>, <c>DokumentyDS</c>), the line it adds cost to
+    /// (<c>PozycjaDlaKtorejDokumentZwiekszaKoszt</c>), correction notes (<c>DokumentHandlowy.NotyKorygujace</c>) and the
+    /// sale pickup (<c>OdbiorSprzedazy</c>). <see cref="Links.Count"/> counts them independently of the listing (notes and
+    /// the pickup are counted, not listed). Null when any of it cannot be read.
     /// </summary>
     internal static Links? ReadLinks(Uchwyt sfera, int id)
     {
@@ -746,9 +760,21 @@ public static class DocumentPartyWriter
                     RealizedBy = d.DokumentyRealizujace.Count(),
                     Associates = d.SkojarzeniaWKtorychGlowny.Count(),
                     AssociatedBy = d.SkojarzeniaWKtorychSkojarzony.Count(),
+                    WarehouseDocuments = d.DokumentyRW.Count() + d.DokumentyDS.Count(),
+                    CostLine = d.PozycjaDlaKtorejDokumentZwiekszaKoszt == null ? 0 : 1,
+                    SalePickup = d.OdbiorSprzedazy == null ? 0 : 1,
                 })
                 .FirstOrDefault() ?? throw new InvalidOperationException("the document is gone");
             var linkedFrom = documents.Count(d => d.DokumentPowiazany != null && d.DokumentPowiazany.Id == id);
+
+            // Members of the subtypes: zero when the document is not a trade document, WZ or PZ.
+            var trade = documents.OfType<DokumentHandlowy>().Where(d => d.Id == id);
+            var automatic = trade
+                .Select(d => d.AutomatyczneWZ.Count() + d.AutomatycznePZ.Count() + d.AutomatyczneKWZ.Count() + d.AutomatyczneKPZ.Count())
+                .FirstOrDefault();
+            var correctionNotes = trade.Select(d => d.NotyKorygujace.Count()).FirstOrDefault();
+            var tradeSource = documents.OfType<DokumentWZ>().Count(d => d.Id == id && d.DokumentZrodlowy != null)
+                              + documents.OfType<DokumentPZ>().Count(d => d.Id == id && d.DokumentZrodlowy != null);
 
             var listed = LinkRows(documents.Where(d => d.Id == id && d.DokumentPowiazany != null).Select(d => d.DokumentPowiazany), Rules.LinkedTo)
                 .Concat(LinkRows(documents.Where(d => d.DokumentPowiazany != null && d.DokumentPowiazany.Id == id), Rules.LinkedFrom))
@@ -759,12 +785,23 @@ public static class DocumentPartyWriter
                     .Where(s => s.SkojarzonyDokument != null).Select(s => s.SkojarzonyDokument), DocumentLinks.Associates))
                 .Concat(LinkRows(documents.Where(d => d.Id == id).SelectMany(d => d.SkojarzeniaWKtorychSkojarzony)
                     .Where(s => s.GlownyDokument != null).Select(s => s.GlownyDokument), DocumentLinks.AssociatedBy))
+                .Concat(LinkRows(trade.SelectMany(d => d.AutomatyczneWZ), Rules.Automatic))
+                .Concat(LinkRows(trade.SelectMany(d => d.AutomatycznePZ), Rules.Automatic))
+                .Concat(LinkRows(trade.SelectMany(d => d.AutomatyczneKWZ), Rules.Automatic))
+                .Concat(LinkRows(trade.SelectMany(d => d.AutomatyczneKPZ), Rules.Automatic))
+                .Concat(LinkRows(documents.OfType<DokumentWZ>().Where(d => d.Id == id && d.DokumentZrodlowy != null).Select(d => d.DokumentZrodlowy), Rules.AutomaticOf))
+                .Concat(LinkRows(documents.OfType<DokumentPZ>().Where(d => d.Id == id && d.DokumentZrodlowy != null).Select(d => d.DokumentZrodlowy), Rules.AutomaticOf))
+                .Concat(LinkRows(documents.Where(d => d.Id == id).SelectMany(d => d.DokumentyRW), Rules.WarehouseDocument))
+                .Concat(LinkRows(documents.Where(d => d.Id == id).SelectMany(d => d.DokumentyDS), Rules.WarehouseDocument))
+                .Concat(LinkRows(documents.Where(d => d.Id == id && d.PozycjaDlaKtorejDokumentZwiekszaKoszt != null)
+                    .Select(d => d.PozycjaDlaKtorejDokumentZwiekszaKoszt.Dokument), Rules.AddsCostTo))
                 .GroupBy(l => (l.Id, l.Relation))
                 .Select(g => g.First())
                 .OrderBy(l => l.Relation, StringComparer.Ordinal)
                 .ThenBy(l => l.Id)
                 .ToList();
-            var count = counts.LinkedTo + counts.Related + counts.Realizes + counts.RealizedBy + counts.Associates + counts.AssociatedBy + linkedFrom;
+            var count = counts.LinkedTo + counts.Related + counts.Realizes + counts.RealizedBy + counts.Associates + counts.AssociatedBy + linkedFrom
+                        + counts.WarehouseDocuments + counts.CostLine + counts.SalePickup + automatic + correctionNotes + tradeSource;
             return new Links(listed, count);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -780,7 +817,7 @@ public static class DocumentPartyWriter
             .Select(r => new Rules.LinkedDocument(r.Id, r.Symbol, r.Number, relation))
             .ToList();
 
-    /// <summary>Links on Nexo's opened copy; any, or a failure to read them, refuses.</summary>
+    /// <summary>Links on Nexo's opened copy, the same kinds <see cref="ReadLinks"/> counts; any, or a failure to read them, refuses.</summary>
     internal static List<string> CopyLinks(Dokument data, string name)
     {
         try
@@ -790,7 +827,19 @@ public static class DocumentPartyWriter
                         + data.DokumentyRealizowane.Count
                         + data.DokumentyRealizujace.Count
                         + data.SkojarzeniaWKtorychGlowny.Count
-                        + data.SkojarzeniaWKtorychSkojarzony.Count;
+                        + data.SkojarzeniaWKtorychSkojarzony.Count
+                        + data.DokumentyRW.Count
+                        + data.DokumentyDS.Count
+                        + (data.PozycjaDlaKtorejDokumentZwiekszaKoszt != null ? 1 : 0)
+                        + (data.OdbiorSprzedazy != null ? 1 : 0);
+            count += data switch
+            {
+                DokumentHandlowy trade => trade.AutomatyczneWZ.Count + trade.AutomatycznePZ.Count + trade.AutomatyczneKWZ.Count
+                                          + trade.AutomatyczneKPZ.Count + trade.NotyKorygujace.Count,
+                DokumentWZ issue => issue.DokumentZrodlowy != null ? 1 : 0,
+                DokumentPZ receipt => receipt.DokumentZrodlowy != null ? 1 : 0,
+                _ => 0,
+            };
             return count == 0
                 ? new List<string>()
                 : new List<string> { $"{name}: Nexo's copy of it has {count} linked document(s); nothing was saved." };
@@ -1298,6 +1347,9 @@ public static class DocumentPartyWriter
         public int RealizedBy { get; set; }
         public int Associates { get; set; }
         public int AssociatedBy { get; set; }
+        public int WarehouseDocuments { get; set; }
+        public int CostLine { get; set; }
+        public int SalePickup { get; set; }
     }
 
     private sealed class LinkRow

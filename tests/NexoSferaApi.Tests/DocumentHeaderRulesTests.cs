@@ -214,7 +214,9 @@ public sealed class DocumentHeaderRulesTests
         var cancel = Status(9, "Anulowany", SalesInvoiceType, true);
 
         var error = Assert.Single(Rules.CheckStatus(9, cancel, Status(4), SalesInvoiceType, "FS 2024/07/7"));
-        Assert.Contains("cancels the document (StatusDokumentu.Uniewazniony); PATCH does not cancel documents; use POST /api/documents/{id}/cancel.", error);
+        Assert.Contains("cancels the document (StatusDokumentu.Uniewazniony); PATCH does not cancel documents. POST " +
+                        "/api/documents/{id}/cancel cancels FZ, PZ, WZ where the bridge enables it (documentRemoval in GET " +
+                        "/api/documents/capabilities).", error);
     }
 
     [Fact]

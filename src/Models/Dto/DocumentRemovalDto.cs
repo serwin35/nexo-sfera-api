@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace NexoSferaApi.Models.Dto;
 
 /// <summary>Outcome of <c>POST /api/documents/{id}/cancel</c> and <c>DELETE /api/documents/{id}</c>.</summary>
@@ -13,11 +15,22 @@ public class DocumentRemovalDto
     /// <summary>true: checked only, nothing saved.</summary>
     public bool ValidateOnly { get; set; }
 
-    /// <summary>true once <c>Zapisz()</c> succeeded: the document is cancelled or deleted.</summary>
-    public bool Saved { get; set; }
+    /// <summary>
+    /// true once <c>Zapisz()</c> succeeded (also with 500 <c>notKept</c>: saved, but not as Nexo planned); false when
+    /// nothing was saved (every 400, 404, 409, <c>validateOnly</c>); absent when <c>Zapisz()</c> threw and the outcome is
+    /// unknown (read the document before retrying).
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Saved { get; set; } = false;
 
-    /// <summary>The reason the request gave, as logged.</summary>
+    /// <summary>The reason the request gave, as written to the audit log.</summary>
     public string? Reason { get; set; }
+
+    /// <summary>
+    /// Cancel: the line added to the document's notes (<c>Uwagi</c>) with the reason, read back after a save; with
+    /// <c>validateOnly</c> only on Nexo's discarded copy.
+    /// </summary>
+    public string? CancelNote { get; set; }
 
     /// <summary>The gross total after discounts (<c>Wartosc.BruttoPoRabacie</c>) before the change.</summary>
     public decimal? GrossTotal { get; set; }
@@ -48,8 +61,13 @@ public class DocumentRemovalDto
     /// <summary>What happens to its stock: deliveries, issues, reservations.</summary>
     public List<string> StockEffects { get; set; } = new();
 
-    /// <summary>The document's settlements (open ones only; a settled one refuses the request).</summary>
+    /// <summary>The document's settlements; in this version any settlement or payment refuses the request.</summary>
     public List<DocumentRemovalSettlementDto> Settlements { get; set; } = new();
+
+    /// <summary>
+    /// A receipt (PZ) in stock: the free quantity of each product its removal takes out; less free than taken out refuses.
+    /// </summary>
+    public List<DocumentRemovalFreeStockDto> FreeStock { get; set; } = new();
 
     /// <summary>Documents Nexo links to this one; any link refuses the request and is listed here.</summary>
     public List<RelatedDocumentDto> LinkedDocuments { get; set; } = new();
@@ -71,6 +89,23 @@ public class DocumentRemovalStatusDto
 
     /// <summary><c>StatusDokumentu.Uniewazniony</c>.</summary>
     public bool Cancels { get; set; }
+}
+
+/// <summary>The free quantity of one product a removed receipt takes out of one warehouse, base unit.</summary>
+public class DocumentRemovalFreeStockDto
+{
+    public int ProductId { get; set; }
+    public string? ProductSymbol { get; set; }
+    public string? WarehouseSymbol { get; set; }
+
+    /// <summary>What the removal takes out (the receipt's quantity in the base unit).</summary>
+    public decimal TakenOut { get; set; }
+
+    /// <summary><c>IMagazynier.IloscWolna</c> at the end of the receipt's day.</summary>
+    public decimal FreeOnDay { get; set; }
+
+    /// <summary><c>IMagazynier.IloscWolna</c> with no date.</summary>
+    public decimal FreeAnyDay { get; set; }
 }
 
 /// <summary>A settlement of the document (<c>Rozrachunek</c>).</summary>

@@ -22,15 +22,18 @@ public class DocumentsController : ControllerBase
     private readonly ISferaService _sferaService;
     private readonly ILogger<DocumentsController> _logger;
     private readonly StockValidationHelper _stockHelper;
+    private readonly IConfiguration _configuration;
 
     public DocumentsController(
         ISferaService sferaService,
         ILogger<DocumentsController> logger,
-        StockValidationHelper stockHelper)
+        StockValidationHelper stockHelper,
+        IConfiguration configuration)
     {
         _sferaService = sferaService;
         _logger = logger;
         _stockHelper = stockHelper;
+        _configuration = configuration;
     }
 
     /// <summary>
@@ -809,7 +812,8 @@ public class DocumentsController : ControllerBase
     /// contractor card (the first is the document's main contractor), and <c>documentPartyFields</c> lists its body fields;
     /// a bridge without them has no such endpoint (404). <c>documentRemoval</c> maps <c>cancel</c> and <c>delete</c> to the
     /// document symbols <c>POST {id}/cancel</c> and <c>DELETE {id}</c> take, and <c>documentRemovalFields</c> lists their
-    /// body fields; a bridge without them has neither endpoint.
+    /// body fields; both are listed only while <c>DocumentRemoval:Enabled</c> is true, and a bridge without them answers
+    /// 404 on both endpoints.
     /// <c>requestedPayment</c> lists the endpoints that add the payment the request asks for (<c>paymentMethodId</c>/
     /// <c>paymentMethod</c>, <c>isDeferredPayment</c>, <c>dueDate</c>/<c>dueDays</c>) instead of Nexo's default; a bridge
     /// without the entry gives every document Nexo's default payment.
@@ -836,13 +840,14 @@ public class DocumentsController : ControllerBase
     [HttpGet("capabilities")]
     public ActionResult<ApiResponse<DocumentCapabilitiesDto>> GetCapabilities()
     {
+        var removalEnabled = DocumentRemovalRules.Enabled(_configuration);
         return Ok(ApiResponse<DocumentCapabilitiesDto>.Ok(new DocumentCapabilitiesDto
         {
             ExplicitDocumentNumber = ExplicitDocumentNumber.SupportedEndpoints,
             DocumentPartyRoles = DocumentPartyRules.SupportedRoles,
             DocumentPartyFields = DocumentPartyRules.SupportedFields,
-            DocumentRemoval = DocumentRemovalRules.SupportedSymbols,
-            DocumentRemovalFields = DocumentRemovalRules.SupportedFields,
+            DocumentRemoval = removalEnabled ? DocumentRemovalRules.SupportedSymbols : null,
+            DocumentRemovalFields = removalEnabled ? DocumentRemovalRules.SupportedFields : null,
             InvoiceForm = InvoiceForm.SupportedEndpoints,
             GrossCalculation = SalesCalculation.SupportedEndpoints,
             StockIssue = InvoiceStockIssue.SupportedEndpoints,
@@ -7441,6 +7446,7 @@ public class DocumentsController : ControllerBase
     /// contractor data, the totals or a settlement's contractor or repayment account is not as planned (<c>notKept</c>).
     /// </remarks>
     [HttpPut("{id}/party")]
+    [StatesSaved]
     [ProducesResponseType(typeof(ApiResponse<DocumentPartyDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<DocumentPartyDto>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<DocumentPartyDto>), StatusCodes.Status404NotFound)]
@@ -7451,7 +7457,9 @@ public class DocumentsController : ControllerBase
         var invalid = DocumentPartyRules.CheckRequest(request);
         if (invalid.Count > 0)
         {
-            return BadRequest(ApiResponse<DocumentPartyDto>.Error("Invalid party change; nothing was saved", invalid));
+            var refused = ApiResponse<DocumentPartyDto>.Error("Invalid party change; nothing was saved", invalid);
+            refused.Saved = false;
+            return BadRequest(refused);
         }
 
         var grantedBranches = RequestBranch.Granted(User);
@@ -7464,9 +7472,11 @@ public class DocumentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "[DocumentParty] {Id}: failed", id);
-            return StatusCode(500, ApiResponse<DocumentPartyDto>.Error(request.ValidateOnly
+            var failed = ApiResponse<DocumentPartyDto>.Error(request.ValidateOnly
                 ? "Checking the party change failed; nothing was saved"
-                : $"Changing the party failed; read GET /api/documents/{id} before trying again"));
+                : $"Changing the party failed; read GET /api/documents/{id} before trying again");
+            failed.Saved = request.ValidateOnly ? false : null;
+            return StatusCode(500, failed);
         }
 
         if (outcome is null)
@@ -7480,6 +7490,7 @@ public class DocumentsController : ControllerBase
             Data = outcome.Result,
             Message = outcome.Message,
             Errors = outcome.Errors,
+            Saved = DocumentPartyWriter.SavedOf(outcome),
         };
         return outcome.Status switch
         {
@@ -7492,27 +7503,33 @@ public class DocumentsController : ControllerBase
     }
 
     /// <summary>
-    /// Cancels (unieważnia) a saved FS, FZ, PZ or WZ: Nexo gives it the cancel status of its type
-    /// (<c>StatusDokumentu.Uniewazniony</c>), withdraws its stock effect and reservations as that status says, and the
-    /// document keeps its number.
+    /// Cancels (unieważnia) a saved FZ, PZ or WZ: Nexo gives it the cancel status of its type
+    /// (<c>StatusDokumentu.Uniewazniony</c>), which must withdraw its stock effect (Brak), the reason goes to its notes
+    /// (<c>Uwagi</c>), and the document keeps its number. Off unless <c>DocumentRemoval:Enabled</c> is true (404).
     /// </summary>
     /// <remarks>
     /// Typed (<see cref="DocumentRemovalWriter"/>), in one <c>ExecuteWithLockAsync</c>: SQL facts, checks, the cancel
-    /// status set on Nexo's copy (Nexo's own status handlers), Nexo's validation (<c>MoznaZapisac</c>) and one
-    /// <c>Zapisz()</c>, then the read-back in SQL. <c>expectedNumber</c>, <c>expectedGrossTotal</c> and <c>reason</c> are
-    /// required to save; <c>statusId</c> only when Nexo has several cancel statuses for the type. Refused (400, every reason
-    /// at once, nothing saved): another symbol, cancelled already, a KSeF number, a KSeF status other than not generated,
-    /// paper or not sent, an unreadable one, an e-invoice (also deleted or linked), an offline invoice form, settled (fully
-    /// or in part) or a settlement tied to anything else, a payment that is not deferred or has a finance document, booked
-    /// or being booked, sent to the accounting office, a date in Nexo's locked period (Subiekt or accounting), an exported
-    /// JPK_V7 covering it, corrections, cost corrections, linked to any document either way or links that cannot be read
-    /// (listed in <c>linkedDocuments</c>), stock issued or reserved from its deliveries, no cancel status (or several and no
-    /// <c>statusId</c>), and whatever Nexo refuses. 409: <c>expectedNumber</c> (checked first) or <c>expectedGrossTotal</c>
-    /// does not match. 404, one message for both: no such document, or one in a branch the API key was not granted. 500:
-    /// <c>Zapisz()</c> threw (read the document before retrying), or the document was saved but its status, number or stock
-    /// effect is not as Nexo planned (<c>notKept</c>), or reading it back failed.
+    /// status and the cancel note set on Nexo's copy (Nexo's own status handlers), Nexo's validation
+    /// (<c>MoznaZapisac</c>), the attempt written to the bridge's audit log (<c>DocumentRemoval:AuditLog</c>; no line, no
+    /// save) and one <c>Zapisz()</c>, then the read-back in SQL and the outcome line. <c>expectedNumber</c>,
+    /// <c>expectedGrossTotal</c> and <c>reason</c> are required to save; <c>statusId</c> only when Nexo has several cancel
+    /// statuses for the type. Refused (400, every reason at once, nothing saved): another symbol (an FS is corrected with a
+    /// KFS), cancelled already, a KSeF number, a KSeF status other than not generated, paper or not sent, an unreadable
+    /// one, an e-invoice (also deleted or linked), an offline invoice form, any settlement or payment, booked or being
+    /// booked, sent to the accounting office, a date in Nexo's locked period (Subiekt or accounting), an exported JPK_V7
+    /// covering it, corrections, cost corrections, linked to any document either way (also automatic WZ/PZ, RW/DS, a cost
+    /// line, correction notes, a sale pickup) or links that cannot be read (listed in <c>linkedDocuments</c>), stock issued
+    /// or reserved from its deliveries, an invoice with a stock effect of its own, a receipt whose goods are no longer free
+    /// (<c>freeStock</c>), a cancel status whose stock effect is not Brak, notes too long for the cancel note, no cancel
+    /// status (or several and no <c>statusId</c>), and whatever Nexo refuses. 409: <c>expectedNumber</c> (checked first)
+    /// or <c>expectedGrossTotal</c> does not match. 404, one message for both: no such document, or one in a branch the API
+    /// key was not granted; also every request while the endpoint is off. 500: <c>Zapisz()</c> threw (<c>saved</c> absent:
+    /// read the document before retrying), the audit log could not be written (nothing saved), or the document was saved
+    /// but its status, number, stock effect or notes are not as planned (<c>notKept</c>), or reading it back failed.
     /// </remarks>
     [HttpPost("{id}/cancel")]
+    [ConfigurationFlag(DocumentRemovalRules.EnabledKey)]
+    [StatesSaved]
     [ProducesResponseType(typeof(ApiResponse<DocumentRemovalDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<DocumentRemovalDto>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<DocumentRemovalDto>), StatusCodes.Status404NotFound)]
@@ -7523,16 +7540,19 @@ public class DocumentsController : ControllerBase
 
     /// <summary>
     /// Deletes a saved FZ, PZ or WZ: Nexo removes it with its stock effect and gives its number back to the counter. An
-    /// issued FS is cancelled instead (<c>POST {id}/cancel</c>).
+    /// issued FS is corrected (KFS), never deleted. Off unless <c>DocumentRemoval:Enabled</c> is true (404).
     /// </summary>
     /// <remarks>
     /// The body is the same JSON as for cancel, without <c>statusId</c>. Typed (<see cref="DocumentRemovalWriter"/>):
     /// SQL facts and the same refusals as cancel, then Nexo's <c>MoznaUsunac</c> and <c>Delete()</c> on its copy
-    /// (<c>IPrzyjecieZewnetrzne.Usun(UsuwaniePlatnosci)</c>, <c>IWydanieZewnetrzne.Usun(UsuwaniePlatnosci)</c>, for an FZ
-    /// the business object's <c>Delete()</c>), <c>MoznaZapisac</c> and one <c>Zapisz()</c>; <c>validateOnly</c> stops before
-    /// the save. Read back in SQL: the document is gone. Status codes as for cancel.
+    /// (<c>IPrzyjecieZewnetrzne.Usun(UsuwaniePlatnosci)</c>, <c>IWydanieZewnetrzne.Usun(…)</c>, for an FZ
+    /// the business object's <c>Delete()</c>), <c>MoznaZapisac</c>, the attempt in the audit log (the reason lives only
+    /// there once the document is gone) and one <c>Zapisz()</c>; <c>validateOnly</c> stops before the audit and the save.
+    /// Read back in SQL: the document is gone. Status codes as for cancel.
     /// </remarks>
     [HttpDelete("{id}")]
+    [ConfigurationFlag(DocumentRemovalRules.EnabledKey)]
+    [StatesSaved]
     [ProducesResponseType(typeof(ApiResponse<DocumentRemovalDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<DocumentRemovalDto>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<DocumentRemovalDto>), StatusCodes.Status404NotFound)]
@@ -7547,23 +7567,28 @@ public class DocumentsController : ControllerBase
         var invalid = DocumentRemovalRules.CheckRequest(request, operation);
         if (invalid.Count > 0)
         {
-            return BadRequest(ApiResponse<DocumentRemovalDto>.Error($"Invalid document {verb}; nothing was saved", invalid));
+            var refused = ApiResponse<DocumentRemovalDto>.Error($"Invalid document {verb}; nothing was saved", invalid);
+            refused.Saved = false;
+            return BadRequest(refused);
         }
 
         var grantedBranches = RequestBranch.Granted(User);
+        var audit = new DocumentRemovalAudit.Context(DocumentRemovalAudit.PathFrom(_configuration), User.FindFirst("ApiKeyName")?.Value);
         DocumentRemovalWriter.Outcome outcome;
         try
         {
             outcome = await _sferaService.ExecuteWithLockAsync(() => operation == DocumentRemovalRules.Cancel
-                ? DocumentRemovalWriter.Cancel(_sferaService.GetSfera(), id, request, grantedBranches, _logger)
-                : DocumentRemovalWriter.Delete(_sferaService.GetSfera(), id, request, grantedBranches, _logger));
+                ? DocumentRemovalWriter.Cancel(_sferaService.GetSfera(), id, request, grantedBranches, audit, _logger)
+                : DocumentRemovalWriter.Delete(_sferaService.GetSfera(), id, request, grantedBranches, audit, _logger));
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "[DocumentRemoval] {Id} {Operation}: failed", id, operation);
-            return StatusCode(500, ApiResponse<DocumentRemovalDto>.Error(request.ValidateOnly
+            var failed = ApiResponse<DocumentRemovalDto>.Error(request.ValidateOnly
                 ? $"Checking the document {verb} failed; nothing was saved"
-                : $"The document {verb} failed; read GET /api/documents/{id} before trying again"));
+                : $"The document {verb} failed; read GET /api/documents/{id} before trying again");
+            failed.Saved = request.ValidateOnly ? false : null;
+            return StatusCode(500, failed);
         }
 
         if (outcome is null)
@@ -7577,6 +7602,7 @@ public class DocumentsController : ControllerBase
             Data = outcome.Result,
             Message = outcome.Message,
             Errors = outcome.Errors,
+            Saved = DocumentRemovalWriter.SavedOf(outcome),
         };
         return StatusCode(DocumentRemovalWriter.HttpStatusOf(outcome.Status), response);
     }

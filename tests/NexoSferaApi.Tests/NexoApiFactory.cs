@@ -20,6 +20,7 @@ public sealed class NexoApiFactory : WebApplicationFactory<Program>
     private readonly bool _diagnosticWritesEnabled;
     private readonly bool _swaggerEnabled;
     private readonly bool _connectionWritesEnabled;
+    private readonly bool _documentRemovalEnabled;
     private readonly string _environmentName;
 
     /// <summary>
@@ -36,12 +37,14 @@ public sealed class NexoApiFactory : WebApplicationFactory<Program>
         bool diagnosticWritesEnabled = false,
         bool swaggerEnabled = false,
         bool connectionWritesEnabled = false,
-        string environmentName = "Testing")
+        string environmentName = "Testing",
+        bool documentRemovalEnabled = false)
     {
         _diagnosticsEnabled = diagnosticsEnabled;
         _diagnosticWritesEnabled = diagnosticWritesEnabled;
         _swaggerEnabled = swaggerEnabled;
         _connectionWritesEnabled = connectionWritesEnabled;
+        _documentRemovalEnabled = documentRemovalEnabled;
         _environmentName = environmentName;
     }
 
@@ -72,6 +75,7 @@ public sealed class NexoApiFactory : WebApplicationFactory<Program>
                 ["Diagnostics:Enabled"] = _diagnosticsEnabled.ToString(),
                 ["Diagnostics:WriteEnabled"] = _diagnosticWritesEnabled.ToString(),
                 ["Settings:ConnectionWriteEnabled"] = _connectionWritesEnabled.ToString(),
+                ["DocumentRemoval:Enabled"] = _documentRemovalEnabled.ToString(),
                 ["Swagger:Enabled"] = _swaggerEnabled.ToString()
             });
         });

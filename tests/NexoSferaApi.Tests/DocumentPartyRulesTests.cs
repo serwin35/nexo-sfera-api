@@ -440,6 +440,31 @@ public sealed class DocumentPartyRulesTests
         Assert.Contains("it is linked to FS 15/12/2026 (id 120001, linked-to)", Assert.Single(Rules.CheckDocument(wz, Rules.Recipient, NoBranches)));
     }
 
+    [Theory]
+    [InlineData(Rules.Automatic)]
+    [InlineData(Rules.AutomaticOf)]
+    [InlineData(Rules.WarehouseDocument)]
+    [InlineData(Rules.AddsCostTo)]
+    public void TheLinksNexoCascadesOverRefuseAPartyChange(string relation)
+    {
+        // Gate B of #123 (M1): the shared link reader lists these too, and PUT party (#120) refuses them as any other link.
+        var fs = Fs(linked: new[] { new Rules.LinkedDocument(120005, "WZ", "WZ 41/12/2026", relation) }) with { LinkCount = 1 };
+        Assert.Contains(Rules.CheckDocument(fs, Rules.Buyer, NoBranches),
+            e => e.Contains($"it is linked to WZ 41/12/2026 (id 120005, {relation})", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void APartyChangeReadsTheSharedLinkReaders()
+    {
+        // The party writer counts every link ReadLinks counts (also the counted-only ones: correction notes, a sale pickup),
+        // and checks Nexo's copy with the same CopyLinks as cancel and delete.
+        var path = System.IO.Path.Combine(SourceRoot(), "Helpers", "DocumentPartyWriter.cs");
+        var code = File.ReadAllText(path);
+        Assert.Contains("var links = ReadLinks(sfera, id);", code);
+        Assert.Contains("LinkCount = links?.Count ?? 0,", code);
+        Assert.Contains("errors.AddRange(CopyLinks(data, name));", code);
+    }
+
     [Fact]
     public void AnExportedVatFileIsAWarning()
     {
@@ -940,6 +965,38 @@ public sealed class DocumentPartyRulesTests
     }
 
     // ---- The writer ----
+
+    /// <summary>
+    /// <c>saved</c> as the response states it: true once <c>Zapisz()</c> succeeded (also when the read-back then finds the
+    /// change not kept), false when nothing was saved (refusals, 404, 409, <c>validateOnly</c>, a replay), absent when
+    /// <c>Zapisz()</c> threw and the outcome is unknown.
+    /// </summary>
+    [Theory]
+    [InlineData(DocumentPartyWriter.Status.Ok, true, true)]
+    [InlineData(DocumentPartyWriter.Status.Ok, false, false)]
+    [InlineData(DocumentPartyWriter.Status.NotKept, true, true)]
+    [InlineData(DocumentPartyWriter.Status.NotKept, false, false)]
+    [InlineData(DocumentPartyWriter.Status.Refused, false, false)]
+    [InlineData(DocumentPartyWriter.Status.NotAsExpected, false, false)]
+    [InlineData(DocumentPartyWriter.Status.NotFound, null, false)]
+    [InlineData(DocumentPartyWriter.Status.SaveFailed, null, null)]
+    public void SavedIsStatedForEveryOutcome(DocumentPartyWriter.Status status, bool? savedOnResult, bool? expected)
+    {
+        var result = status == DocumentPartyWriter.Status.NotFound
+            ? null
+            : new NexoSferaApi.Models.Dto.DocumentPartyDto { Saved = savedOnResult };
+
+        Assert.Equal(expected, DocumentPartyWriter.SavedOf(new DocumentPartyWriter.Outcome { Status = status, Result = result }));
+    }
+
+    [Fact]
+    public void TheEndpointStatesSaved()
+    {
+        var method = typeof(NexoSferaApi.Controllers.DocumentsController).GetMethod(nameof(NexoSferaApi.Controllers.DocumentsController.ChangeDocumentParty))!;
+        Assert.Single(method.GetCustomAttributes(typeof(NexoSferaApi.Filters.StatesSavedAttribute), true));
+        var code = File.ReadAllText(System.IO.Path.Combine(SourceRoot(), "Controllers", "DocumentsController.cs"));
+        Assert.Contains("Saved = DocumentPartyWriter.SavedOf(outcome),", code);
+    }
 
     [Fact]
     public void TheWriterUsesNexosRefusingSettersAndNoDynamicCode()
