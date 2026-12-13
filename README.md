@@ -140,7 +140,7 @@ $env:ASPNETCORE_ENVIRONMENT="Development"; dotnet run --project src\NexoSferaApi
 
 ## 🔐 Autentykacja
 
-Każde żądanie API wymaga klucza API poza anonimowym `GET /api/health`. Swagger i przekierowanie `/` są domyślnie ukryte; po jawnym włączeniu `Swagger:Enabled` również wymagają klucza API. Diagnostyka jest domyślnie wyłączona przez `Diagnostics:Enabled`; endpointy diagnostyczne zmieniające stan wymagają dodatkowo `Diagnostics:WriteEnabled`. Zapis konfiguracji połączenia wymaga `Settings:ConnectionWriteEnabled`.
+Każde żądanie API wymaga klucza API poza anonimowym `GET /api/health`. Swagger i przekierowanie `/` są domyślnie ukryte; po jawnym włączeniu `Swagger:Enabled` również wymagają klucza API. Diagnostyka jest domyślnie wyłączona przez `Diagnostics:Enabled`; endpointy diagnostyczne zmieniające stan wymagają dodatkowo `Diagnostics:WriteEnabled`. Zapis konfiguracji połączenia wymaga `Settings:ConnectionWriteEnabled`. Unieważnianie i usuwanie dokumentów (`POST /api/documents/{id}/cancel`, `DELETE /api/documents/{id}`) wymaga `DocumentRemoval:Enabled`; dziennik audytu tych operacji trafia do `DocumentRemoval:AuditLog` (domyślnie `%ProgramData%\NexoSferaApi\audit\document-removal.jsonl`).
 
 Obsługiwane formy klucza API (w kolejności preferencji):
 
@@ -1198,16 +1198,25 @@ curl -X PUT http://localhost:5000/api/documents/120001/party \
 `POST /api/documents/{id}/cancel` unieważnia zapisany dokument: nexo nadaje mu status unieważniający jego typu
 (`StatusDokumentu.Uniewazniony`), cofa skutek magazynowy i rezerwacje tak, jak mówi ten status, a dokument **zachowuje
 numer**. `DELETE /api/documents/{id}` usuwa dokument razem ze skutkiem magazynowym, a nexo oddaje numer do licznika.
-Zawsze jeden dokument: dokument powiązany z czymkolwiek (FS↔WZ, FZ↔PZ, korekty, skojarzenia) jest odrzucany, nic nie jest
-unieważniane ani usuwane „przy okazji”.
+Zawsze jeden dokument: dokument powiązany z czymkolwiek (FS↔WZ, FZ↔PZ, dokumenty automatyczne, RW/DS, korekty, noty,
+skojarzenia) jest odrzucany, nic nie jest unieważniane ani usuwane „przy okazji”.
+
+**Domyślnie wyłączone.** Oba endpointy odpowiadają `404`, a `capabilities` ich nie wymienia, dopóki w ustawieniach mostu
+nie ma `"DocumentRemoval": { "Enabled": true }` (jak `Diagnostics:WriteEnabled`; to nie jest sekret). Produkcja zostaje
+wyłączona do pierwszego użycia według protokołu z `docs/BRIDGE-EDIT-CAPABILITIES.md` (3.4).
 
 | Dokument | `cancel` | `DELETE` |
 |---|---|---|
-| FS | tak (tylko przed KSeF) | **nie**: wystawiona faktura zostaje jako zapis VAT/JPK; unieważnij albo skoryguj |
+| FS | **nie**: wystaw korektę (KFS) | **nie**: wystawiona faktura zostaje jako zapis VAT/JPK; wystaw korektę (KFS) |
 | FZ | tak | tak |
-| PZ | tak | tak, gdy z jej dostaw nic nie wydano ani nie zarezerwowano |
-| WZ | tak | tak (towar wraca do partii) |
+| PZ | tak, gdy status unieważniający zdejmuje skutek magazynowy (`Brak`) | tak |
+| WZ | tak, gdy status unieważniający zdejmuje skutek magazynowy (`Brak`) | tak (towar wraca do partii) |
 | korekty, PA, ZW, inne | nie | nie |
+
+W tej wersji odmowa obejmuje każdy dokument z rozrachunkiem lub płatnością (także otwartą, odroczoną): co nexo z nimi
+robi przy unieważnieniu i usunięciu, nie jest jeszcze sprawdzone. W praktyce FZ prawie zawsze ma płatność, więc będzie
+odrzucana. PZ jest odrzucana także wtedy, gdy z jej dostaw coś wydano lub zarezerwowano albo gdy po jej usunięciu ilość
+wolna towaru spadłaby poniżej zera (rezerwacje ilościowe; `IMagazynier.IloscWolna`, lista w `freeStock`).
 
 ```bash
 # próba: nic nie zapisuje, pokazuje skutek magazynowy i los numeru
@@ -1225,26 +1234,37 @@ curl -X POST http://localhost:5000/api/documents/130001/cancel \
 
 - Body (JSON, także przy `DELETE`): `expectedNumber` i `expectedGrossTotal` (brutto po rabacie, do grosza) są wymagane do
   zapisu; inny numer albo inna kwota → `409` (numer sprawdzany najpierw). `reason` (3–500 znaków, jedna linia) wymagany do
-  zapisu, trafia do logu i odpowiedzi. `statusId` tylko przy `cancel`, gdy nexo ma kilka statusów unieważniających dla
-  typu (lista w odmowie). Nieznane pola → `400`.
-- Odmowa `400`, nic nie jest zapisane, wszystkie powody naraz: inny symbol; dokument już unieważniony; numer KSeF, status
-  KSeF inny niż `DoWyslaniaNieWygenerowano`, `NieDotyczy`, `NiePodlegaWysylce`, e-Faktura (także usunięta lub powiązana),
-  forma offline; rozrachunek rozliczony (całkiem lub częściowo) albo powiązany z czymkolwiek; płatność nieodroczona albo
-  z dokumentem finansowym; dokument w księgowaniu lub zaksięgowany (`StatusKsiegowy` 3–5) albo wysłany do biura
-  rachunkowego; którakolwiek data w okresie zablokowanym (Subiekt **lub** księgowość); wyeksportowany JPK_V7 obejmujący
-  FS/FZ; korekty, korekty kosztów; dokumenty powiązane w którąkolwiek stronę (lista w `linkedDocuments`); wydania lub
-  rezerwacje z dostaw dokumentu; brak statusu unieważniającego dla typu; każda odmowa nexo (`MoznaUsunac`,
-  `MoznaZapisac`). Nieczytelny którykolwiek z tych faktów → odmowa.
+  zapisu, trafia do dziennika audytu i odpowiedzi, a przy `cancel` także do uwag dokumentu (`Uwagi`: „Unieważniono przez
+  API rrrr-mm-dd gg:mm (klucz …): powód”, pole `cancelNote`). `statusId` tylko przy `cancel`, gdy nexo ma kilka statusów
+  unieważniających dla typu (lista w odmowie) albo trzeba wybrać ten ze skutkiem `Brak`. Nieznane pola → `400`.
+- Dziennik audytu: każdy zapis najpierw dopisuje linię JSON `attempt` do pliku `DocumentRemoval:AuditLog` (domyślnie
+  `%ProgramData%\NexoSferaApi\audit\document-removal.jsonl`, poza folderem aplikacji), potem wynik (`saved`, `notKept`,
+  `saveFailed`, `saveRefused`). Gdy linii `attempt` nie da się zapisać, nic nie jest zapisywane (`500`, `saved: false`).
+  Powód usuniętego dokumentu zostaje tylko tam.
+- Każda odpowiedź podaje `saved`: `true` po udanym `Zapisz()` (także przy `500` z `notKept`), `false` przy `400`, `404`,
+  `409` i `validateOnly`, brak pola, gdy `Zapisz()` rzucił wyjątek (stan nieznany, sprawdź dokument). Tak samo
+  `PUT /api/documents/{id}/party`.
+- Odmowa `400`, nic nie jest zapisane, wszystkie powody naraz: inny symbol (FS: „wystaw korektę (KFS)”); dokument już
+  unieważniony; numer KSeF, status KSeF inny niż `DoWyslaniaNieWygenerowano`, `NieDotyczy`, `NiePodlegaWysylce`, e-Faktura
+  (także usunięta lub powiązana), forma offline; jakikolwiek rozrachunek lub płatność; dokument w księgowaniu lub
+  zaksięgowany (`StatusKsiegowy` 3–5) albo wysłany do biura rachunkowego; którakolwiek data w okresie zablokowanym
+  (Subiekt **lub** księgowość); wyeksportowany JPK_V7 obejmujący FS/FZ; korekty, korekty kosztów; dokumenty powiązane w
+  którąkolwiek stronę, także automatyczne WZ/PZ/KWZ/KPZ, RW/DS, pozycja, której koszt dokument zwiększa, noty korygujące,
+  odbiór sprzedaży (lista w `linkedDocuments`); wydania lub rezerwacje z dostaw dokumentu; faktura z własnym skutkiem
+  magazynowym; PZ, której towar nie jest już wolny; status unieważniający, którego skutek magazynowy nie jest `Brak` (PZ,
+  WZ); uwagi, które nie pomieszczą notatki o unieważnieniu (4000 znaków); brak statusu unieważniającego dla typu; każda
+  odmowa nexo (`MoznaUsunac`, `MoznaZapisac`). Nieczytelny którykolwiek z tych faktów → odmowa.
 - `validateOnly: true` → `200`: nexo unieważnia albo usuwa dokument we własnej kopii, waliduje, a kopia jest porzucana.
-  Odpowiedź: `numberEffect` (numer zostaje albo wraca do licznika), `stockEffects`, `stockEffectBefore`/`stockEffectAfter`,
-  `statusAfter` (przy `cancel`), `settlements`, `nexoMessages`, `warnings`.
-- Po zapisie odczyt z bazy: `cancel` → status unieważniający, ten sam numer, skutek magazynowy jak zaplanował nexo;
-  `DELETE` → dokumentu nie ma. Coś innego → `500` z `notKept` i id dokumentu. Rozrachunek, który został po zapisie, daje
-  ostrzeżenie.
-- Pierwsze użycie: dokument testowy, najpierw `validateOnly`, człowiek czyta odpowiedź i sprawdza w Subiekcie, potem jeden
-  zapis i `GET` (`docs/BRIDGE-EDIT-CAPABILITIES.md`, 3.4).
-- Klient sprawdza `GET /api/documents/capabilities` → `documentRemoval`, `documentRemovalFields`. `PATCH` ze statusem
-  unieważniającym dalej odmawia i wskazuje ten endpoint.
+  Odpowiedź: `numberEffect` (numer zostaje albo wraca do licznika), `stockEffects` (opisane według skutku, który planuje
+  nexo), `stockEffectBefore`/`stockEffectAfter`, `statusAfter` i `cancelNote` (przy `cancel`), `freeStock`, `settlements`,
+  `nexoMessages`, `warnings`, `saved: false`. Nic nie trafia do dziennika audytu.
+- Po zapisie odczyt z bazy: `cancel` → status unieważniający, ten sam numer, skutek magazynowy jak zaplanował nexo,
+  notatka w uwagach; `DELETE` → dokumentu nie ma. Coś innego → `500` z `notKept` i id dokumentu.
+- Pierwsze użycie: włączenie flagi, sprawdzenie numeracji (próba `DELETE` ostatniej PZ w serii, potem następna PZ przez
+  ten sam proces musi dostać kolejny numer), dokument testowy, najpierw `validateOnly`, człowiek czyta odpowiedź i
+  sprawdza w Subiekcie, potem jeden zapis, `GET` i dziennik audytu (`docs/BRIDGE-EDIT-CAPABILITIES.md`, 3.4).
+- Klient sprawdza `GET /api/documents/capabilities` → `documentRemoval`, `documentRemovalFields` (brak = wyłączone).
+  `PATCH` ze statusem unieważniającym dalej odmawia i wskazuje ten endpoint oraz symbole, które przyjmuje.
 
 ### Faktura zakupu do PZ (`purchase-invoice/from-receipts`)
 

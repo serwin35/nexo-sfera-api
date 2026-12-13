@@ -941,6 +941,38 @@ public sealed class DocumentPartyRulesTests
 
     // ---- The writer ----
 
+    /// <summary>
+    /// <c>saved</c> as the response states it: true once <c>Zapisz()</c> succeeded (also when the read-back then finds the
+    /// change not kept), false when nothing was saved (refusals, 404, 409, <c>validateOnly</c>, a replay), absent when
+    /// <c>Zapisz()</c> threw and the outcome is unknown.
+    /// </summary>
+    [Theory]
+    [InlineData(DocumentPartyWriter.Status.Ok, true, true)]
+    [InlineData(DocumentPartyWriter.Status.Ok, false, false)]
+    [InlineData(DocumentPartyWriter.Status.NotKept, true, true)]
+    [InlineData(DocumentPartyWriter.Status.NotKept, false, false)]
+    [InlineData(DocumentPartyWriter.Status.Refused, false, false)]
+    [InlineData(DocumentPartyWriter.Status.NotAsExpected, false, false)]
+    [InlineData(DocumentPartyWriter.Status.NotFound, null, false)]
+    [InlineData(DocumentPartyWriter.Status.SaveFailed, null, null)]
+    public void SavedIsStatedForEveryOutcome(DocumentPartyWriter.Status status, bool? savedOnResult, bool? expected)
+    {
+        var result = status == DocumentPartyWriter.Status.NotFound
+            ? null
+            : new NexoSferaApi.Models.Dto.DocumentPartyDto { Saved = savedOnResult };
+
+        Assert.Equal(expected, DocumentPartyWriter.SavedOf(new DocumentPartyWriter.Outcome { Status = status, Result = result }));
+    }
+
+    [Fact]
+    public void TheEndpointStatesSaved()
+    {
+        var method = typeof(NexoSferaApi.Controllers.DocumentsController).GetMethod(nameof(NexoSferaApi.Controllers.DocumentsController.ChangeDocumentParty))!;
+        Assert.Single(method.GetCustomAttributes(typeof(NexoSferaApi.Filters.StatesSavedAttribute), true));
+        var code = File.ReadAllText(System.IO.Path.Combine(SourceRoot(), "Controllers", "DocumentsController.cs"));
+        Assert.Contains("Saved = DocumentPartyWriter.SavedOf(outcome),", code);
+    }
+
     [Fact]
     public void TheWriterUsesNexosRefusingSettersAndNoDynamicCode()
     {

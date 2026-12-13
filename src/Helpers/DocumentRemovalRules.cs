@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using Microsoft.Extensions.Configuration;
 using NexoSferaApi.Models.Requests;
 using Party = NexoSferaApi.Helpers.DocumentPartyRules;
 
@@ -28,18 +29,36 @@ namespace NexoSferaApi.Helpers;
 /// immediate payments go and call <c>Delete()</c> without saving. Nexo releases the number to its counter on delete
 /// (<c>DokumentPart.Deleting</c> → <c>ObslugaNumeracji.ObsluzUsuwanie</c> → <c>ZwolnijOryginalnyNumer</c>).
 /// </para>
+/// <para>
+/// Version 1 is deliberately narrow until first use shows the effects: off unless <see cref="EnabledKey"/> is true, no FS
+/// (KSeF, fiscal and linked-document effects of cancelling a sales invoice are not verified: a correction is issued
+/// instead), no document with a settlement or payment, no link Nexo would cascade over, a cancelled PZ/WZ only when the
+/// cancel status withdraws its stock effect, and no removal that leaves a product's free quantity below zero.
+/// </para>
 /// </remarks>
 public static class DocumentRemovalRules
 {
     public const string Cancel = "cancel";
     public const string Delete = "delete";
 
-    /// <summary>The symbols <c>POST {id}/cancel</c> takes.</summary>
-    public static readonly IReadOnlyList<string> CancelSymbols = new[] { "FS", "FZ", "PZ", "WZ" };
+    /// <summary>
+    /// The configuration flag that turns both endpoints on. Off (absent or false): they answer 404 and capabilities do not
+    /// list them.
+    /// </summary>
+    public const string EnabledKey = "DocumentRemoval:Enabled";
+
+    /// <summary>Whether <see cref="EnabledKey"/> is true.</summary>
+    public static bool Enabled(IConfiguration configuration) => configuration.GetValue<bool>(EnabledKey);
 
     /// <summary>
-    /// The symbols <c>DELETE {id}</c> takes. An issued sales invoice (FS) is cancelled, not deleted: its number is a
-    /// record for VAT and JPK.
+    /// The symbols <c>POST {id}/cancel</c> takes. Not FS in this version: what cancelling an issued sales invoice does to
+    /// KSeF, fiscal data and the documents linked to it is not verified, so a correction (KFS) is issued instead.
+    /// </summary>
+    public static readonly IReadOnlyList<string> CancelSymbols = new[] { "FZ", "PZ", "WZ" };
+
+    /// <summary>
+    /// The symbols <c>DELETE {id}</c> takes. An issued sales invoice (FS) is never deleted: its number is a record for VAT
+    /// and JPK.
     /// </summary>
     public static readonly IReadOnlyList<string> DeleteSymbols = new[] { "FZ", "PZ", "WZ" };
 
@@ -64,6 +83,12 @@ public static class DocumentRemovalRules
     /// <summary><c>DokumentDoKsiegowania.StatusWysylki</c> 2: sent to the accounting office.</summary>
     public const byte SentToOffice = 2;
 
+    /// <summary><c>SkutekMagazynowy.Brak</c>: no stock effect.</summary>
+    public const byte NoStockEffect = 0;
+
+    /// <summary>Length of <c>Dokument.Uwagi</c> (nvarchar(4000)), which takes the cancel note.</summary>
+    public const int MaxNotesLength = ShopSaleRules.MaxNotesLength;
+
     /// <summary><c>SkutekMagazynowy</c> values (InsERT.Moria.Dokumenty.Logistyka, SDK 62).</summary>
     public static string? StockEffectName(byte? value) => value switch
     {
@@ -87,6 +112,12 @@ public static class DocumentRemovalRules
     /// Dispositions on those lots (<c>Partia.Rozchody</c> without a <c>Wydanie</c>: reservations and the like).
     /// </param>
     public sealed record Stock(int ReceiptLines, int IssueLines, int Lots, int IssuedFromLots, int DispositionsOnLots);
+
+    /// <summary>
+    /// The free quantity of one product a removed receipt takes out of a warehouse, base unit: <c>IMagazynier.IloscWolna</c>
+    /// at the end of the receipt's day (<paramref name="FreeOnDay"/>) and with no date (<paramref name="FreeAnyDay"/>).
+    /// </summary>
+    public sealed record FreeStock(int ProductId, string? Product, string? Warehouse, decimal TakenOut, decimal FreeOnDay, decimal FreeAnyDay);
 
     /// <summary>The document's facts, read in SQL before anything is opened.</summary>
     public sealed record DocumentFacts(
@@ -142,6 +173,18 @@ public static class DocumentRemovalRules
 
         /// <summary>The JPK_V7 files could not be read; an FS or FZ is refused.</summary>
         public bool VatFilesUnreadable { get; init; }
+
+        /// <summary>
+        /// The free quantity of each product a receipt (PZ with a stock effect) takes out of stock when it goes; empty for
+        /// any other document.
+        /// </summary>
+        public IReadOnlyList<FreeStock> FreeStock { get; init; } = Array.Empty<FreeStock>();
+
+        /// <summary>The free quantity could not be read; the request is refused.</summary>
+        public bool FreeStockUnreadable { get; init; }
+
+        /// <summary>The receipt's day <see cref="FreeStock"/> was read at (<c>DataWprowadzenia</c>, the day received).</summary>
+        public DateTime? StockDay { get; init; }
     }
 
     /// <summary>True for <see cref="Cancel"/> and <see cref="Delete"/>.</summary>
@@ -242,8 +285,10 @@ public static class DocumentRemovalRules
 
         return (operation, symbol) switch
         {
-            (Delete, "FS") => $"{name}: an issued sales invoice is not deleted; its number is a record for VAT and JPK. Cancel " +
-                              $"it with POST /api/documents/{id}/cancel, or correct it.",
+            (Delete, "FS") => $"{name}: an issued sales invoice is not deleted; its number is a record for VAT and JPK. Issue a " +
+                              "correction (KFS).",
+            (Cancel, "FS") => $"{name}: this version does not cancel a sales invoice (KSeF, fiscal and linked-document effects " +
+                              "are not verified). Issue a correction (KFS).",
             (_, "KFS" or "KFZ" or "KWZ" or "KPZ") =>
                 $"{name}: corrections ({symbol}) are not {Done(operation)} by this endpoint in this version.",
             (_, "PA" or "ZW") => $"{name}: a receipt ({symbol}) is fiscal; it is not {Done(operation)} by this endpoint.",
@@ -308,7 +353,7 @@ public static class DocumentRemovalRules
         }
 
         CheckKsef(document, name, done, errors);
-        CheckSettlements(document, name, done, errors);
+        CheckSettlements(document, name, operation, errors);
 
         if (document.BookingStatus is byte status && DocumentDatesRules.LockingBookingStatuses.Contains(status))
         {
@@ -402,8 +447,11 @@ public static class DocumentRemovalRules
         : $"released: Nexo gives {number ?? "the number"} back to its counter (ObslugaNumeracji.ObsluzUsuwanie). Whether a " +
           "later document takes it or it stays a gap depends on the counter.";
 
-    /// <summary>What happens to the document's stock, from its facts and, for cancel, the stock effect Nexo plans.</summary>
-    public static List<string> StockEffects(string operation, Stock? stock, byte? before, byte? after)
+    /// <summary>
+    /// What happens to the document's stock, from its facts and, for cancel, the stock effect Nexo plans for the cancelled
+    /// copy (<paramref name="planned"/>; null: not read yet).
+    /// </summary>
+    public static List<string> StockEffects(string operation, Stock? stock, byte? before, byte? planned)
     {
         var effects = new List<string>();
         if (stock == null)
@@ -411,25 +459,73 @@ public static class DocumentRemovalRules
             return effects;
         }
 
+        var lots = $"{stock.ReceiptLines} line(s) with deliveries ({stock.Lots} lot(s))";
+        var issues = $"{stock.IssueLines} line(s) with issues";
+        if (operation == Delete)
+        {
+            if (stock.ReceiptLines > 0) effects.Add($"{lots} are deleted with the document.");
+            if (stock.IssueLines > 0) effects.Add($"{issues} give their goods back to the lots they were issued from.");
+            return effects;
+        }
+
+        var status = $"the cancel status's stock effect is {StockEffectName(planned)}.";
         if (stock.ReceiptLines > 0)
         {
-            effects.Add($"{stock.ReceiptLines} line(s) with deliveries ({stock.Lots} lot(s)) " +
-                        (operation == Delete ? "are deleted with the document." : "lose their stock with the cancelled document."));
+            effects.Add(planned switch
+            {
+                null => $"{lots}: what the cancel does to their stock is read from Nexo's copy (the cancel status's stock effect).",
+                NoStockEffect => $"{lots} lose their stock: {status}",
+                _ => $"{lots} keep their stock: {status}",
+            });
         }
 
         if (stock.IssueLines > 0)
         {
-            effects.Add($"{stock.IssueLines} line(s) with issues give their goods back to the lots they were issued from" +
-                        (operation == Delete ? "." : " when Nexo withdraws the stock effect."));
+            effects.Add(planned switch
+            {
+                null => $"{issues}: what the cancel does to their stock is read from Nexo's copy (the cancel status's stock effect).",
+                NoStockEffect => $"{issues} give their goods back to the lots they were issued from: {status}",
+                _ => $"{issues} keep their issue: {status}",
+            });
         }
 
-        if (operation == Cancel && before != after)
+        if (planned != null && before != planned)
         {
-            effects.Add($"Stock effect (SkutekMagazynowy) {StockEffectName(before) ?? "(none)"} → {StockEffectName(after) ?? "(none)"}.");
+            effects.Add($"Stock effect (SkutekMagazynowy) {StockEffectName(before) ?? "(none)"} → {StockEffectName(planned)}.");
         }
 
         return effects;
     }
+
+    /// <summary>
+    /// Null when the stock effect Nexo plans for the cancelled copy lets the cancel through: Brak (0) for a PZ or WZ, Brak
+    /// or none for an FZ. Anything else would leave the cancelled document moving or reserving stock.
+    /// </summary>
+    public static string? CheckPlannedStockEffect(string name, string? symbol, byte? planned)
+    {
+        var passes = planned == NoStockEffect || (planned == null && symbol is "FS" or "FZ");
+        return passes
+            ? null
+            : $"{name}: Nexo plans stock effect {StockEffectName(planned) ?? "(none)"} for it once cancelled; this version cancels " +
+              "it only when the cancel status withdraws its stock effect (Brak). Name a cancel status whose stock effect is " +
+              "Brak (statusId), or cancel it in Subiekt. Nothing was saved.";
+    }
+
+    /// <summary>The cancel note written to the document's notes (<c>Uwagi</c>), in Polish as Subiekt shows it.</summary>
+    public static string CancelNote(string reason, string? apiKey, DateTime at) =>
+        $"Unieważniono przez API {at.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)}" +
+        (string.IsNullOrWhiteSpace(apiKey) ? string.Empty : $" (klucz {apiKey.Trim()})") + $": {reason.Trim()}";
+
+    /// <summary>The notes with the cancel note on a line of its own after them.</summary>
+    public static string NotesWithCancelNote(string? notes, string note) =>
+        string.IsNullOrWhiteSpace(notes) ? note : $"{notes.TrimEnd()}\r\n{note}";
+
+    /// <summary>Null when the notes take the cancel note within <see cref="MaxNotesLength"/>; otherwise why not.</summary>
+    public static string? CheckNotes(string name, string? notes, string note) =>
+        NotesWithCancelNote(notes, note).Length <= MaxNotesLength
+            ? null
+            : $"{name}: its notes (Uwagi, {notes?.Length ?? 0} characters) cannot take the cancel note ({note.Length} characters) " +
+              $"within {MaxNotesLength} characters; shorten the notes in Subiekt or the reason. Nothing was saved.";
 
     /// <summary>
     /// Refusals of Nexo's copy as opened, before anything is changed on it: it must carry the number and gross total the
@@ -482,7 +578,7 @@ public static class DocumentRemovalRules
     /// </summary>
     public static List<string> NotKeptAfterCancel(
         string name, int chosen, string? numberBefore, byte? plannedStockEffect, Status? statusAfter, string? numberAfter,
-        byte? stockEffectAfter, bool exists)
+        byte? stockEffectAfter, bool exists, string? note = null, string? notesAfter = null)
     {
         var notKept = new List<string>();
         if (!exists)
@@ -506,6 +602,11 @@ public static class DocumentRemovalRules
         {
             notKept.Add($"{name}: its stock effect is {StockEffectName(stockEffectAfter) ?? "(none)"} after the save; Nexo planned " +
                         $"{StockEffectName(plannedStockEffect) ?? "(none)"}.");
+        }
+
+        if (note != null && (notesAfter == null || !notesAfter.Contains(note, StringComparison.Ordinal)))
+        {
+            notKept.Add($"{name}: its notes (Uwagi) do not hold the cancel note after the save (\"{note}\").");
         }
 
         return notKept;
@@ -590,42 +691,34 @@ public static class DocumentRemovalRules
         }
     }
 
-    private static void CheckSettlements(DocumentFacts document, string name, string done, List<string> errors)
+    /// <summary>
+    /// Version 1 refuses any settlement or payment, open or settled, deferred or not: what Nexo does with them on cancel
+    /// and delete is not verified (fail closed until first use shows it).
+    /// </summary>
+    private static void CheckSettlements(DocumentFacts document, string name, string operation, List<string> errors)
     {
         if (document.SettlementsUnreadable)
         {
-            errors.Add($"{name}: its settlements or payments could not be read, so it cannot be shown that nothing was paid; " +
+            errors.Add($"{name}: its settlements or payments could not be read, so it cannot be shown that it has none; " +
                        "nothing was changed.");
             return;
         }
 
-        foreach (var settlement in document.Settlements)
+        var why = $"this version {Does(operation)} only a document without settlements or payments, because what Nexo does " +
+                  "with them is not verified yet. Do it in Subiekt.";
+        if (document.Settlements.Count > 0)
         {
-            if (settlement.Entries > 0 || settlement.Remaining != settlement.Amount)
-            {
-                errors.Add($"{name}: settlement {settlement.Id} is settled (fully or in part: " +
-                           $"{Money(settlement.Amount - settlement.Remaining)} of {Money(settlement.Amount)}); a paid document is " +
-                           $"not {done}. Undo the settlement first.");
-            }
-
-            if (settlement.Attachments.Count > 0)
-            {
-                errors.Add($"{name}: settlement {settlement.Id} is tied to {string.Join(", ", settlement.Attachments)}; it is not " +
-                           $"{done}. Undo those first.");
-            }
+            errors.Add($"{name}: it has settlement(s) " +
+                       string.Join(", ", document.Settlements.Select(s => $"{s.Id} ({Money(s.Amount)}, {Money(s.Remaining)} open)")) +
+                       $"; {why}");
         }
 
-        foreach (var payment in document.Payments)
+        if (document.Payments.Count > 0)
         {
-            if (payment.Kind != DocumentDatesRules.Deferred)
-            {
-                errors.Add($"{name}: payment {payment.Id} is not deferred (RodzajPlatnosci {payment.Kind}); a paid or prepaid " +
-                           $"document is not {done}.");
-            }
-            else if (payment.HasCashFlow)
-            {
-                errors.Add($"{name}: payment {payment.Id} has a finance document (PrzeplywFinansowy); it is not {done}.");
-            }
+            errors.Add($"{name}: it has payment(s) " +
+                       string.Join(", ", document.Payments.Select(p =>
+                           $"{p.Id} (RodzajPlatnosci {p.Kind}, {Money(p.Amount)}{(p.HasCashFlow ? ", with a finance document" : string.Empty)})")) +
+                       $"; {why}");
         }
     }
 
@@ -689,13 +782,41 @@ public static class DocumentRemovalRules
                        $"GET /api/documents/{document.Id}/line-links lists them.");
         }
 
-        if (document.Symbol is "FS" or "FZ" && (stock.ReceiptLines > 0 || stock.IssueLines > 0))
+        if (document.Symbol is "FS" or "FZ")
         {
-            errors.Add($"{name}: {stock.ReceiptLines + stock.IssueLines} of its own line(s) move stock (Przyjecie or Wydanie); " +
-                       $"this version {Does(operation)} a trade document only when its stock moves " +
-                       "through linked WZ/PZ documents (which refuse) or not at all.");
+            if (stock.ReceiptLines > 0 || stock.IssueLines > 0)
+            {
+                errors.Add($"{name}: {stock.ReceiptLines + stock.IssueLines} of its own line(s) move stock (Przyjecie or Wydanie); " +
+                           $"this version {Does(operation)} a trade document only when its stock moves " +
+                           "through linked WZ/PZ documents (which refuse) or not at all.");
+            }
+
+            // Defense in depth behind the link count: an invoice that moves stock of its own, or through automatic
+            // documents the links missed, has a stock effect.
+            if (document.StockEffect is byte effect && effect != NoStockEffect)
+            {
+                errors.Add($"{name}: its own stock effect is {StockEffectName(effect)} (SkutekMagazynowy); this version {Does(operation)} " +
+                           "a trade document only without one (Brak).");
+            }
+        }
+
+        if (document.FreeStockUnreadable)
+        {
+            errors.Add($"{name}: the free quantity of its goods (IMagazynier.IloscWolna) could not be read, so it cannot be shown " +
+                       "that no quantity reservation would be left without stock; nothing was changed.");
+        }
+
+        foreach (var free in document.FreeStock.Where(f => f.TakenOut > Math.Min(f.FreeOnDay, f.FreeAnyDay)))
+        {
+            errors.Add($"{name}: it takes {Quantity(free.TakenOut)} of {free.Product ?? free.ProductId.ToString(CultureInfo.InvariantCulture)} " +
+                       $"out of {free.Warehouse ?? "the warehouse"}, but only {Quantity(Math.Min(free.FreeOnDay, free.FreeAnyDay))} is " +
+                       $"free (on {DocumentDatesRules.Day(document.StockDay)} {Quantity(free.FreeOnDay)}, any day {Quantity(free.FreeAnyDay)}); " +
+                       "the free quantity would fall below zero (quantity reservations or issues not taken from its lots), so it " +
+                       $"is not {done}.");
         }
     }
+
+    private static string Quantity(decimal quantity) => quantity.ToString("0.####", CultureInfo.InvariantCulture);
 
     private static string List(IEnumerable<Status> statuses) =>
         string.Join(", ", statuses.Select(s => $"{s.Id} '{s.Name}'"));

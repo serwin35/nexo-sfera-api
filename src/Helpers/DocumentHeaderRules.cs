@@ -236,7 +236,9 @@ public static class DocumentHeaderRules
 
         if (target.Cancels)
         {
-            errors.Add($"{label} cancels the document (StatusDokumentu.Uniewazniony); PATCH does not cancel documents; use POST /api/documents/{{id}}/cancel.");
+            errors.Add($"{label} cancels the document (StatusDokumentu.Uniewazniony); PATCH does not cancel documents. POST " +
+                       $"/api/documents/{{id}}/cancel cancels {string.Join(", ", DocumentRemovalRules.CancelSymbols)} where the bridge " +
+                       "enables it (documentRemoval in GET /api/documents/capabilities).");
         }
 
         if (current == null)

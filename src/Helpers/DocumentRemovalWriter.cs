@@ -1,4 +1,5 @@
 using InsERT.Moria.Dokumenty.Logistyka;
+using InsERT.Moria.EgzekutorMagazynowy;
 using InsERT.Moria.ModelDanych;
 using InsERT.Moria.Sfera;
 using InsERT.Mox.ObiektyBiznesowe;
@@ -17,8 +18,9 @@ namespace NexoSferaApi.Helpers;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Members, SDK 62.0.0.9537: <c>DokumentySprzedazy()</c>, <c>DokumentyZakupu()</c>, <c>PrzyjeciaZewnetrzne()</c>,
+/// Members, SDK 62.0.0.9537: <c>DokumentyZakupu()</c>, <c>PrzyjeciaZewnetrzne()</c>,
 /// <c>WydaniaZewnetrzne()</c> → <c>Znajdz(entity)</c> (each its own copy until <c>Zapisz()</c>);
+/// <c>IMagazynier.IloscWolna(DateTime?, Asortyment, Magazyn)</c> for the free quantity a removed receipt takes out;
 /// <c>StatusyDokumentow()</c>; <c>IObiektBiznesowy.MoznaUsunac</c>, <c>MoznaZapisac</c>, <c>Bledy</c>, <c>Zapisz()</c>;
 /// <c>IPrzyjecieZewnetrzne.Usun(UsuwaniePlatnosci)</c> and <c>IWydanieZewnetrzne.Usun(UsuwaniePlatnosci)</c> (Nexo's
 /// <c>Delete()</c> on the copy, no save [IL]); for an FZ, which has no such member, <c>InsERT.Mox.BusinessObjects
@@ -26,12 +28,15 @@ namespace NexoSferaApi.Helpers;
 /// <c>InsERT.Mox.BusinessObjects.CannotDeleteEntityException</c> carries Nexo's reason.
 /// </para>
 /// <para>
-/// Order: SQL facts and every refusal (branch, symbol, cancelled, KSeF and e-invoices, settlements, payments, booking,
-/// period lock, JPK_V7, corrections, cost corrections, linked documents, stock taken from its deliveries), then the
-/// document is opened and its links are checked again on Nexo's copy. Cancel: the cancel status is set on the copy and
-/// Nexo's own status handlers run; delete: Nexo's <c>MoznaUsunac</c>, then <c>Delete()</c> on the copy. Then Nexo's
-/// <c>MoznaZapisac</c>; <c>validateOnly</c> stops here and discards the copy. After the save the document is read back
-/// in SQL: gone, or cancelled with its number and the stock effect Nexo planned.
+/// Order: SQL facts and every refusal (branch, symbol, cancelled, KSeF and e-invoices, any settlement or payment,
+/// booking, period lock, JPK_V7, corrections, cost corrections, linked documents, stock taken from its deliveries, an
+/// invoice's own stock effect, free quantity a receipt would leave below zero), then the document is opened and its links
+/// are checked again on Nexo's copy. Cancel: the cancel status is set on the copy and Nexo's own status handlers run; the
+/// stock effect Nexo plans must be Brak; the cancel note goes to the notes (<c>Uwagi</c>). Delete: Nexo's
+/// <c>MoznaUsunac</c>, then <c>Delete()</c> on the copy. Then Nexo's <c>MoznaZapisac</c>; <c>validateOnly</c> stops here
+/// and discards the copy. Before <c>Zapisz()</c> the attempt is written to the audit log (<see cref="DocumentRemovalAudit"/>);
+/// no line, no save. After the save the document is read back in SQL: gone, or cancelled with its number, the stock effect
+/// Nexo planned and the cancel note; the outcome is written to the audit log.
 /// </para>
 /// <para>Must run on the SDK thread.</para>
 /// </remarks>
@@ -55,6 +60,9 @@ public static class DocumentRemovalWriter
 
         /// <summary>Saved, but Nexo did not do what it planned or reading it back failed (500).</summary>
         NotKept,
+
+        /// <summary>The audit log could not be written before the save, so nothing was saved (500).</summary>
+        AuditFailed,
     }
 
     /// <summary>
@@ -65,9 +73,17 @@ public static class DocumentRemovalWriter
         Status.Ok => StatusCodes.Status200OK,
         Status.NotFound => StatusCodes.Status404NotFound,
         Status.NotAsExpected => StatusCodes.Status409Conflict,
-        Status.SaveFailed or Status.NotKept => StatusCodes.Status500InternalServerError,
+        Status.SaveFailed or Status.NotKept or Status.AuditFailed => StatusCodes.Status500InternalServerError,
         _ => StatusCodes.Status400BadRequest,
     };
+
+    /// <summary>
+    /// <c>saved</c> as the response states it: true once <c>Zapisz()</c> succeeded (also when the read-back finds it not
+    /// as planned), false when nothing was saved (400, 404, 409, <c>validateOnly</c>, the audit log unwritable), null
+    /// (absent) when <c>Zapisz()</c> threw and the outcome is unknown.
+    /// </summary>
+    public static bool? SavedOf(Outcome outcome) =>
+        outcome.Status == Status.SaveFailed ? null : outcome.Result?.Saved ?? false;
 
     /// <summary>Result of <see cref="Cancel"/> and <see cref="Delete"/>.</summary>
     public sealed class Outcome
@@ -82,12 +98,16 @@ public static class DocumentRemovalWriter
     /// Cancels document <paramref name="id"/>; saves unless <c>validateOnly</c>. The request has passed
     /// <see cref="Rules.CheckRequest"/>. <paramref name="grantedBranches"/>: the API key's branches; empty: no limit.
     /// </summary>
-    public static Outcome Cancel(Uchwyt sfera, int id, DocumentRemovalRequest request, IReadOnlyCollection<string> grantedBranches, ILogger logger) =>
-        Run(sfera, id, Rules.Cancel, request, grantedBranches, logger);
+    public static Outcome Cancel(
+        Uchwyt sfera, int id, DocumentRemovalRequest request, IReadOnlyCollection<string> grantedBranches,
+        DocumentRemovalAudit.Context audit, ILogger logger) =>
+        Run(sfera, id, Rules.Cancel, request, grantedBranches, audit, logger);
 
     /// <summary>Deletes document <paramref name="id"/>; saves unless <c>validateOnly</c>. As <see cref="Cancel"/>.</summary>
-    public static Outcome Delete(Uchwyt sfera, int id, DocumentRemovalRequest request, IReadOnlyCollection<string> grantedBranches, ILogger logger) =>
-        Run(sfera, id, Rules.Delete, request, grantedBranches, logger);
+    public static Outcome Delete(
+        Uchwyt sfera, int id, DocumentRemovalRequest request, IReadOnlyCollection<string> grantedBranches,
+        DocumentRemovalAudit.Context audit, ILogger logger) =>
+        Run(sfera, id, Rules.Delete, request, grantedBranches, audit, logger);
 
     private static Outcome Run(
         Uchwyt sfera,
@@ -95,6 +115,7 @@ public static class DocumentRemovalWriter
         string operation,
         DocumentRemovalRequest request,
         IReadOnlyCollection<string> grantedBranches,
+        DocumentRemovalAudit.Context audit,
         ILogger logger)
     {
         var header = sfera.Dokumenty().Dane.Wszystkie()
@@ -177,7 +198,15 @@ public static class DocumentRemovalWriter
             return Refused($"{name} was not {done}", errors, result);
         }
 
-        result.StockEffects = Rules.StockEffects(operation, facts.StockFacts, facts.StockEffect, facts.StockEffect);
+        // For cancel the stock effect Nexo plans is read from its copy below; here it is not known yet.
+        result.StockEffects = Rules.StockEffects(operation, facts.StockFacts, facts.StockEffect, null);
+        result.FreeStock = facts.FreeStock
+            .Select(f => new DocumentRemovalFreeStockDto
+            {
+                ProductId = f.ProductId, ProductSymbol = f.Product, WarehouseSymbol = f.Warehouse, TakenOut = f.TakenOut,
+                FreeOnDay = f.FreeOnDay, FreeAnyDay = f.FreeAnyDay,
+            })
+            .ToList();
 
         Opened? opened;
         try
@@ -200,8 +229,8 @@ public static class DocumentRemovalWriter
         try
         {
             applied = operation == Rules.Cancel
-                ? ApplyCancel(sfera, opened, request, facts, cancelStatus!, result, name, logger)
-                : ApplyDelete(opened, request, facts, result, name, logger);
+                ? ApplyCancel(sfera, opened, request, facts, cancelStatus!, result, name, audit, logger)
+                : ApplyDelete(opened, request, facts, result, name, audit, logger);
         }
         finally
         {
@@ -218,9 +247,12 @@ public static class DocumentRemovalWriter
         logger.LogInformation(
             "[DocumentRemoval] Document {Id} ({Symbol} {Number}, gross {Gross}) {Done}; reason: {Reason}",
             id, symbol, facts.Number, Rules.Money(facts.GrossTotal), done, OneLine(result.Reason));
-        return operation == Rules.Cancel
-            ? SavedCancel(sfera, id, facts, cancelStatus!, applied.PlannedStockEffect, result, name, logger)
+        var outcome = operation == Rules.Cancel
+            ? SavedCancel(sfera, id, facts, cancelStatus!, applied.PlannedStockEffect, applied.Note, result, name, logger)
             : SavedDelete(sfera, id, facts, result, name, logger);
+        AuditAfter(audit, outcome.Status == Status.Ok ? DocumentRemovalAudit.Saved : DocumentRemovalAudit.NotKept, operation, facts,
+            cancelStatus?.Id, request, outcome.Message, result, logger);
+        return outcome;
     }
 
     /// <summary>Sets the cancel status on Nexo's copy, checks it and saves unless <c>validateOnly</c>.</summary>
@@ -232,6 +264,7 @@ public static class DocumentRemovalWriter
         Rules.Status chosen,
         DocumentRemovalDto result,
         string name,
+        DocumentRemovalAudit.Context audit,
         ILogger logger)
     {
         var data = opened.Data;
@@ -280,7 +313,7 @@ public static class DocumentRemovalWriter
         var planned = SdkMember.Read<StockEffectRead>(() => new StockEffectRead(data.SkutekMagazynowy, true), new StockEffectRead(null, false));
         result.StatusAfter = Map(statusOnCopy);
         result.StockEffectAfter = Rules.StockEffectName(planned.Value);
-        result.StockEffects = Rules.StockEffects(Rules.Cancel, facts.StockFacts, facts.StockEffect, planned.Value);
+        result.StockEffects = Rules.StockEffects(Rules.Cancel, facts.StockFacts, facts.StockEffect, planned.Readable ? planned.Value : null);
 
         errors.AddRange(Rules.CheckCancelledCopy(name, facts.Number, numberOnCopy, statusOnCopy, chosen.Id));
         if (!planned.Readable)
@@ -288,13 +321,49 @@ public static class DocumentRemovalWriter
             errors.Add($"{name}: the stock effect Nexo gives the cancelled copy (SkutekMagazynowy) could not be read, so it " +
                        "cannot be checked after the save; nothing was saved.");
         }
+        else if (Rules.CheckPlannedStockEffect(name, facts.Symbol, planned.Value) is { } effectError)
+        {
+            errors.Add(effectError);
+        }
+
+        // The reason goes to the notes, in the same save; with validateOnly only on the copy, which is discarded.
+        var note = Rules.CancelNote(result.Reason ?? "validateOnly", audit.ApiKey, DateTime.Now);
+        string? notesBefore;
+        try
+        {
+            notesBefore = data.Uwagi;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            notesBefore = null;
+            errors.Add($"{name}: its notes (Uwagi) could not be read on Nexo's copy ({ex.Message}); nothing was saved.");
+        }
+
+        if (Rules.CheckNotes(name, notesBefore, note) is { } notesError)
+        {
+            errors.Add(notesError);
+        }
 
         if (errors.Count > 0)
         {
             return Applied.Refusal(Refused($"{name} was not cancelled", errors, result));
         }
 
-        return Finish(opened, request, facts, result, name, Rules.Cancel, planned.Value, logger);
+        try
+        {
+            var notes = Rules.NotesWithCancelNote(notesBefore, note);
+            data.Uwagi = notes;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            var refusal = new List<string> { $"{name}: Nexo refused the cancel note in its notes (Uwagi): {ex.Message}" };
+            refusal.AddRange(SdkErrors.Of(opened.BusinessObject));
+            return Applied.Refusal(Refused($"{name} was not cancelled", refusal, result));
+        }
+
+        result.CancelNote = note;
+        var finished = Finish(opened, request, facts, result, name, Rules.Cancel, planned.Value, chosen.Id, audit, logger);
+        return finished with { Note = note };
     }
 
     /// <summary>Asks Nexo whether it deletes the copy, deletes it there, and saves unless <c>validateOnly</c>.</summary>
@@ -304,6 +373,7 @@ public static class DocumentRemovalWriter
         Rules.DocumentFacts facts,
         DocumentRemovalDto result,
         string name,
+        DocumentRemovalAudit.Context audit,
         ILogger logger)
     {
         var errors = PartyWriter.CopyLinks(opened.Data, name);
@@ -363,7 +433,7 @@ public static class DocumentRemovalWriter
             return Applied.Refusal(Refused($"{name} was not deleted", new List<string> { $"{name}: Nexo did not delete it: {ex.Message}" }, result));
         }
 
-        return Finish(opened, request, facts, result, name, Rules.Delete, null, logger);
+        return Finish(opened, request, facts, result, name, Rules.Delete, null, null, audit, logger);
     }
 
     /// <summary>The number and gross total on Nexo's copy as opened, against the facts.</summary>
@@ -381,6 +451,8 @@ public static class DocumentRemovalWriter
         string name,
         string operation,
         byte? plannedStockEffect,
+        int? statusId,
+        DocumentRemovalAudit.Context audit,
         ILogger logger)
     {
         var done = Rules.Done(operation);
@@ -415,6 +487,24 @@ public static class DocumentRemovalWriter
             });
         }
 
+        // No audit line, no save: the reason of a deleted document lives only there.
+        try
+        {
+            DocumentRemovalAudit.Append(audit.Path, AuditEntry(audit, DocumentRemovalAudit.Attempt, operation, facts, statusId, request, null));
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            logger.LogError(ex, "[DocumentRemoval] The audit log {Path} could not be written; document {Id} was not {Done}", audit.Path, facts.Id, done);
+            var unaudited = new Outcome
+            {
+                Status = Status.AuditFailed,
+                Message = $"{name} was not {done}: the bridge's audit log could not be written; nothing was saved",
+                Result = result,
+            };
+            unaudited.Errors.Add("The audit log (DocumentRemoval:AuditLog) could not be written; the details are in the bridge log.");
+            return Applied.Refusal(unaudited);
+        }
+
         bool saved;
         try
         {
@@ -424,6 +514,7 @@ public static class DocumentRemovalWriter
         {
             // Not retried: a fiscal write whose outcome is unknown.
             logger.LogError(ex, "[DocumentRemoval] Zapisz() threw for document {Id} ({Operation})", facts.Id, operation);
+            result.Saved = null;
             var failed = new Outcome
             {
                 Status = Status.SaveFailed,
@@ -431,6 +522,7 @@ public static class DocumentRemovalWriter
                 Result = result,
             };
             failed.Errors.Add("Zapisz() threw; the details are in the bridge log.");
+            AuditAfter(audit, DocumentRemovalAudit.SaveFailed, operation, facts, statusId, request, ex.Message, result, logger);
             return Applied.Refusal(failed);
         }
 
@@ -438,10 +530,33 @@ public static class DocumentRemovalWriter
         {
             var reasons = SdkErrors.Of(opened.BusinessObject);
             if (reasons.Count == 0) reasons.Add("Nexo refused the save without naming a reason.");
+            AuditAfter(audit, DocumentRemovalAudit.SaveRefused, operation, facts, statusId, request, string.Join(" | ", reasons), result, logger);
             return Applied.Refusal(Refused($"Nexo refused to save {name}; nothing was saved", reasons, result));
         }
 
         return new Applied(null, plannedStockEffect);
+    }
+
+    private static DocumentRemovalAudit.Entry AuditEntry(
+        DocumentRemovalAudit.Context audit, string @event, string operation, Rules.DocumentFacts facts, int? statusId,
+        DocumentRemovalRequest request, string? message) =>
+        new(DateTimeOffset.Now, @event, operation, facts.Id, facts.Symbol, facts.Number, facts.GrossTotal, statusId,
+            request.Reason?.Trim(), audit.ApiKey, message);
+
+    /// <summary>The outcome line after a save attempt; a failure to write it is logged and warned, never thrown.</summary>
+    private static void AuditAfter(
+        DocumentRemovalAudit.Context audit, string @event, string operation, Rules.DocumentFacts facts, int? statusId,
+        DocumentRemovalRequest request, string? message, DocumentRemovalDto result, ILogger logger)
+    {
+        try
+        {
+            DocumentRemovalAudit.Append(audit.Path, AuditEntry(audit, @event, operation, facts, statusId, request, message));
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            logger.LogError(ex, "[DocumentRemoval] The audit log {Path} could not take the {Event} line of document {Id}", audit.Path, @event, facts.Id);
+            result.Warnings.Add($"The outcome ({@event}) could not be written to the bridge's audit log; the attempt was. Details in the bridge log.");
+        }
     }
 
     /// <summary>Reads the cancelled document back in SQL. Anything that fails here still answers that it was saved.</summary>
@@ -451,6 +566,7 @@ public static class DocumentRemovalWriter
         Rules.DocumentFacts facts,
         Rules.Status chosen,
         byte? plannedStockEffect,
+        string? note,
         DocumentRemovalDto result,
         string name,
         ILogger logger)
@@ -467,13 +583,14 @@ public static class DocumentRemovalWriter
                     StatusTypes = d.StatusDokumentu == null ? 0 : d.StatusDokumentu.TypyDokumentow,
                     Cancels = d.StatusDokumentu != null && d.StatusDokumentu.Uniewazniony,
                     d.SkutekMagazynowy,
+                    Notes = d.Uwagi,
                 })
                 .FirstOrDefault();
             var statusAfter = row?.StatusId is int statusId ? new Rules.Status(statusId, row.StatusName, row.StatusTypes, row.Cancels) : null;
             result.StatusAfter = Map(statusAfter);
             result.StockEffectAfter = Rules.StockEffectName(row?.SkutekMagazynowy);
             result.NotKept = Rules.NotKeptAfterCancel(name, chosen.Id, facts.Number, plannedStockEffect, statusAfter, row?.Number,
-                row?.SkutekMagazynowy, row != null);
+                row?.SkutekMagazynowy, row != null, note, row?.Notes);
 
             var stockAfter = ReadStock(sfera, id);
             if (stockAfter != null)
@@ -635,6 +752,10 @@ public static class DocumentRemovalWriter
 
         var vatFiles = PartyWriter.ReadVatFiles(sfera, symbol, dates);
         var status = row.StatusId is int statusId ? new Rules.Status(statusId, row.StatusName, row.StatusTypes, row.Canceled) : null;
+
+        // A receipt in stock takes its goods out when it goes: they must still be free (quantity reservations).
+        var receiptInStock = symbol == "PZ" && row.StockEffect is byte effect && effect != Rules.NoStockEffect;
+        var freeStock = receiptInStock ? ReadFreeStock(sfera, entity, row.EntryDate) : new List<Rules.FreeStock>();
         return new Rules.DocumentFacts(
             row.Id, row.Symbol, row.Number, OrganizationUnits.Symbol(row.Branch), status, row.Gross, row.StockEffect, row.DocumentType,
             string.IsNullOrWhiteSpace(row.KsefNumber) ? null : row.KsefNumber, ksefStatus, row.ElectronicDocuments, settlements, payments,
@@ -651,7 +772,56 @@ public static class DocumentRemovalWriter
             SettlementsUnreadable = settlementsUnreadable,
             VatFiles = vatFiles ?? new List<string>(),
             VatFilesUnreadable = vatFiles == null,
+            FreeStock = freeStock ?? new List<Rules.FreeStock>(),
+            FreeStockUnreadable = freeStock == null,
+            StockDay = receiptInStock ? row.EntryDate.Date : null,
         };
+    }
+
+    /// <summary>
+    /// The free quantity of each stock product of the receipt, per warehouse, base unit, against what its removal takes out
+    /// (<c>IMagazynier.IloscWolna</c> at the end of <paramref name="day"/> and with no date, as purchase corrections read
+    /// it). Null when unreadable.
+    /// </summary>
+    private static List<Rules.FreeStock>? ReadFreeStock(Uchwyt sfera, Dokument? entity, DateTime day)
+    {
+        if (entity == null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var takenOut = new Dictionary<(int Product, int? Warehouse), (Asortyment Product, Magazyn? Warehouse, decimal Quantity)>();
+            foreach (var line in entity.Pozycje)
+            {
+                var product = line.AsortymentAktualny;
+                if (product == null || !SdkMember.Read(() => product.Rodzaj.StanyMagazynowe, true))
+                {
+                    continue;
+                }
+
+                var warehouse = line.Magazyn ?? entity.Magazyn;
+                var quantity = SdkMember.Read(() => line.IloscWJednostceBazowej, line.Ilosc);
+                var key = (product.Id, warehouse?.Id);
+                var sum = takenOut.TryGetValue(key, out var known) ? known.Quantity : 0m;
+                takenOut[key] = (product, warehouse, sum + quantity);
+            }
+
+            var magazynier = sfera.PodajObiektTypu<IMagazynier>();
+            var at = StockAtDate.EndOfDay(day);
+            return takenOut.Values
+                .Select(t => new Rules.FreeStock(t.Product.Id, t.Product.Symbol, t.Warehouse?.Symbol, t.Quantity,
+                    StockAtDate.Free(magazynier, at, t.Product, t.Warehouse),
+                    StockAtDate.Free(magazynier, null, t.Product, t.Warehouse)))
+                .OrderBy(f => f.Product, StringComparer.Ordinal)
+                .ThenBy(f => f.Warehouse, StringComparer.Ordinal)
+                .ToList();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return null;
+        }
     }
 
     /// <summary>
@@ -704,15 +874,6 @@ public static class DocumentRemovalWriter
     {
         switch (symbol)
         {
-            case "FS":
-            {
-                var all = sfera.DokumentySprzedazy();
-                var entity = all.Dane.Wszystkie().FirstOrDefault(d => d.Id == id);
-                if (entity == null) return null;
-                var document = all.Znajdz(entity);
-                return new Opened(document, document, document.Dane,
-                    () => throw new InvalidOperationException("an issued sales invoice is not deleted by this endpoint"));
-            }
             case "FZ":
             {
                 var all = sfera.DokumentyZakupu();
@@ -805,8 +966,11 @@ public static class DocumentRemovalWriter
         public void Dispose() => owner.Dispose();
     }
 
-    /// <summary>What an apply step ended with: an answer, or (null) the save, with the stock effect Nexo planned.</summary>
-    private sealed record Applied(Outcome? Answer, byte? PlannedStockEffect)
+    /// <summary>
+    /// What an apply step ended with: an answer, or (null) the save, with the stock effect Nexo planned and the cancel note
+    /// written to the notes.
+    /// </summary>
+    private sealed record Applied(Outcome? Answer, byte? PlannedStockEffect, string? Note = null)
     {
         public static Applied Refusal(Outcome answer) => new(answer, null);
     }

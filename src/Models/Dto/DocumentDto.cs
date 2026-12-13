@@ -498,14 +498,15 @@ public class DocumentCapabilitiesDto
 
     /// <summary>
     /// The document symbols <c>POST /api/documents/{id}/cancel</c> (<c>cancel</c>) and <c>DELETE /api/documents/{id}</c>
-    /// (<c>delete</c>) take, e.g. <c>cancel: [FS, FZ, PZ, WZ]</c>. A bridge without the entry has neither endpoint (404 or
-    /// 405).
+    /// (<c>delete</c>) take, e.g. <c>cancel: [FZ, PZ, WZ]</c>. Absent while the bridge has them off
+    /// (<c>DocumentRemoval:Enabled</c> not true): then both answer 404, as on a bridge without them.
     /// </summary>
-    public IReadOnlyDictionary<string, IReadOnlyList<string>> DocumentRemoval { get; set; } =
-        new Dictionary<string, IReadOnlyList<string>>();
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyDictionary<string, IReadOnlyList<string>>? DocumentRemoval { get; set; }
 
-    /// <summary>The body fields both endpoints apply (<c>statusId</c> only on cancel).</summary>
-    public IReadOnlyList<string> DocumentRemovalFields { get; set; } = Array.Empty<string>();
+    /// <summary>The body fields both endpoints apply (<c>statusId</c> only on cancel); absent while they are off.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? DocumentRemovalFields { get; set; }
 
     /// <summary>
     /// Endpoints, relative to <c>/api/documents</c>, that apply <c>invoiceForm</c> (paper / KSeF form of an invoice).

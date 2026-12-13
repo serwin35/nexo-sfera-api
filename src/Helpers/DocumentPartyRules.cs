@@ -81,6 +81,18 @@ public static class DocumentPartyRules
     /// <summary>A document whose <c>DokumentPowiazany</c> is this one (e.g. an FS's WZ).</summary>
     public const string LinkedFrom = "linked-from";
 
+    /// <summary>An automatic WZ/PZ/KWZ/KPZ of this trade document (<c>DokumentHandlowy.Automatyczne…</c>).</summary>
+    public const string Automatic = "automatic";
+
+    /// <summary>The trade document this automatic WZ/PZ was made by (<c>DokumentZrodlowy</c>).</summary>
+    public const string AutomaticOf = "automatic-of";
+
+    /// <summary>An RW or DS document of this one (<c>Dokument.DokumentyRW</c>, <c>DokumentyDS</c>).</summary>
+    public const string WarehouseDocument = "warehouse-document";
+
+    /// <summary>The document whose line this one adds cost to (<c>PozycjaDlaKtorejDokumentZwiekszaKoszt</c>).</summary>
+    public const string AddsCostTo = "adds-cost-to";
+
     /// <summary>
     /// The contractor cards a document's party fields name: <c>Podmiot</c>, <c>Odbiorca</c>, <c>NabywcaSprzedawca</c>
     /// (with <c>RolaInnegoPodmiotu</c>), <c>Dostawca</c>, <c>MojaFirma</c>, and the card of <c>Platnik</c> (a

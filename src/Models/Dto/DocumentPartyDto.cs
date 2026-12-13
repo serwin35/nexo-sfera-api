@@ -22,8 +22,12 @@ public class DocumentPartyDto
     /// <summary>false when the role already named <see cref="ContractorId"/>: nothing was changed.</summary>
     public bool Changed { get; set; }
 
-    /// <summary>true once <c>Zapisz()</c> succeeded.</summary>
-    public bool Saved { get; set; }
+    /// <summary>
+    /// true once <c>Zapisz()</c> succeeded (also with 500 <c>notKept</c>); false when nothing was saved (every 400, 404,
+    /// 409, <c>validateOnly</c>, a replay); absent when <c>Zapisz()</c> threw and the outcome is unknown.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Saved { get; set; } = false;
 
     /// <summary>Every party role of the document before the change.</summary>
     public List<DocumentPartyRoleDto> Before { get; set; } = new();
