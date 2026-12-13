@@ -337,7 +337,7 @@ public sealed class DocumentLineLinksRulesTests
         }
 
         var invoice = line.GetProperty("realizedBy")[0];
-        foreach (var name in new[] { "documentId", "number", "symbol", "lineId", "cancelled", "quantity", "lineBaseQuantity", "kind", "active", "accessible" })
+        foreach (var name in new[] { "documentId", "number", "symbol", "lineId", "cancelled", "purchaseInvoice", "quantity", "lineBaseQuantity", "kind", "active", "accessible" })
         {
             Assert.True(invoice.TryGetProperty(name, out _), $"realizedBy has no {name}");
         }
@@ -386,6 +386,28 @@ public sealed class DocumentLineLinksRulesTests
         Assert.False(line.SourceLine.Cancelled);
     }
 
+    [Theory]
+    [InlineData((int)TypDokumentu.DokumentZakupu, "VAT RR", true)]
+    [InlineData((int)TypDokumentu.DokumentZakupu, "FZ", true)]
+    [InlineData((int)TypDokumentu.KorektaDokumentuZakupu, "KFZ", true)]
+    [InlineData((int)TypDokumentu.FakturaWewnetrzna, "FZ", false)]
+    [InlineData((int)TypDokumentu.PrzyjecieZewnetrzne, "PZ", false)]
+    [InlineData(null, "FZ", null)]
+    public void ASourceLineIsAPurchaseInvoiceByItsDocumentTypeNotItsSymbol(int? documentType, string symbol, bool? purchaseInvoice)
+    {
+        // The invoiced rule must not hard-code FZ/KFZ: a VAT RR invoice (its own symbol) is a purchase document too, and
+        // a symbol a user renamed to "FZ" on another document type is not.
+        var pz = new Rules.DocumentFacts(32, "PZ", "PZ MG/2024/09/2", "DMs", 1);
+        var source = new Rules.LineRef(9105, 2829, symbol, $"{symbol} 2024/09/2", "DMs", false, documentType);
+
+        var visible = Assert.Single(Rules.Build(Page(new[] { Line(9006, 1) with { Source = source } }, document: pz), null, 1, 100, NoBranches).Lines);
+        var hidden = Assert.Single(Rules.Build(Page(new[] { Line(9006, 1) with { Source = source with { Branch = "IT" } } }, document: pz), null, 1, 100, OnlyDms).Lines);
+
+        Assert.Equal(purchaseInvoice, visible.SourceLine!.PurchaseInvoice);
+        Assert.Equal((purchaseInvoice, false, (int?)null), (hidden.SourceLine!.PurchaseInvoice, hidden.SourceLine.Accessible, hidden.SourceLine.DocumentId));
+        Assert.Equal(purchaseInvoice, Rules.IsPurchaseInvoice(documentType));
+    }
+
     [Fact]
     public void AReceiptLineListsTheReturnsOfItsLotSoGoodsBackInStockAreNotLost()
     {
@@ -402,7 +424,7 @@ public sealed class DocumentLineLinksRulesTests
             null, 1, 100, NoBranches);
 
         var deliveries = Assert.Single(result.Lines).DeliveriesIn;
-        Assert.Equal(new[] { 70004, 70010 }, deliveries.Select(d => d.ReceiptId));
+        Assert.Equal(new int?[] { 70004, 70010 }, deliveries.Select(d => d.ReceiptId));
         Assert.Equal((false, 0m), (deliveries[0].IsReturn, deliveries[0].Remaining));
         Assert.Equal((true, 1m, (int?)80001, (int?)9401), (deliveries[1].IsReturn, deliveries[1].Remaining, deliveries[1].ReturnOfIssueId, deliveries[1].ReturnLine!.LineId));
         Assert.Equal(1m, deliveries.Sum(d => d.Remaining));
@@ -436,9 +458,29 @@ public sealed class DocumentLineLinksRulesTests
         Assert.Null(taken.LotNumber);
         Assert.Equal("PZ", taken.SourceLine.Symbol);
 
+        // The return's own receipt id leads to the hidden KWZ (lot-trace names its document): withheld with the issue it returns.
         var back = Assert.Single(line.DeliveriesIn);
-        Assert.Equal((70010, 1m, 1m, false), (back.ReceiptId, back.Quantity, back.Remaining, back.ReturnLine!.Accessible));
+        Assert.Equal((1m, 1m, false), (back.Quantity, back.Remaining, back.ReturnLine!.Accessible));
+        Assert.Null(back.ReceiptId);
         Assert.Null(back.ReturnOfIssueId);
+        Assert.Equal((int?)60004, back.LotId);
+    }
+
+    [Fact]
+    public void AReturnWhoseLineIsVisibleOrIsThisLineKeepsItsReceiptId()
+    {
+        var visibleReturn = new Rules.LineRef(9401, 51, "KWZ", "KWZ MG/2024/09/1", "DMs");
+        var result = Rules.Build(
+            Page(
+                new[] { Line(9004, 4), Line(9401, 5, 1m, receives: false) with { Returns = true } },
+                deliveriesIn: new[]
+                {
+                    new Rules.DeliveryInFacts(9004, 70010, 60004, null, new DateTime(2024, 9, 2), "MG", 1m, 0m, true, 80001, visibleReturn),
+                    new Rules.DeliveryInFacts(9401, 70011, 60004, null, new DateTime(2024, 9, 2), "MG", 1m, 0m, true, 80001),
+                }),
+            null, 1, 100, OnlyDms);
+
+        Assert.Equal(new int?[] { 70010, 70011 }, result.Lines.SelectMany(l => l.DeliveriesIn).Select(d => d.ReceiptId));
     }
 
     [Fact]

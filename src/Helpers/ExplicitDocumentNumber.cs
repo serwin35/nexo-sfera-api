@@ -16,13 +16,17 @@ namespace NexoSferaApi.Helpers;
 /// <para>
 /// Fails loudly, never silently: the series must allow manual numbers (<see cref="IZrodloNumerow.MoznaNadacNumerRecznie"/>),
 /// <see cref="IObiektNumerowany.ZarezerwujNumer(int)"/> must not throw or warn, and the preview must show the requested
-/// number. A number that is reserved but not saved is given back (<see cref="IObiektNumerowany.ZwolnijNumer"/>) when the
-/// reservation is disposed, so a refused save leaves no hole and the number can be tried again.
+/// number. A number that is reserved but surely not saved is given back (<see cref="IObiektNumerowany.ZwolnijNumer"/>)
+/// when the reservation is disposed: on a refusal before <c>Zapisz()</c> or when <c>Zapisz()</c> returned false, so a
+/// refused save leaves no hole and the number can be tried again. When <c>Zapisz()</c> threw, the number is kept: the
+/// commit may have happened, and a number given back under a saved document could be given twice. The caller answers
+/// that as an unknown outcome (<see cref="SaveOutcomeUnknownException"/>).
 /// </para>
 /// <para>
 /// Usage: create one per document (<c>using var</c>) after the business object, call <see cref="Reserve"/> after the
-/// dates are set (the series follows the date), <see cref="CheckBeforeSave"/> last before <c>Zapisz()</c>, and
-/// <see cref="MarkSaved"/> once <c>Zapisz()</c> succeeded. Must run on the SDK thread.
+/// dates are set (the series follows the date), <see cref="CheckBeforeSave"/> last before <c>Zapisz()</c>,
+/// <see cref="MarkSaveAttempted"/> right before it, then <see cref="MarkSaved"/> once <c>Zapisz()</c> succeeded or
+/// <see cref="MarkNotSaved"/> when it returned false. Must run on the SDK thread.
 /// </para>
 /// </remarks>
 public sealed class ExplicitDocumentNumber : IDisposable
@@ -44,6 +48,7 @@ public sealed class ExplicitDocumentNumber : IDisposable
     private readonly string _tag;
     private IObiektNumerowany? _document;
     private bool _saved;
+    private bool _saveAttempted;
 
     public ExplicitDocumentNumber(ILogger logger, string tag)
     {
@@ -56,6 +61,12 @@ public sealed class ExplicitDocumentNumber : IDisposable
 
     /// <summary>The manual extension reserved with the number ("IT" in FS 2025/03/1/IT); null without one.</summary>
     public string? Extension { get; private set; }
+
+    /// <summary>
+    /// The full number Nexo showed for the reserved number right before the save ("FS 2024/06/24"), once
+    /// <see cref="CheckBeforeSave"/> accepted it; null before, or without a stated number.
+    /// </summary>
+    public string? NumberBeforeSave { get; private set; }
 
     /// <summary>
     /// True once a stated number is reserved. The save path must then refuse instead of trying saves without
@@ -249,6 +260,7 @@ public sealed class ExplicitDocumentNumber : IDisposable
             return $"{Field} {requested}: {extensionMismatch} before the save; nothing saved";
         }
 
+        NumberBeforeSave = string.IsNullOrWhiteSpace(preview) ? null : preview.Trim();
         return null;
     }
 
@@ -280,12 +292,28 @@ public sealed class ExplicitDocumentNumber : IDisposable
         }
     }
 
-    /// <summary>Gives the number back when it was reserved here and the document was not saved.</summary>
+    /// <summary>
+    /// Call right before <c>Zapisz()</c>: from here on the outcome may be unknown, so disposing keeps the number unless
+    /// <see cref="MarkNotSaved"/> says Nexo refused the save.
+    /// </summary>
+    public void MarkSaveAttempted() => _saveAttempted = true;
+
+    /// <summary>Call when <c>Zapisz()</c> returned false: nothing was saved, so disposing gives the number back.</summary>
+    public void MarkNotSaved() => _saveAttempted = false;
+
+    /// <summary>
+    /// Gives the number back when it was reserved here and the document was surely not saved: never saved and no
+    /// <c>Zapisz()</c> whose outcome is unknown (<see cref="MarkSaveAttempted"/> without <see cref="MarkNotSaved"/>).
+    /// </summary>
     public void Dispose()
     {
-        if (_document != null && !_saved)
+        if (_document != null && !_saved && !_saveAttempted)
         {
             TryRelease(_document, Number);
+        }
+        else if (_document != null && !_saved)
+        {
+            _logger.LogWarning("[{Tag}] Number {Number} kept: Zapisz() threw, so whether the document was saved is unknown", _tag, Number);
         }
 
         _document = null;
