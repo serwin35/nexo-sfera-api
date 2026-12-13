@@ -61,6 +61,50 @@ public sealed class CustomerUpdateContractTests(NexoApiFactory factory) : IClass
     }
 
     [Fact]
+    public async Task AMisspeltFieldOnCreateIsRefusedNotDropped()
+    {
+        var response = await Send(HttpMethod.Post, "/api/customers",
+            "{\"shortName\":\"Firma ABC\",\"validate_only\":true,\"address\":{\"city\":\"Łódź\",\"postalCode\":\"90-001\",\"flat\":\"2\"}}");
+        var json = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("validate_only: unknown field; POST /api/customers takes", json);
+        Assert.Contains("address.flat: unknown field; the address takes", json);
+        using var document = JsonDocument.Parse(json);
+        Assert.False(document.RootElement.GetProperty("saved").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData("POST", "/api/customers", "{\"shortName\":5}", "shortName: ")]
+    [InlineData("POST", "/api/customers", "{\"shortName\":\"Firma ABC\",\"nip\":\"12345678901234567890\"}", "nip: ")]
+    [InlineData("PUT", "/api/customers/77", "{\"paymentTermSales\":\"czternascie\"}", "paymentTermSales: ")]
+    public async Task ARequestTheModelRefusesStillStatesNothingWasSaved(string method, string path, string body, string field)
+    {
+        var response = await Send(new HttpMethod(method), path, body);
+        var json = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        using var document = JsonDocument.Parse(json);
+        var root = document.RootElement;
+        Assert.False(root.GetProperty("success").GetBoolean());
+        Assert.False(root.GetProperty("saved").GetBoolean());
+        Assert.Equal(NexoSferaApi.Filters.StatesSavedAttribute.InvalidRequestMessage, root.GetProperty("message").GetString());
+        Assert.Contains(Strings(root.GetProperty("errors")), error => error.StartsWith(field, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task OtherEndpointsKeepTheFrameworksValidationAnswer()
+    {
+        var response = await Send(HttpMethod.Post, "/api/documents/12/associations", "{\"documentId\":\"x\"}");
+        var json = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        using var document = JsonDocument.Parse(json);
+        Assert.True(document.RootElement.TryGetProperty("title", out _));
+        Assert.False(document.RootElement.TryGetProperty("saved", out _));
+    }
+
+    [Fact]
     public async Task UpdateRefusesAWrongAccountNumberBeforeNexo()
     {
         var response = await Send(HttpMethod.Put, "/api/customers/77",

@@ -176,6 +176,12 @@ public class OrdersController : ControllerBase
                 {
                     var podmioty = _sferaService.GetManager("Podmioty");
 
+                    // supplierId and supplierNIP of two different cards: refused (the id used to win silently).
+                    if (CustomerReader.IdNipMismatch(_sferaService.GetSfera(), request.SupplierId, request.SupplierNIP, "supplierNIP") is { } supplierMismatch)
+                    {
+                        return (success: false, dto: (SupplierOrderDto?)null, errors: (List<string>?)new List<string> { supplierMismatch }, id: 0, managerMissing: false);
+                    }
+
                     // Set supplier
                     if (request.SupplierId.HasValue && podmioty != null)
                     {
@@ -426,6 +432,12 @@ public class OrdersController : ControllerBase
                 using (var oferta = konfiguracja != null ? oferty.Utworz(konfiguracja) : oferty.Utworz())
                 {
                     var podmioty = _sferaService.GetManager("Podmioty");
+
+                    // customerId and customerNIP of two different cards: refused (the id used to win silently).
+                    if (CustomerReader.IdNipMismatch(_sferaService.GetSfera(), request.CustomerId, request.CustomerNIP, "customerNIP") is { } customerMismatch)
+                    {
+                        return (success: false, dto: (CommercialOfferDto?)null, errors: (List<string>?)new List<string> { customerMismatch }, managerMissing: false);
+                    }
 
                     // Set customer
                     if (request.CustomerId.HasValue && podmioty != null)

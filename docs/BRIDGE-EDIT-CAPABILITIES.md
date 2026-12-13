@@ -51,9 +51,14 @@ endpoint can check without saving (`dryRun`, `validateOnly` or `apply: false`).
 | `POST {id}/issue-stock` | Issue the goods of a saved FS (status with automatic WZ) | yes | yes |
 | `POST {id}/reservations` | Release or restore reservations of a ZK | yes | yes |
 | `POST {id}/line-product` | Move one FZ line to another product card; Nexo carries it to the PZ | yes | yes |
-| `POST {id}/associations` | "Dokumenty skojarzone" | yes | yes |
+| `POST {id}/associations` | "Dokumenty skojarzone", read back. Both documents checked against the API key's branches first (404, the dry run too) | yes | yes |
 | `POST {id}/associate` | Older form of `{id}/associations` with `apply: true`: a `Skojarzenie`, read back. Only `relationType: related`; realization and correction links are Nexo's own (400). It used to add to `DokumentyPowiazane` on an entity and answer success without saving | yes | no |
 | `DELETE {id}/associations/{targetId}` | Deletes the `Skojarzenie` between the two (either way round) with `Skojarzenia().Znajdz(...).Usun()`, read back; a link Nexo keeps itself (`DokumentyPowiazane`, `DokumentyRealizujace`) is refused (400). It used to answer success without saving | yes | no |
+
+Reads of one document: `GET {id}` and `GET {id}/associations` see only the API key's branches (`DocumentReadScope`): a
+document outside them answers 404 with the text of a missing one, and a linked document outside them is left out of
+`relatedDocuments` / the list, counted in `message`. `GET /api/inventory/lot-trace` keeps such a document's type and
+quantities but not its number. `GET {id}/associations` also lists the `Skojarzenie` entries (`relationType: related`).
 
 Reads that pick a document: `GET by-number/{number}` of `/api/documents`, `/api/offers` and `/api/customer-orders` compare
 the full number exactly (letter case and surrounding blanks aside, `%2F` for '/'), answer 409 with the ids when several
@@ -69,13 +74,13 @@ number *contained* the one asked for (`FS 2024/07/7` could answer `FS 2024/07/77
 | `POST {id}/receipt-date` | PZ header date back to the day its stock entered (only within the number's month) | yes | yes |
 | `POST {id}/line-product` | Move one PZ line to another card | yes | yes |
 | `POST pz-correction` | KPZ of a saved PZ no FZ realizes (`PurchaseCorrectionWriter`, 3.5.1) | yes | yes |
-| `POST {id}/associate` | Writes `DokumentyPowiazane` directly, no read-back. Not changed yet: should become an alias of `POST /api/documents/{id}/associations` (follow-up) | dynamic | no |
+| `POST {id}/associate` | Alias of `POST /api/documents/{id}/associate` (`DocumentSkojarzenie.AssociateLegacy`): a `Skojarzenie`, read back, branch-scoped (404). It used to write `DokumentyPowiazane` through `dynamic` and save the whole document, with no read-back | yes | no |
 
 ### 1.3 Contractors and groups
 
 | Method and route | What it writes | Typed |
 |---|---|---|
-| `POST /api/customers` | New card | mixed |
+| `POST /api/customers` | New card. An unknown JSON field (also in `address`) and `documentBlock: true` are refused (400); every 400, the model validation's too, carries `saved: false` | mixed |
 | `PUT /api/customers/{id}` | See 2.2 | mixed |
 | `DELETE /api/customers/{id}` | `Usun()` on the card | dynamic |
 | `POST/PUT/DELETE /api/contractor-groups[/{id}]`, `POST {id}/contractors[/bulk]`, `DELETE {id}/contractors/{contractorId}` | Groups and membership | mixed |

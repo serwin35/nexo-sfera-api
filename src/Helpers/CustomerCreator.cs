@@ -1,3 +1,6 @@
+using System.Reflection;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using InsERT.Moria.Klienci;
 using InsERT.Moria.ModelDanych;
 using InsERT.Moria.Sfera;
@@ -37,6 +40,12 @@ public static class CustomerCreator
     public const int MaxContactLength = 256;
     public const int MaxGroups = 20;
 
+    /// <summary>The JSON fields of <see cref="CreateCustomerRequest"/>, as an unknown field's refusal lists them.</summary>
+    public static readonly IReadOnlyList<string> Fields = JsonFieldsOf(typeof(CreateCustomerRequest));
+
+    /// <summary>The JSON fields of <see cref="CreateAddressRequest"/>.</summary>
+    public static readonly IReadOnlyList<string> AddressFields = JsonFieldsOf(typeof(CreateAddressRequest));
+
     /// <summary>Result of <see cref="Create"/>.</summary>
     public sealed class CreateOutcome
     {
@@ -58,7 +67,7 @@ public static class CustomerCreator
     /// </summary>
     public static List<string> Validate(CreateCustomerRequest r)
     {
-        var errors = new List<string>();
+        var errors = UnknownFields(r).Select(UnknownField).ToList();
         var isPerson = r.Type == CustomerType.Person;
 
         if (string.IsNullOrWhiteSpace(r.ShortName)) errors.Add("shortName: required.");
@@ -239,7 +248,6 @@ public static class CustomerCreator
         Set(errors, "isActive", () => dane.Aktywny = request.IsActive);
         Set(errors, "isOneTime", () => dane.Jednorazowy = request.IsOneTime);
         Set(errors, "isContractor", () => dane.Kontrahent = request.IsContractor);
-        if (request.DocumentBlock) Set(errors, "documentBlock", () => dane.BlokadaWystawianiaDokumentow = true);
         if (request.Notes != null) Set(errors, "notes", () => dane.Uwagi = request.Notes.Trim());
         var allowTradeCredit = CustomerTradeCreditRules.ValueToCreate(request);
         if (allowTradeCredit.HasValue) Set(errors, "allowTradeCredit", () => dane.ZezwalajNaKredytKupiecki = allowTradeCredit.Value);
@@ -331,7 +339,32 @@ public static class CustomerCreator
         if (r.SUN != null) yield return "sun";
         if (r.ContractorType != ContractorType.Customer) yield return "contractorType";
         if (r.BankName != null) yield return "bankName";
+        if (r.DocumentBlock) yield return "documentBlock";
     }
+
+    /// <summary>
+    /// The JSON properties of the body that <see cref="CreateCustomerRequest"/> does not have, as sent; those inside
+    /// <c>address</c> as <c>address.name</c>. Model binding used to drop them while the card was created without them.
+    /// </summary>
+    public static List<string> UnknownFields(CreateCustomerRequest r)
+    {
+        var fields = (r.UnknownFields?.Keys ?? Enumerable.Empty<string>()).ToList();
+        if (r.Address?.UnknownFields is { } addressFields) fields.AddRange(addressFields.Keys.Select(name => $"address.{name}"));
+        return fields;
+    }
+
+    /// <summary>The refusal of a property <see cref="CreateCustomerRequest"/> does not have.</summary>
+    public static string UnknownField(string field) =>
+        field.StartsWith("address.", StringComparison.Ordinal)
+            ? $"{field}: unknown field; the address takes {string.Join(", ", AddressFields)}."
+            : $"{field}: unknown field; POST /api/customers takes {string.Join(", ", Fields)}.";
+
+    /// <summary>The camelCase JSON names of a request model's properties, the extension data left out.</summary>
+    private static IReadOnlyList<string> JsonFieldsOf(Type model) =>
+        model.GetProperties(BindingFlags.Public | BindingFlags.Instance)
+            .Where(p => p.GetCustomAttribute<JsonExtensionDataAttribute>() == null)
+            .Select(p => JsonNamingPolicy.CamelCase.ConvertName(p.Name))
+            .ToList();
 
     private static void CheckText(List<string> errors, string field, string? value, int maxLength)
     {
