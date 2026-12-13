@@ -341,17 +341,20 @@ public sealed class StockHistoryTests
             new Rules.CancelledMovement(Rules.MovementKind.Issue, 80002, 32, "WZ", "WZ MG/2025/12/1", "DMs"),
             new Rules.CancelledMovement(Rules.MovementKind.Receipt, 70001, 31, "PZ", "PZ MG/2025/12/1/IT", "IT"),
             new Rules.CancelledMovement(Rules.MovementKind.Receipt, 70001, 31, "PZ", "PZ MG/2025/12/1/IT", "IT"),
+            new Rules.CancelledMovement(Rules.MovementKind.Issue, 80003, 35, "WZ", "WZ MG/2025/12/9", null, HasUnit: false),
+            new Rules.CancelledMovement(Rules.MovementKind.Issue, 80004, 36, "WZ", "WZ MG/2025/12/10", null),
         };
 
         var (receipts, issues) = Rules.ExcludedIds(cancelled);
         Assert.Equal(new[] { 70001 }, receipts);
-        Assert.Equal(new[] { 80001, 80002 }, issues);
+        Assert.Equal(new[] { 80001, 80002, 80003, 80004 }, issues);
         var dto = Rules.Build(FirstPage, "MG", null, Array.Empty<Rules.ProductMovements>(), null, cancelled, new[] { "DMs" }, DateTimeOffset.UnixEpoch);
 
+        // 35 has no unit (no branch owns it): named. 36 has a unit without a symbol: counted only (fail closed).
         var section = dto.CancelledDocumentMovements;
-        Assert.Equal((1, 2, 1), (section.ExcludedReceiptRows, section.ExcludedIssueRows, section.DocumentsInOtherBranches));
-        Assert.Equal(32, Assert.Single(section.Documents).DocumentId);
-        Assert.Contains("1 receipt and 2 issue rows of 2 cancelled documents are left out", Assert.Single(dto.Warnings));
+        Assert.Equal((1, 4, 2), (section.ExcludedReceiptRows, section.ExcludedIssueRows, section.DocumentsInOtherBranches));
+        Assert.Equal(new[] { 32, 35 }, section.Documents.Select(d => d.DocumentId));
+        Assert.Contains("1 receipt and 4 issue rows of 4 cancelled documents are left out", Assert.Single(dto.Warnings));
     }
 
     [Fact]
@@ -367,11 +370,16 @@ public sealed class StockHistoryTests
     }
 
     [Fact]
-    public void AWarehouseIsVisibleToAKeyGrantedOneOfItsUnits()
+    public void AWarehouseIsVisibleToAKeyGrantedOneOfItsUnitsOrWhenNoUnitUsesIt()
     {
-        Assert.True(Rules.WarehouseVisible(NoBranches, Array.Empty<string?>()));
+        Assert.True(Rules.WarehouseVisible(NoBranches, new[] { "DMs" }));
         Assert.True(Rules.WarehouseVisible(new[] { "IT" }, new[] { "DMs", "IT" }));
         Assert.False(Rules.WarehouseVisible(new[] { "IT" }, new[] { "DMs" }));
+
+        // No unit uses it: it belongs to no branch, so a limited key reads it (as #126's document reads).
+        Assert.True(Rules.WarehouseVisible(new[] { "IT" }, Array.Empty<string?>()));
+
+        // A unit without a symbol matches no granted branch (fail closed).
         Assert.False(Rules.WarehouseVisible(new[] { "IT" }, new string?[] { null, "" }));
         Assert.Equal("Warehouse 'MG': not found, or not in a branch this API key was granted.", Rules.WarehouseNotAccessible("MG"));
     }

@@ -27,8 +27,8 @@ namespace NexoSferaApi.Helpers;
 /// <item><c>Przyjecie.KorektyKosztow</c> (<c>KosztyZakupu.PrzyjecieDlaKtoregoKorekta_Id</c>), <c>KosztPierwotny</c>
 /// (<c>Przyjecia.KosztPierwotny_Id</c>), "the cost with the highest Lp is the current one, the original has Lp 0";
 /// <c>Przyjecie.KosztyDodatkowe</c> (<c>KosztyDodatkowe.Przyjecie_Id</c>) [doc, meta].</item>
-/// <item><c>Magazyn.JednostkiOrganizacyjne</c>: the units that use the warehouse [meta, doc]; <c>StatusDokumentu.Uniewazniony</c>
-/// [meta].</item>
+/// <item><c>Magazyn.JednostkiOrganizacyjne</c>: the units that use the warehouse [meta, doc]; a warehouse no unit uses is
+/// read by every key (<see cref="Rules.WarehouseVisible"/>); <c>StatusDokumentu.Uniewazniony</c> [meta].</item>
 /// <item>An empty <c>Contains</c> list is the constant false in the SDK's Entity Framework
 /// (<c>ContainsTranslator.TranslateContains</c>), so <c>!ids.Contains(id)</c> with no ids filters nothing [IL].</item>
 /// </list>
@@ -121,6 +121,7 @@ public static class StockHistory
         public string? Symbol { get; set; }
         public string? Number { get; set; }
         public string? Branch { get; set; }
+        public bool HasUnit { get; set; }
     }
 
     /// <summary>
@@ -169,10 +170,10 @@ public static class StockHistory
         var documents = sfera.Dokumenty().Dane.Wszystkie();
         var before = request.Before;
         var cancelled = CancelledIssues(documents, warehouse.Id, before).ToList()
-            .Select(r => new Rules.CancelledMovement(Rules.MovementKind.Issue, r.MovementId, r.DocumentId, r.Symbol, r.Number, r.Branch))
+            .Select(r => new Rules.CancelledMovement(Rules.MovementKind.Issue, r.MovementId, r.DocumentId, r.Symbol, r.Number, r.Branch, r.HasUnit))
             .Concat(CancelledReceipts(documents, warehouse.Id, before).ToList()
                 .Concat(CancelledReturnReceipts(documents, warehouse.Id, before).ToList())
-                .Select(r => new Rules.CancelledMovement(Rules.MovementKind.Receipt, r.MovementId, r.DocumentId, r.Symbol, r.Number, r.Branch)))
+                .Select(r => new Rules.CancelledMovement(Rules.MovementKind.Receipt, r.MovementId, r.DocumentId, r.Symbol, r.Number, r.Branch, r.HasUnit)))
             .ToList();
         var (excludedReceipts, excludedIssues) = Rules.ExcludedIds(cancelled);
         if (excludedReceipts.Count > Rules.MaxExcludedMovements || excludedIssues.Count > Rules.MaxExcludedMovements)
@@ -429,6 +430,7 @@ public static class StockHistory
             Symbol = d.Symbol,
             Number = d.NumerWewnetrzny.PelnaSygnatura,
             Branch = d.MiejsceWprowadzenia == null ? null : d.MiejsceWprowadzenia.Symbol,
+            HasUnit = d.MiejsceWprowadzenia != null,
         };
 
     /// <summary>
@@ -451,6 +453,7 @@ public static class StockHistory
             Symbol = d.Symbol,
             Number = d.NumerWewnetrzny.PelnaSygnatura,
             Branch = d.MiejsceWprowadzenia == null ? null : d.MiejsceWprowadzenia.Symbol,
+            HasUnit = d.MiejsceWprowadzenia != null,
         };
 
     /// <summary>
@@ -471,5 +474,6 @@ public static class StockHistory
             Symbol = d.Symbol,
             Number = d.NumerWewnetrzny.PelnaSygnatura,
             Branch = d.MiejsceWprowadzenia == null ? null : d.MiejsceWprowadzenia.Symbol,
+            HasUnit = d.MiejsceWprowadzenia != null,
         };
 }

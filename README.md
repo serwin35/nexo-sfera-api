@@ -1582,8 +1582,9 @@ każdej karty magazynu stan na **koniec** dnia `date`, policzony z ruchu magazyn
   trzyma ruch (`Dokument.Symbol`: PZ, WZ, MMW/MMP, KWZ…; `unknown`, gdy żadna), oraz `periodReceivedQuantity`,
   `periodIssuedQuantity` i `breakdownAddsUp` (false: rozbicie nie sumuje się do ruchu w okresie, nie używać). Stan
   liczy się zawsze od pierwszego ruchu.
-- Klucz z `AllowedBranches` widzi magazyn, gdy ma oddział, który go używa (`Magazyn.JednostkiOrganizacyjne`); inaczej
-  404 jak dla nieistniejącego magazynu.
+- Klucz z `AllowedBranches` widzi magazyn, gdy ma oddział, który go używa (`Magazyn.JednostkiOrganizacyjne`), albo gdy
+  magazynu nie używa żadna jednostka (nie należy do żadnego oddziału, jak dokumenty w #126); inaczej 404 jak dla
+  nieistniejącego magazynu.
 - **Pierwsze użycie**: odpytaj dzisiejszą datę i porównaj `stockQuantity` pięciu kart z
   `GET /api/inventory/stock/product/{id}?warehouseSymbol=MG`. Muszą się zgadzać (poza rezerwacjami dostaw, ruchem z
   datą po dziś i ruchem anulowanych dokumentów z nagłówka). Dopiero potem daty historyczne. Pełny protokół w

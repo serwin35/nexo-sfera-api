@@ -149,8 +149,11 @@ Nexo może zaokrąglać inaczej [unverified].
 
 Magazyn jest widoczny, gdy kluczowi przyznano jedną z jednostek organizacyjnych, które go używają
 (`Magazyn.JednostkiOrganizacyjne`: „jeden magazyn może być wykorzystywany przez wiele jednostek organizacyjnych” [doc]).
-Inaczej 404 tym samym tekstem co brak magazynu. Magazyn bez jednostek widzi tylko klucz bez ograniczeń. Stan wspólnego
-magazynu obejmuje ruch wszystkich oddziałów (to jeden stan); anulowane dokumenty z innych oddziałów są tylko liczone.
+Inaczej 404 tym samym tekstem co brak magazynu. Magazyn, którego nie używa żadna jednostka, nie należy do żadnego
+oddziału, więc czyta go każdy klucz (ta sama reguła odczytu co dokumenty w #126: klucz z oddziałami nie może stracić z
+oczu czegoś, czego żaden oddział nie posiada). Jednostka bez symbolu nie pasuje do żadnego oddziału (fail closed). Stan
+wspólnego magazynu obejmuje ruch wszystkich oddziałów (to jeden stan). Anulowane dokumenty z oddziałów spoza klucza są
+tylko liczone; dokument bez jednostki jest wymieniony.
 
 ## Zapytania, wydajność, spójność
 

@@ -120,14 +120,18 @@ public static class StockHistoryRules
         Issue,
     }
 
-    /// <summary>A movement row of the warehouse held for a line of a cancelled document.</summary>
+    /// <summary>
+    /// A movement row of the warehouse held for a line of a cancelled document. <paramref name="HasUnit"/>: the document
+    /// has an organization unit (<c>Dokument.MiejsceWprowadzenia</c>); <paramref name="Branch"/> is its symbol.
+    /// </summary>
     public sealed record CancelledMovement(
         MovementKind Kind,
         int MovementId,
         int DocumentId,
         string? Symbol,
         string? Number,
-        string? Branch);
+        string? Branch,
+        bool HasUnit = true);
 
     /// <summary>
     /// Every reason the request cannot be answered, in one list (empty: fine). <paramref name="request"/> is set only
@@ -224,10 +228,21 @@ public static class StockHistoryRules
     /// <summary>
     /// Whether a key granted <paramref name="granted"/> (<see cref="RequestBranch.Granted"/>; empty: no limit) may read a
     /// warehouse used by the organization units <paramref name="unitSymbols"/> (<c>Magazyn.JednostkiOrganizacyjne</c>):
-    /// it was granted one of them. A warehouse no unit uses is open to unlimited keys only.
+    /// no unit uses it (it belongs to no branch, so every key reads it), or the key was granted one of them. A unit whose
+    /// symbol is empty matches no granted branch (fail closed). The same read rule as the document reads of #126: a
+    /// limited key must not lose sight of what no branch owns.
     /// </summary>
-    public static bool WarehouseVisible(IReadOnlyCollection<string> granted, IEnumerable<string?> unitSymbols) =>
-        granted.Count == 0 || unitSymbols.Any(symbol => RequestBranch.Grants(granted, OrganizationUnits.Symbol(symbol)));
+    public static bool WarehouseVisible(IReadOnlyCollection<string> granted, IReadOnlyCollection<string?> unitSymbols) =>
+        granted.Count == 0
+        || unitSymbols.Count == 0
+        || unitSymbols.Any(symbol => RequestBranch.Grants(granted, OrganizationUnits.Symbol(symbol)));
+
+    /// <summary>
+    /// Whether a key granted <paramref name="granted"/> may see the id and number of a document: it has no unit (it
+    /// belongs to no branch), or the key was granted the unit's symbol. Reads only, as #126's document reads.
+    /// </summary>
+    public static bool DocumentReadable(IReadOnlyCollection<string> granted, bool hasUnit, string? branch) =>
+        !hasUnit || RequestBranch.Grants(granted, OrganizationUnits.Symbol(branch));
 
     /// <summary>The one 404 for a warehouse Nexo does not hold and for one outside the key's branches.</summary>
     public static string WarehouseNotAccessible(string symbol) =>
@@ -438,7 +453,7 @@ public static class StockHistoryRules
             .OrderBy(m => m.DocumentId)
             .ToList();
         var visible = documents
-            .Where(m => RequestBranch.Grants(grantedBranches, OrganizationUnits.Symbol(m.Branch)))
+            .Where(m => DocumentReadable(grantedBranches, m.HasUnit, m.Branch))
             .ToList();
         return new StockHistoryCancelledDto
         {

@@ -38,8 +38,9 @@ public class InventoryStockHistoryController : ControllerBase
     /// product's warehouse unit; values in PLN at the delivery's cost on the day (last cost correction dated up to it, else
     /// the original cost, plus additional costs), rounded to 2 decimals. Products by symbol, <c>pageSize</c> per page
     /// (default 1000, at most 20000); <c>totals</c> and <c>warnings</c> cover every page. <c>onlyNonZero</c> drops products
-    /// with stock 0. 404, one message for both: no such warehouse, or one no branch of the API key uses
-    /// (<c>Magazyn.JednostkiOrganizacyjne</c>); 404 for an unknown <c>productSymbol</c>. Every page reads all products
+    /// with stock 0. 404, one message for both: no such warehouse, or one whose organization units
+    /// (<c>Magazyn.JednostkiOrganizacyjne</c>) include none of the API key's branches (a warehouse no unit uses is read by
+    /// every key); 404 for an unknown <c>productSymbol</c>. Every page reads all products
     /// again (at most 6 SQL queries, 8 with the breakdown), so ask for big pages. Before trusting a past date, compare
     /// today's answer with <c>GET /api/inventory/stock/product/{id}</c> (README, docs/stock-history.md).
     /// With <c>groupBy=documentSymbol</c> each item also carries <c>byDocumentSymbol</c>: its movements dated from

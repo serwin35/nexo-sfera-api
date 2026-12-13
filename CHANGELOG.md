@@ -19,8 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for cancelled documents (`StatusDokumentu.Uniewazniony`) are left out by id and listed in
   `cancelledDocumentMovements` (expected empty; above 2000 rows the request is refused).
 - `productSymbol` (one card, zeros when it has no movement), `page`/`pageSize` (default 1000, at most 20000; products by
-  symbol), `onlyNonZero`. A key limited by `AllowedBranches` reads a warehouse only when one of the units using it
-  (`Magazyn.JednostkiOrganizacyjne`) was granted; otherwise 404 with the text of a missing warehouse.
+  symbol), `onlyNonZero`. A key limited by `AllowedBranches` reads a warehouse when one of the units using it
+  (`Magazyn.JednostkiOrganizacyjne`) was granted, or when no unit uses it (it belongs to no branch: the read rule of
+  #126); otherwise 404 with the text of a missing warehouse. Cancelled documents outside the key's branches are counted,
+  not named; one without a unit is named.
 - `groupBy=documentSymbol` (with optional `from`, default the first movement): each item carries `byDocumentSymbol`
   (received and issued in [from, date] per `Dokument.Symbol` of the line holding the movement: the return's line for a
   return receipt, the delivery's line for other receipts, the issue's line for issues; `unknown` when none),
