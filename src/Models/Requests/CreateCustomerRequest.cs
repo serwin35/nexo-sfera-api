@@ -137,7 +137,8 @@ public class CreateCustomerRequest
 
     // Blocking & Messages
     /// <summary>
-    /// Block document issuance for this customer
+    /// Refused when true: <c>Podmiot.BlokadaWystawianiaDokumentow</c> is unused in Nexo ("nie jest używane"), so the card
+    /// would not block anything. False (the default) writes nothing.
     /// </summary>
     public bool DocumentBlock { get; set; } = false;
 
@@ -160,6 +161,13 @@ public class CreateCustomerRequest
     /// default loyalty programme.
     /// </summary>
     public bool LoyaltyProgramParticipant { get; set; } = false;
+
+    /// <summary>
+    /// JSON properties this model does not have. Refused with 400 (<c>CustomerCreator.UnknownFields</c>), as on
+    /// <c>PUT</c>: a misspelt field must not be dropped while the card is created without it.
+    /// </summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? UnknownFields { get; set; }
 }
 
 public class CreateAddressRequest
@@ -183,6 +191,10 @@ public class CreateAddressRequest
 
     [MaxLength(50)]
     public string Country { get; set; } = "Polska";
+
+    /// <summary>JSON properties this model does not have; refused with 400 like those of the request.</summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? UnknownFields { get; set; }
 }
 
 public class UpdateCustomerRequest
@@ -240,8 +252,10 @@ public class UpdateCustomerRequest
 
     /// <summary>
     /// Becomes the card's main bank account (<c>Podmiot.RachunekPodstawowy</c>): the card's account with this number, or a
-    /// new active account in the system currency. The previous main account stays on the card; nothing is deleted. A
-    /// Polish account number (NRB, 26 digits, with or without "PL") or an IBAN, checked by its check digits.
+    /// new active account in the system currency. The previous main account stays on the card; nothing is deleted or
+    /// deactivated. When a new account makes it two accounts on the card, Nexo itself reactivates an inactive main
+    /// account (<c>RachunekBankowyPart.RachunekOfWlascicielAdded</c>): deactivate it again in Subiekt if it must stay
+    /// inactive. A Polish account number (NRB, 26 digits, with or without "PL") or an IBAN, checked by its check digits.
     /// </summary>
     [MaxLength(42)]
     public string? BankAccount { get; set; }

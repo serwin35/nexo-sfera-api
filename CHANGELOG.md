@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-13) - customer id and NIP of two different cards are refused
+- Every endpoint that takes a contractor by id or NIP refuses both when they name different cards (400, nothing saved):
+  FS v3 (`sales-invoice`), the documents that set the customer through `SetCustomerOnDocument` (ZK, FZ, corrections
+  without an original, named receipt, advance and VAT margin invoices), cash KP/KW, `POST /api/customer-orders`, ZD and
+  offers (`/api/orders`), WZ and PZ. The id used to win silently over the NIP of another card. The check sits in
+  `CustomerReader.ContractorByIdOrNip` (`IdNipMismatch` for the endpoints that resolve the id their own way); the MCP
+  `CreateSalesInvoice` / `CreateCustomerOrder` already refused and now use the same check. BP/BW still take only one.
+
+### Fixed (2026-12-13) - `POST /api/customers` refuses what it does not write
+- A JSON property the request model does not have (also inside `address`) is refused by name (400), as on `PUT`; it
+  used to be dropped while the card was created without it.
+- `documentBlock: true` is refused (400): `Podmiot.BlokadaWystawianiaDokumentow` is unused in Nexo ("nie jest używane"),
+  and the bridge no longer writes it. `false` (the default) writes nothing.
+- A request ASP.NET refuses before `POST` or `PUT /api/customers` runs (a value over a length limit, a JSON value of the
+  wrong type) is answered as `ApiResponse` with `saved: false`, `message` "Invalid request; nothing was saved" and one
+  `field: message` per problem in `errors` (`StatesSavedAttribute`), instead of `ValidationProblemDetails` without
+  `saved`. Every other endpoint keeps the framework's answer.
+
+### Fixed (2026-12-13) - branch scope of document reads and associations
+- `GET /api/documents/{id}`, `GET /api/documents/{id}/associations`, `POST /api/documents/{id}/associations` (the dry run
+  too) and `POST /api/warehouse-documents/{id}/associate` see only the API key's branches: a document outside them
+  answers 404 with the text of a missing one (`Document {id}: not found, or not in a branch this API key was granted.`,
+  now also for a missing document; `POST {id}/associations` answered a missing one with 400). A linked document outside
+  them is left out of `relatedDocuments` and of the associations list, and `message` says how many were; a correction
+  of a document outside them keeps `correction` without the original's id and number. A key without branches sees
+  everything, as before.
+- `GET /api/inventory/lot-trace`: for a key limited to branches, a document of another branch keeps its place, type and
+  quantities but not its number ("WZ in a branch this API key was not granted"), as `line-links` answers it.
+- `GET /api/documents/{id}/associations` lists the documents associated either way round ("dokumenty skojarzone",
+  `relationType: related`, once each, after Nexo's own links), so an association saved by `POST {id}/associations` can
+  be read back there. It reads the document typed instead of iterating every document.
+- `POST /api/warehouse-documents/{id}/associate` is an alias of `POST /api/documents/{id}/associate`: a `Skojarzenie`,
+  read back, only `relationType: related`. It used to add to `DokumentyPowiazane` through `dynamic` calls and save the
+  whole document, with no read-back.
+
+### Changed (2026-12-13) - docs
+- `bankAccount` (`PUT`/`POST /api/customers`): when a new account makes it two on the card, Nexo itself reactivates an
+  inactive main account (`RachunekBankowyPart.RachunekOfWlascicielAdded`); stated in the endpoint and model docs too.
+
 ### Fixed (2026-12-10) - product model, group, kind and linked cards through typed members (COD-1261)
 - `GET /api/products/{id}`, `/by-symbol`, `/by-ean`, `POST /api/products` and `PUT /api/products/{id}` read the model,
   group, kind, custom flag, fund and linked cards only through the typed navigations (`Asortyment.Model`, `Grupa`,

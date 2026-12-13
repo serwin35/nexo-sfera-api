@@ -134,9 +134,10 @@ public static class CustomerReader
     }
 
     /// <summary>
-    /// The contractor a request names by id (preferred) or by NIP (<see cref="ContractorByNip"/>). Null without a message
-    /// when the request names neither; null with one message in <paramref name="errors"/> when the id does not exist or
-    /// the NIP has no card or several.
+    /// The contractor a request names by id or by NIP (<see cref="ContractorByNip"/>). Null without a message when the
+    /// request names neither; null with one message in <paramref name="errors"/> when the id does not exist, the NIP has
+    /// no card or several, or both are sent and the id's card does not hold that NIP
+    /// (<see cref="CustomerNipRules.IdNipMismatchMessage"/>): the id used to win silently over a NIP of another card.
     /// </summary>
     public static Podmiot? ContractorByIdOrNip(Uchwyt sfera, int? id, string? nip, string idField, string nipField, List<string> errors)
     {
@@ -145,13 +146,41 @@ public static class CustomerReader
             case CustomerNipRules.ContractorLookup.ById:
                 var contractorId = id!.Value;
                 var byId = sfera.Podmioty().Dane.Wszystkie().FirstOrDefault(p => p.Id == contractorId);
-                if (byId == null) errors.Add(CustomerNipRules.IdNotFoundMessage(idField, contractorId));
+                if (byId == null)
+                {
+                    errors.Add(CustomerNipRules.IdNotFoundMessage(idField, contractorId));
+                    return null;
+                }
+
+                if (CustomerNipRules.IdNipMismatchMessage(nipField, byId.Id, byId.NIP, nip) is { } mismatch)
+                {
+                    errors.Add(mismatch);
+                    return null;
+                }
+
                 return byId;
             case CustomerNipRules.ContractorLookup.ByNip:
                 return ContractorByNip(sfera, nip!, nipField, idField, errors);
             default:
                 return null;
         }
+    }
+
+    /// <summary>
+    /// The refusal of a request that sends a contractor id and a NIP that do not name the same card
+    /// (<see cref="CustomerNipRules.IdNipMismatchMessage"/>), for the endpoints that resolve the id their own way. Null
+    /// when only one of them is sent, they agree, or no card has the id (the caller reports a missing id as before).
+    /// One SQL query of the card's NIP.
+    /// </summary>
+    public static string? IdNipMismatch(Uchwyt sfera, int? id, string? nip, string nipField)
+    {
+        if (id is not int contractorId || CustomerNipRules.Normalize(nip) == null) return null;
+
+        var card = sfera.Podmioty().Dane.Wszystkie()
+            .Where(p => p.Id == contractorId)
+            .Select(p => new { p.Id, p.NIP })
+            .FirstOrDefault();
+        return card == null ? null : CustomerNipRules.IdNipMismatchMessage(nipField, card.Id, card.NIP, nip);
     }
 
     /// <summary>

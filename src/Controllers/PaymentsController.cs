@@ -250,8 +250,9 @@ public class PaymentsController : ControllerBase
                     if (request.ContractorId.HasValue || !string.IsNullOrEmpty(request.ContractorNIP))
                     {
                         // By id, else by NIP compared normalised (CustomerReader.ContractorByIdOrNip: the only card, or the
-                        // only active one of several). A missing id or a NIP with no card or several is refused; it used
-                        // to save the operation without a contractor, or with the first card holding the raw NIP.
+                        // only active one of several). A missing id, a NIP with no card or several, or an id and a NIP
+                        // of two different cards is refused; it used to save the operation without a contractor, or with
+                        // the first card holding the raw NIP.
                         var contractorErrors = new List<string>();
                         var podmiot = CustomerReader.ContractorByIdOrNip(_sferaService.GetSfera(), request.ContractorId, request.ContractorNIP,
                             "contractorId", "contractorNIP", contractorErrors);
