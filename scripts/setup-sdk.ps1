@@ -126,9 +126,9 @@ $requiredDlls = @(
 function Get-SdkVersion {
     param([string]$Folder)
     $sfera = Join-Path $Folder "InsERT.Moria.Sfera.dll"
-    if (-not (Test-Path $sfera)) { return $null }
+    if (-not (Test-Path -LiteralPath $sfera)) { return $null }
     try {
-        $product = (Get-Item $sfera).VersionInfo.ProductVersion
+        $product = (Get-Item -LiteralPath $sfera).VersionInfo.ProductVersion
         if ([string]::IsNullOrWhiteSpace($product)) { return $null }
         return $product.Split('+')[0].Trim()
     } catch {
@@ -195,6 +195,7 @@ $targetPath = if ([System.IO.Path]::IsPathRooted($TargetPath))    { $TargetPath 
 # The default source (docs\nexoSDK_*\Bin) is gitignored - it exists only on machines where
 # the SDK documentation package was extracted. On a fresh clone, fall back to other SDK
 # locations: any docs\nexoSDK_* folder, then the installed nexo application.
+$skippedFallbacks = @()
 if (-not $PSBoundParameters.ContainsKey('SdkSourcePath') -and -not (Test-Path $sourcePath)) {
     $fallbacks = @()
 
@@ -211,19 +212,26 @@ if (-not $PSBoundParameters.ContainsKey('SdkSourcePath') -and -not (Test-Path $s
     $fallbacks += "$env:ProgramFiles\InsERT\nexo"
 
     foreach ($candidate in $fallbacks) {
-        if ($candidate -and (Test-Path (Join-Path $candidate "InsERT.Moria.API.dll")) -and
-            ($AllowOtherVersion -or (Get-SdkVersion $candidate) -eq $ExpectedVersion)) {
-            Write-Host "Default SDK source not found - using fallback: $candidate" -ForegroundColor Yellow
-            $sourcePath = $candidate
-            break
+        if (-not $candidate -or -not (Test-Path -LiteralPath (Join-Path $candidate "InsERT.Moria.API.dll"))) { continue }
+        $candidateVersion = Get-SdkVersion $candidate
+        if (-not $AllowOtherVersion -and $candidateVersion -ne $ExpectedVersion) {
+            $skippedFallbacks += "$candidate ($(if ($candidateVersion) { $candidateVersion } else { 'unknown version' }))"
+            continue
         }
+        Write-Host "Default SDK source not found - using fallback: $candidate" -ForegroundColor Yellow
+        $sourcePath = $candidate
+        break
     }
 }
 
 Write-Host "Source: $sourcePath"
 
 if (-not (Test-Path $sourcePath)) {
-    Write-Error "SDK source path not found: $sourcePath"
+    # Write-Host, not Write-Error: under ErrorActionPreference=Stop Write-Error ends the script before the hints.
+    Write-Host "SDK source path not found: $sourcePath" -ForegroundColor Red
+    foreach ($skipped in $skippedFallbacks) {
+        Write-Host "  Skipped, not SDK $($ExpectedVersion): $skipped" -ForegroundColor Yellow
+    }
     Write-Host ""
     Write-Host "Hint: pass -SdkSourcePath '<path>' pointing at the SDK Bin folder or the nexo install dir," -ForegroundColor Yellow
     Write-Host "e.g. -SdkSourcePath 'C:\Program Files (x86)\InsERT\nexo'" -ForegroundColor Yellow
@@ -301,4 +309,7 @@ if ($stillMissing.Count -gt 0) {
 if ($DryRun) {
     Write-Host ""
     Write-Host "Dry run only - no files were modified." -ForegroundColor Yellow
+}
+elseif ($stillMissing.Count -gt 0) {
+    exit 1
 }
