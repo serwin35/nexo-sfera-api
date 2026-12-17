@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-17) - supplementary reservations: release drops them, every read shows them (COD-5154)
+- **`POST /api/documents/{id}/reservations` `release` left the supplementary reservation in place and answered
+  `saved: true`.** On 17.12 ZK 2026/07/3 [113724] was released, saved, and its counters did not move (28 of
+  DMSUDKS00023_01GL still reserved by quantity); ZK 2026/05/6 kept 2 of DMSUDKP00106 and blocked RW MG/25/12/000020 of the
+  ILUO backfill. IL of SDK 63.0.0.9652 (`InsERT.Moria.Logistyka`): `ZwolnijRezerwacje` does drop the supplementary
+  reservation in memory (`KoordynatorDokumentowoMagazynowy.ZwolnijRezerwacje(pozycja, true)` always ends with
+  `WycofajRezerwacjeDopelniajaca`), but `Zapisz()` disposes every changed line again by the order's reservation type
+  (`AplikujSkutkiMagazynowe_PozycjaDokumentu` → `PrzeliczIlosciEgzekutoraRozchodowe` → `ZadysponujPozycje`), and on a
+  partial status ("Częściowa rezerwacja dostaw") that creates a new `RezerwacjaDopelniajaca`. A release line by line of
+  such an order turned delivery reservations into supplementary ones. Only the order's reservation type drops them for
+  good: a status sets `DokumentZK.TypRezerwacji` (`StatusDokumentuOfDokumentZKSet`), whose handler
+  (`TypRezerwacjiOfDokumentZKChanged` → `ZmienTypRezerwacji` → `ZmianaTypuRezerwacji(pozycja, null)`) removes the
+  supplementary and the main reservation of every line. That is "Bez rezerwacji" in Subiekt.
+- `release` of a ZK with a reservation type now sets a ZK status that reserves nothing, has no stock effect and neither
+  cancels nor closes (the only one, or `statusId` among the candidates listed in `statusCandidates`); the whole order
+  only, so `symbols` is refused there. Nexo's copy must hold the new status and type before the save. A ZK whose status
+  reserves nothing and every other document are still released line by line; a line by line release of a document that
+  still reserves is refused before the save when a chosen line has a supplementary reservation.
+- `restore` of a ZK whose status reserves nothing (e.g. after such a release) needs `statusId` of a reserving ZK status
+  (the release's `statusBefore`), and Nexo reserves the lines by the type of that status. Other documents and reserving
+  orders: line by line as before.
+- Every answer lists what each line holds before (`linesBefore`: delivery, stock, supplementary) and the products'
+  counters (`countersBefore`: `IloscZarezerwowanaIlosciowo`, `IloscZarezerwowanaDostawowo` over their warehouses), plus
+  `method`, `statusBefore`, `statusAfter`. After a save both are read back (`linesAfter`, `countersAfter`); a released
+  line that still holds anything answers 500 with `notReleased` instead of `saved: true` alone. The endpoint is scoped to
+  the API key's branches (404 outside them), as the other document writes.
+- **`GET /api/inventory/reservations` lists every open reservation** (`Rezerwacje`, `Ilosc > IloscZrealizowana`) whatever
+  holds it: a line of any document type (its own reservation or the supplementary one, `isSupplementary`), an inventory
+  count (`inventoryId`), or nothing the model links. It used to read only `PozycjeDokumentu.Rezerwacja` of ZK and
+  returned 0 rows on 16.12 with 81 reserved by quantity on 21 cards. Before answering, the full listing is checked
+  against the counters: per product the open quantities must equal `IloscZarezerwowanaIlosciowo +
+  IloscZarezerwowanaDostawowo` over its warehouses (with `productId`, that product only); a difference answers 500 with
+  the products, never a shorter list. **Breaking:** `id` is now the reservation (`Rezerwacje.Id`, a line can hold two);
+  the line is `lineId`. New: `sourceDocumentSymbol`. Invalidated documents are no longer skipped (a reservation they
+  still hold counts on the counters).
+- `GET /api/customer-orders/{id}` (and the order lines elsewhere): `isReserved`, `reservedQuantity` and
+  `reservedQuantityInBaseUnit` include the supplementary reservation, `supplementaryReservedQuantityInBaseUnit` shows it;
+  a line held only by it has `reservationKind: stock`.
+- Tests: `ReservationRulesTests` (method per document and reservation type, status choice, read-back, checksum with
+  the numbers of ZK 2026/07/3). Run on macOS in a net9.0 harness of the same files (18 passed, also under pl-PL); the
+  Windows contract run and the first dry run on the bridge are still to do.
+
 ### Fixed (2026-12-17) - gate-B round 2 of the SDK 63 follow-up (#132)
 - `SdkErrors.BySeverity` listed a message once with the severity of its first entry, so an error sharing a warning's
   text could end up as a note and a compensation dry run passed where Nexo refuses. A shared text now blocks if any of

@@ -236,13 +236,24 @@ public class CustomerOrderItemDto
     public decimal ValueGross { get; set; }
 
     // Reservation
-    /// <summary>True when the line has an open reservation (Rezerwacja.Ilosc - IloscZrealizowana &gt; 0).</summary>
+    /// <summary>
+    /// True when the line has an open reservation: its own (Rezerwacja) or the supplementary one (RezerwacjaDopelniajaca),
+    /// Ilosc - IloscZrealizowana &gt; 0.
+    /// </summary>
     public bool IsReserved { get; set; }
-    /// <summary>Open reserved quantity in the line unit.</summary>
+    /// <summary>Open reserved quantity in the line unit, the supplementary reservation included.</summary>
     public decimal? ReservedQuantity { get; set; }
-    /// <summary>Open reserved quantity in the stock unit (Rezerwacja.Ilosc - Rezerwacja.IloscZrealizowana).</summary>
+    /// <summary>Open reserved quantity in the stock unit, the supplementary reservation included.</summary>
     public decimal? ReservedQuantityInBaseUnit { get; set; }
-    /// <summary>"stock" (Rezerwacja.Ilosciowa) or "delivery" reservation; null without a reservation.</summary>
+    /// <summary>
+    /// Of <see cref="ReservedQuantityInBaseUnit"/>: the supplementary reservation (RezerwacjaDopelniajaca), the quantity part
+    /// of a partial reservation ("Częściowa rezerwacja dostaw").
+    /// </summary>
+    public decimal? SupplementaryReservedQuantityInBaseUnit { get; set; }
+    /// <summary>
+    /// "stock" (Rezerwacja.Ilosciowa) or "delivery" reservation; "stock" for a line held only by a supplementary
+    /// reservation; null without a reservation.
+    /// </summary>
     public string? ReservationKind { get; set; }
     /// <summary>Rezerwacja.Termin (reservation expiry).</summary>
     public DateTime? ReservationExpiresAt { get; set; }

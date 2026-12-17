@@ -777,16 +777,20 @@ public class InventoryController : ControllerBase
     #region Reservations
 
     /// <summary>
-    /// Get open reservations of customer orders (ZK)
+    /// Get every open reservation: of any document type, delivery, stock or supplementary
     /// </summary>
     /// <remarks>
-    /// One row per ZK line with an open reservation (Rezerwacja.Ilosc - Rezerwacja.IloscZrealizowana &gt; 0), invalidated
-    /// orders skipped. reservedQuantity and unit are in the stock unit. Filtering, count and paging run in SQL (the
-    /// previous implementation scanned every order and read members that do not exist, so it always returned nothing).
-    /// status is the Nexo status name of the order; reservationKind is "stock" or "delivery".
+    /// One row per open reservation (<c>Rezerwacje</c>, Ilosc - IloscZrealizowana &gt; 0), whatever holds it: a document
+    /// line (its own reservation, or <c>supplementary</c>: the quantity part of a partial reservation,
+    /// <c>RezerwacjaDopelniajaca</c>), an inventory count, or nothing the model links. reservedQuantity and unit are in the
+    /// stock unit; reservationKind is "stock" or "delivery". Before answering, the bridge checks the full listing against
+    /// the stock counters: per product, the open quantities must add up to IloscZarezerwowanaIlosciowo +
+    /// IloscZarezerwowanaDostawowo over its warehouses (with productId: that product only). A difference answers 500 with
+    /// the products, never a shorter list. Filters, order (document date, newest first) and paging run on the read rows.
     /// </remarks>
     [HttpGet("reservations")]
     [ProducesResponseType(typeof(PagedResponse<ReservationDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<PagedResponse<ReservationDto>>> GetReservations(
         [FromQuery] int? productId,
         [FromQuery] int? customerId,
@@ -801,41 +805,63 @@ public class InventoryController : ControllerBase
 
         try
         {
-            var result = await _sferaService.ExecuteWithLockAsync(() =>
+            var (rows, mismatches) = await _sferaService.ExecuteWithLockAsync(() =>
             {
-                var query = OrderReader.OpenReservations(_sferaService.GetSfera(), productId, customerId, warehouseSymbol);
-                var totalCount = query.Count();
-                var rows = query.Skip((page - 1) * pageSize).Take(pageSize).ToList();
-
-                return new PagedResponse<ReservationDto>
-                {
-                    Data = rows.Select(r => new ReservationDto
-                    {
-                        Id = r.LineId,
-                        ProductId = r.ProductId ?? 0,
-                        ProductSymbol = r.ProductSymbol,
-                        ProductName = r.ProductName,
-                        WarehouseSymbol = r.LineWarehouseSymbol ?? r.OrderWarehouseSymbol,
-                        ReservedQuantity = r.Reserved - r.Consumed,
-                        Unit = r.StockUnitSymbol ?? r.BaseUnitSymbol ?? "szt.",
-                        SourceDocumentId = r.OrderId,
-                        SourceDocumentNumber = r.OrderNumber,
-                        CustomerId = r.CustomerId,
-                        CustomerName = r.CustomerName,
-                        ReservationDate = r.OrderDate,
-                        ExpirationDate = r.ExpiresAt,
-                        Status = r.OrderStatus,
-                        ReservationKind = r.IsStockReservation ? "stock" : "delivery",
-                        TotalReservedQuantity = r.Reserved,
-                        ConsumedQuantity = r.Consumed,
-                    }).ToList(),
-                    Page = page,
-                    PageSize = pageSize,
-                    TotalCount = totalCount
-                };
+                var sfera = _sferaService.GetSfera();
+                var all = ReservationReader.OpenReservations(sfera);
+                var counters = ReservationReader.Counters(sfera, productId.HasValue ? new[] { productId.Value } : null);
+                var listed = all.GroupBy(r => r.ProductId).ToDictionary(g => g.Key, g => g.Sum(r => r.Open));
+                var symbols = all.GroupBy(r => r.ProductId).ToDictionary(g => g.Key, g => g.First().ProductSymbol);
+                return (all, ReservationRules.ChecksumErrors(listed, counters, symbols, productId));
             });
 
-            return Ok(result);
+            if (mismatches.Count > 0)
+            {
+                _logger.LogError("Reservations listing does not add up to the stock counters: {Mismatches}", string.Join("; ", mismatches));
+                return StatusCode(500, ApiResponse<object>.Error(
+                    "The reservations read do not add up to the stock counters (StanyMagazynowe); no list is given rather than an incomplete one",
+                    mismatches));
+            }
+
+            var symbol = warehouseSymbol?.Trim();
+            var filtered = rows
+                .Where(r => productId == null || r.ProductId == productId)
+                .Where(r => customerId == null || r.CustomerId == customerId)
+                .Where(r => string.IsNullOrEmpty(symbol) || string.Equals(r.WarehouseSymbol, symbol, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(r => r.DocumentDate)
+                .ThenBy(r => r.ReservationId)
+                .ToList();
+
+            return Ok(new PagedResponse<ReservationDto>
+            {
+                Data = filtered.Skip((page - 1) * pageSize).Take(pageSize).Select(r => new ReservationDto
+                {
+                    Id = r.ReservationId,
+                    LineId = r.LineId ?? r.SupplementedLineId,
+                    IsSupplementary = r.SupplementedLineId != null && r.LineId == null,
+                    ProductId = r.ProductId,
+                    ProductSymbol = r.ProductSymbol,
+                    ProductName = r.ProductName,
+                    WarehouseSymbol = r.WarehouseSymbol,
+                    ReservedQuantity = r.Open,
+                    Unit = r.StockUnitSymbol ?? r.BaseUnitSymbol ?? "szt.",
+                    SourceDocumentId = r.DocumentId,
+                    SourceDocumentSymbol = r.DocumentSymbol,
+                    SourceDocumentNumber = r.DocumentNumber,
+                    InventoryId = r.InventoryId,
+                    CustomerId = r.CustomerId,
+                    CustomerName = r.CustomerName,
+                    ReservationDate = r.DocumentDate,
+                    ExpirationDate = r.ExpiresAt,
+                    Status = r.DocumentStatus,
+                    ReservationKind = r.IsStock ? "stock" : "delivery",
+                    TotalReservedQuantity = r.Reserved,
+                    ConsumedQuantity = r.Realized,
+                }).ToList(),
+                Page = page,
+                PageSize = pageSize,
+                TotalCount = filtered.Count,
+            });
         }
         catch (Exception ex)
         {

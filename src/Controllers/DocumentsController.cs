@@ -7636,21 +7636,29 @@ public class DocumentsController : ControllerBase
     }
 
     /// <summary>
-    /// Releases (<c>release</c>) or restores (<c>restore</c>, up to the line quantity from what is free now) the
-    /// reservations of a saved reserving document, e.g. a customer order ZK; optionally only the lines of given products.
+    /// Releases (<c>release</c>) or restores (<c>restore</c>) the reservations of a saved reserving document. A customer
+    /// order (ZK) with a reservation type is released whole by a status without reservation, which drops the
+    /// supplementary reservation too; a ZK whose status reserves nothing is restored by <c>statusId</c>. Other documents:
+    /// line by line, optionally only the lines of given products.
     /// </summary>
-    /// <remarks>Dry run unless <c>apply</c>. For back-dated documents that need a delivery a later order holds.</remarks>
+    /// <remarks>
+    /// Dry run unless <c>apply</c>; every answer lists what each line holds before (delivery, stock, supplementary) and
+    /// the products' reserved quantity counters. After a save both are read back; a release that left a reservation on a
+    /// released line answers 500 with <c>notReleased</c>. A document outside the API key's branches is answered as missing.
+    /// </remarks>
     [HttpPost("{id}/reservations")]
     [ProducesResponseType(typeof(ApiResponse<ReservationChangeDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<ReservationChangeDto>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<ReservationChangeDto>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<ReservationChangeDto>), StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<ApiResponse<ReservationChangeDto>>> ChangeReservations(int id, [FromBody] ReservationChangeRequest request)
     {
+        var grantedBranches = RequestBranch.Granted(User);
         ReservationChangeDto result;
         try
         {
             result = await _sferaService.ExecuteWithLockAsync(() =>
-                DocumentReservations.Change(_sferaService.GetSfera(), id, request.Action, request.Symbols, request.Apply));
+                DocumentReservations.Change(_sferaService.GetSfera(), id, request, grantedBranches, _logger));
         }
         catch (Exception ex)
         {
@@ -7675,8 +7683,22 @@ public class DocumentsController : ControllerBase
             });
         }
 
-        _logger.LogInformation("[reservations] {Id} {Number}: {Action} {Lines}, saved {Saved}",
-            id, result.FullNumber, result.Action, string.Join("; ", result.Lines), result.Saved);
+        if (result.NotReleased.Count > 0)
+        {
+            _logger.LogWarning("[reservations] {Id} {Number}: saved by {Method}, still held: {NotReleased}",
+                id, result.FullNumber, result.Method, string.Join("; ", result.NotReleased));
+            return StatusCode(500, new ApiResponse<ReservationChangeDto>
+            {
+                Success = false,
+                Data = result,
+                Message = "The document was saved, but released lines still hold reservations; see notReleased and linesAfter",
+                Errors = result.NotReleased,
+            });
+        }
+
+        _logger.LogInformation("[reservations] {Id} {Number}: {Action} by {Method} {Lines}, saved {Saved}, status {Before} -> {After}",
+            id, result.FullNumber, result.Action, result.Method, string.Join("; ", result.Lines), result.Saved,
+            result.StatusBefore, result.StatusAfter);
         return Ok(ApiResponse<ReservationChangeDto>.Ok(result));
     }
 

@@ -252,7 +252,7 @@ WolfFire blocks this in the UI today: "Pozycje ZK z Nexo edytuje się w Subiekci
 | Capability | Bridge | Status | WolfFire |
 |---|---|---|---|
 | Stock levels | `GET /api/inventory/stock` (snapshot, `X-Stock-Snapshot-At`) | read | H: stock sync, PrestaShop stock push |
-| Reservations | `GET /api/inventory/reservations` | read (typed SQL) | M |
+| Reservations | `GET /api/inventory/reservations`: every open `Rezerwacje` row (any document, supplementary, inventory), checked against `StanyMagazynowe` counters per product, 500 on a difference (COD-5154) | read (typed SQL) | M |
 | Stocktaking, movements, batches, low stock, valuation | `/api/inventory/*` | broken reads: zero quantities, empty movements (`Asortyment`, should be `AsortymentAktualny`), valuation 0 | L-M (WolfFire keeps a local ledger) |
 | Stock count create / close | - | - | M later; closing creates RW/PW, so high risk |
 

@@ -19,6 +19,7 @@ namespace NexoSferaApi.Helpers;
 /// <item><c>IloscDoRealizacji</c>: <c>PozostalaIlosc</c> still to realize (base unit), <c>BlokujRealizacje</c>.</item>
 /// <item><c>Rezerwacja</c>: <c>Ilosc</c> reserved and <c>IloscZrealizowana</c> already consumed, both in the stock unit;
 /// <c>Ilosciowa</c> = stock (true) vs delivery (false) reservation; <c>Termin</c> = expiry.</item>
+/// <item><c>RezerwacjaDopelniajaca</c>: the quantity part of a partial reservation, same members (COD-5154).</item>
 /// </list>
 /// <para>Must run on the SDK thread. Nothing here modifies SDK objects.</para>
 /// </remarks>
@@ -35,6 +36,7 @@ public static class OrderReader
         public decimal Remaining { get; init; }
         public decimal? RealizationPercent { get; init; }
         public decimal ReservedInBaseUnit { get; init; }
+        public decimal SupplementaryReservedInBaseUnit { get; init; }
         public decimal Reserved { get; init; }
         public string? ReservationKind { get; init; }
         public DateTime? ReservationExpiresAt { get; init; }
@@ -72,6 +74,22 @@ public static class OrderReader
             expires = SdkMember.Read(() => reservation.Termin, null);
         }
 
+        // The quantity part of a partial reservation ("Częściowa rezerwacja dostaw"), COD-5154.
+        var supplementary = SdkMember.Read(() => line.RezerwacjaDopelniajaca, null);
+        var supplementaryBase = supplementary == null
+            ? 0m
+            : Math.Max(0m, SdkMember.Read(() => supplementary.Ilosc, 0m) - SdkMember.Read(() => supplementary.IloscZrealizowana, 0m));
+        if (supplementaryBase > 0m)
+        {
+            if (reservedBase == 0m)
+            {
+                kind = "stock";
+                expires = SdkMember.Read(() => supplementary!.Termin, null);
+            }
+
+            reservedBase += supplementaryBase;
+        }
+
         return new LineState
         {
             Quantity = quantity,
@@ -82,6 +100,7 @@ public static class OrderReader
             Remaining = Math.Round(remaining, 6),
             RealizationPercent = fraction.HasValue ? Math.Round(fraction.Value * 100m, 2) : null,
             ReservedInBaseUnit = reservedBase,
+            SupplementaryReservedInBaseUnit = supplementaryBase,
             Reserved = Math.Round(lineUnitsPerBase.HasValue ? reservedBase * lineUnitsPerBase.Value : reservedBase, 6),
             ReservationKind = kind,
             ReservationExpiresAt = expires,
@@ -132,6 +151,7 @@ public static class OrderReader
         dto.IsReserved = state.ReservedInBaseUnit > 0m;
         dto.ReservedQuantity = state.Reserved;
         dto.ReservedQuantityInBaseUnit = state.ReservedInBaseUnit;
+        dto.SupplementaryReservedQuantityInBaseUnit = state.SupplementaryReservedInBaseUnit;
         dto.ReservationKind = state.ReservationKind;
         dto.ReservationExpiresAt = state.ReservationExpiresAt;
 
@@ -156,86 +176,6 @@ public static class OrderReader
             var rate = SdkMember.Read<decimal?>(() => vat.Stawka, null);
             dto.VatPercent = rate.HasValue ? (rate.Value <= 1m ? rate.Value * 100m : rate.Value) : null;
         }
-    }
-
-    /// <summary>Row of an open customer order reservation, projected in SQL.</summary>
-    public sealed class ReservationRow
-    {
-        public int LineId { get; set; }
-        public int? ProductId { get; set; }
-        public string? ProductSymbol { get; set; }
-        public string? ProductName { get; set; }
-        public string? LineWarehouseSymbol { get; set; }
-        public string? OrderWarehouseSymbol { get; set; }
-        public decimal Reserved { get; set; }
-        public decimal Consumed { get; set; }
-        public bool IsStockReservation { get; set; }
-        public DateTime? ExpiresAt { get; set; }
-        public string? StockUnitSymbol { get; set; }
-        public string? BaseUnitSymbol { get; set; }
-        public int OrderId { get; set; }
-        public string? OrderNumber { get; set; }
-        public int? CustomerId { get; set; }
-        public string? CustomerName { get; set; }
-        public DateTime? OrderDate { get; set; }
-        public string? OrderStatus { get; set; }
-    }
-
-    /// <summary>
-    /// Open reservations of customer order (ZK) lines — <c>Rezerwacja.Ilosc &gt; Rezerwacja.IloscZrealizowana</c> — as one
-    /// SQL query (filter, count and page in SQL), skipping invalidated orders. Ordered by order date, newest first.
-    /// </summary>
-    public static IQueryable<ReservationRow> OpenReservations(Uchwyt sfera, int? productId, int? customerId, string? warehouseSymbol)
-    {
-        var orders = sfera.ZamowieniaOdKlientow().Dane.Wszystkie()
-            .Where(d => d.StatusDokumentu == null || !d.StatusDokumentu.Uniewazniony);
-
-        if (customerId.HasValue)
-        {
-            var id = customerId.Value;
-            orders = orders.Where(d => d.PodmiotId == id);
-        }
-
-        if (!string.IsNullOrWhiteSpace(warehouseSymbol))
-        {
-            var symbol = warehouseSymbol.Trim();
-            orders = orders.Where(d => d.Magazyn != null && d.Magazyn.Symbol == symbol);
-        }
-
-        var lines = orders
-            .SelectMany(d => d.Pozycje)
-            .Where(p => p.Rezerwacja != null && p.Rezerwacja.Ilosc > p.Rezerwacja.IloscZrealizowana);
-
-        if (productId.HasValue)
-        {
-            var id = productId.Value;
-            lines = lines.Where(p => p.AsortymentAktualnyId == id);
-        }
-
-        return lines
-            .Select(p => new ReservationRow
-            {
-                LineId = p.Id,
-                ProductId = p.AsortymentAktualnyId,
-                ProductSymbol = p.AsortymentAktualny.Symbol,
-                ProductName = p.AsortymentAktualny.Nazwa,
-                LineWarehouseSymbol = p.Magazyn.Symbol,
-                OrderWarehouseSymbol = p.Dokument.Magazyn.Symbol,
-                Reserved = p.Rezerwacja.Ilosc,
-                Consumed = p.Rezerwacja.IloscZrealizowana,
-                IsStockReservation = p.Rezerwacja.Ilosciowa,
-                ExpiresAt = p.Rezerwacja.Termin,
-                StockUnitSymbol = p.AsortymentAktualny.JednostkaMagazynowa.JednostkaMiary.Symbol,
-                BaseUnitSymbol = p.AsortymentAktualny.PodstawowaJednostkaMiaryAsortymentu.JednostkaMiary.Symbol,
-                OrderId = p.Dokument.Id,
-                OrderNumber = p.Dokument.NumerWewnetrzny.PelnaSygnatura,
-                CustomerId = p.Dokument.PodmiotId,
-                CustomerName = p.Dokument.Podmiot.NazwaSkrocona,
-                OrderDate = p.Dokument.DataWydaniaWystawienia,
-                OrderStatus = p.Dokument.StatusDokumentu.Nazwa,
-            })
-            .OrderByDescending(r => r.OrderDate)
-            .ThenBy(r => r.LineId);
     }
 
     /// <summary>
