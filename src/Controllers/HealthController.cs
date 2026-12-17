@@ -1,3 +1,4 @@
+using System.Reflection;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
@@ -120,15 +121,17 @@ public class HealthController : ControllerBase
 
     /// <summary>
     /// The running build: git commit, UTC build time and Nexo SDK release baked in at build, the Nexo SDK the bridge
-    /// loaded and the installed Nexo version, and <c>sdkMismatch</c> when the loaded or installed SDK is another release
-    /// than the build's. Read-only; "unknown" for what the build could not record.
+    /// loaded and the installed Nexo version, with <c>sdkMismatch</c> (the bridge runs on another SDK release than its
+    /// build) and <c>installedSdkMismatch</c> (the next start would load another one). Read-only; "unknown" for what the
+    /// build could not record.
     /// </summary>
     [HttpGet("version")]
     public ActionResult<ApiResponse<BridgeVersionResponse>> GetVersion()
     {
         var build = BuildInfo.Read(typeof(HealthController).Assembly);
-        var builtSdk = BuildInfo.SdkVersion(typeof(HealthController).Assembly);
-        var loadedSdk = BuildInfo.VersionOf(typeof(InsERT.Moria.Sfera.Uchwyt).Assembly);
+        var sfera = typeof(InsERT.Moria.Sfera.Uchwyt).Assembly;
+        // Only the informational version names the release: the assembly version of Sfera is 1.0.0.0 in every one.
+        var loadedRelease = sfera.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
         string installed;
         try
         {
@@ -146,10 +149,12 @@ public class HealthController : ControllerBase
             Commit = build.Commit,
             Dirty = build.Dirty,
             BuiltAtUtc = build.BuiltAtUtc,
-            SdkVersion = loadedSdk,
+            SdkVersion = BuildInfo.VersionOf(sfera),
             InstalledNexoVersion = installed,
-            BuiltSdkVersion = builtSdk,
-            SdkMismatch = NexoSdkSynchronizer.DiffersFromBuild(builtSdk, loadedSdk, installed),
+            BuiltSdkVersion = build.SdkVersion,
+            SdkMismatch = NexoSdkSynchronizer.DiffersFromBuild(
+                build.SdkVersion, loadedRelease, NexoSdkSynchronizer.LastSyncResult?.InstalledVersion),
+            InstalledSdkMismatch = NexoSdkSynchronizer.DiffersFromBuild(build.SdkVersion, installed),
         }));
     }
 
@@ -187,10 +192,18 @@ public class BridgeVersionResponse
     public string BuiltSdkVersion { get; set; } = BuildInfo.Unknown;
 
     /// <summary>
-    /// True: <see cref="SdkVersion"/> or <see cref="InstalledNexoVersion"/> is another release than
-    /// <see cref="BuiltSdkVersion"/> (the startup log has the error); false: they match; null: unknown.
+    /// True: the bridge runs on another SDK release than <see cref="BuiltSdkVersion"/>: the SDK it loaded
+    /// (<see cref="SdkVersion"/>) or the deployment the SDK sync picked at startup differs (when the sync picked one, the
+    /// startup log has the error). False: they match. Null: unknown.
     /// </summary>
     public bool? SdkMismatch { get; set; }
+
+    /// <summary>
+    /// True: the newest Nexo deployment on the host now (<see cref="InstalledNexoVersion"/>) is another release than
+    /// <see cref="BuiltSdkVersion"/>, so the next start would load it (e.g. a newer Nexo installed before the database
+    /// conversion). Null: unknown.
+    /// </summary>
+    public bool? InstalledSdkMismatch { get; set; }
 }
 
 public class HealthCheckResponse

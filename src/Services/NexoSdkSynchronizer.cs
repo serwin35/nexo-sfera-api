@@ -17,6 +17,14 @@ public static class NexoSdkSynchronizer
 
     private const string SferaDllName = "InsERT.Moria.Sfera.dll";
 
+    private const string MismatchMessage =
+        "[SDK Sync] The bridge was built on Nexo SDK {BuiltSdk}, but the deployment the SDK sync picked ({Path}) is " +
+        "{DeploymentSdk}. Rebuild the bridge on that SDK (scripts/setup-sdk.ps1) after the database conversion; until then " +
+        "Sfera:NexoInstallPath can point at the Binaries folder of the build's release.";
+
+    private const string UnknownBuildMessage =
+        "[SDK Sync] The build did not record its Nexo SDK release, so the deployment is not checked against it.";
+
     /// <summary>
     /// Result of the last sync operation (from startup).
     /// </summary>
@@ -31,7 +39,7 @@ public static class NexoSdkSynchronizer
         bool alsoSyncSource = false, string? sourceLibDir = null,
         bool preferDeploymentBinaries = true, string? fallbackUrl = null, string? fallbackToken = null)
     {
-        var result = new SdkSyncResult();
+        var result = new SdkSyncResult { BuiltSdkVersion = BuiltSdkVersion() };
 
         try
         {
@@ -72,16 +80,9 @@ public static class NexoSdkSynchronizer
             // Get version info for reporting (may be 1.0.0.0 due to obfuscation)
             var sourceVersionInfo = FileVersionInfo.GetVersionInfo(sourceDllPath);
             result.InstalledVersion = sourceVersionInfo.ProductVersion ?? sourceVersionInfo.FileVersion;
-            CompareWithBuild(result);
-            if (result.SdkVersionMismatch == true)
-            {
-                // The pick stays the newest deployment: the database is converted to it, and refusing to start helps no one.
-                logger?.LogError(
-                    "[SDK Sync] The bridge was built on Nexo SDK {BuiltSdk}, but the deployment it loads ({Path}) is {DeploymentSdk}. " +
-                    "Rebuild the bridge on that SDK (scripts/setup-sdk.ps1) once the database is converted to it; until then " +
-                    "Sfera:NexoInstallPath can point at the Binaries folder of the build's release.",
-                    result.BuiltSdkVersion, dllDir, result.InstalledVersion);
-            }
+            result.SdkMismatch = DiffersFromBuild(result.BuiltSdkVersion, result.InstalledVersion);
+            // The pick and the startup stay as they are: rebuilding the bridge or pinning the folder is the operator's call.
+            LogBuildCheck(result, logger);
 
             // Hash match means SAME VERSION of Sfera, not "nothing to do": the SDK needs hundreds of
             // dependencies at runtime (e.g. InsERT.Moria.Narzedzia), which may be missing (fresh machine)
@@ -449,7 +450,7 @@ public static class NexoSdkSynchronizer
 
     /// <summary>
     /// Whether a Nexo SDK version ("63.0.0.9652+hash" or "63.0.0.9652": a deployment's, the loaded one) is another release
-    /// than <paramref name="built"/>, the one the bridge was built on (<see cref="BuildInfo.SdkVersion(System.Reflection.Assembly)"/>):
+    /// than <paramref name="built"/>, the one the bridge was built on (<see cref="BuildInfo.Values.SdkVersion"/>):
     /// true when any readable version differs, false when every readable one matches, null when the build's or every
     /// other version is unknown.
     /// </summary>
@@ -464,11 +465,28 @@ public static class NexoSdkSynchronizer
         return known.Any(v => v != expected);
     }
 
-    private static void CompareWithBuild(SdkSyncResult result)
+    /// <summary>
+    /// Repeats the release check of the startup sync (<see cref="LastSyncResult"/>) through the host's logger: the sync
+    /// runs before the host exists and logs to the console only.
+    /// </summary>
+    public static void LogBuildCheck(ILogger logger)
     {
-        result.BuiltSdkVersion = BuildInfo.SdkVersion(typeof(NexoSdkSynchronizer).Assembly);
-        result.SdkVersionMismatch = DiffersFromBuild(result.BuiltSdkVersion, result.InstalledVersion);
+        if (_lastSyncResult is { } result) LogBuildCheck(result, logger);
     }
+
+    private static void LogBuildCheck(SdkSyncResult result, ILogger? logger)
+    {
+        if (result.SdkMismatch == true)
+        {
+            logger?.LogError(MismatchMessage, result.BuiltSdkVersion, result.DetectedInstallPath, result.InstalledVersion);
+        }
+        else if (result.InstalledVersion != null && result.BuiltSdkVersion == BuildInfo.Unknown)
+        {
+            logger?.LogWarning(UnknownBuildMessage);
+        }
+    }
+
+    private static string BuiltSdkVersion() => BuildInfo.Read(typeof(NexoSdkSynchronizer).Assembly).SdkVersion;
 
     private static Version? ParseVersionPrefix(string? raw)
     {
@@ -815,7 +833,8 @@ public static class NexoSdkSynchronizer
                 result.InstalledVersion = info.ProductVersion ?? info.FileVersion;
             }
 
-            CompareWithBuild(result);
+            result.BuiltSdkVersion = BuiltSdkVersion();
+            result.SdkMismatch = DiffersFromBuild(result.BuiltSdkVersion, result.InstalledVersion);
 
             if (result.LocalVersion == null)
             {

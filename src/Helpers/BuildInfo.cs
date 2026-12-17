@@ -14,8 +14,12 @@ public static class BuildInfo
     public const string BuiltAtKey = "BuildTimeUtc";
     public const string SdkVersionKey = "NexoSdkVersion";
 
-    /// <summary>What the build recorded; <see cref="Unknown"/> for a value the build could not read (no git).</summary>
-    public sealed record Values(string Commit, bool? Dirty, string BuiltAtUtc);
+    /// <summary>
+    /// What the build recorded; <see cref="Unknown"/> for a value the build could not read (no git, no SDK).
+    /// <see cref="SdkVersion"/> is the Nexo SDK release the bridge was built on: <c>ProductVersion</c> of
+    /// <c>InsERT.Moria.Sfera.dll</c> in <c>NexoSdkPath</c>, without "+hash" (e.g. 63.0.0.9652).
+    /// </summary>
+    public sealed record Values(string Commit, bool? Dirty, string BuiltAtUtc, string SdkVersion = Unknown);
 
     public static Values Read(Assembly assembly) => Read(assembly.GetCustomAttributes<AssemblyMetadataAttribute>());
 
@@ -42,17 +46,8 @@ public static class BuildInfo
             _ => null,
         };
 
-        return new Values(commit.ToLowerInvariant(), dirty, Get(BuiltAtKey));
+        return new Values(commit.ToLowerInvariant(), dirty, Get(BuiltAtKey), Get(SdkVersionKey));
     }
-
-    /// <summary>
-    /// The Nexo SDK release the bridge was built on: <c>ProductVersion</c> of <c>InsERT.Moria.Sfera.dll</c> in
-    /// <c>NexoSdkPath</c>, without "+hash" (e.g. 63.0.0.9652), or <see cref="Unknown"/> when the build could not read it.
-    /// </summary>
-    public static string SdkVersion(Assembly assembly) => SdkVersion(assembly.GetCustomAttributes<AssemblyMetadataAttribute>());
-
-    public static string SdkVersion(IEnumerable<AssemblyMetadataAttribute> metadata) =>
-        metadata.LastOrDefault(m => m.Key == SdkVersionKey)?.Value?.Trim() is { Length: > 0 } value ? value : Unknown;
 
     /// <summary>The informational version of an assembly (the Nexo SDK one carries "63.0.0.9652+hash").</summary>
     public static string VersionOf(Assembly assembly) =>

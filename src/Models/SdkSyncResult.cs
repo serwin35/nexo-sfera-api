@@ -17,14 +17,17 @@ public class SdkSyncResult
     public string? LocalVersion { get; set; }
     public string? InstalledVersion { get; set; }
 
-    /// <summary>The Nexo SDK release the bridge was built on (<c>BuildInfo.SdkVersion</c>), or "unknown".</summary>
+    /// <summary>
+    /// The Nexo SDK release the bridge was built on (<c>BuildInfo.Values.SdkVersion</c>), or "unknown"; null when the
+    /// check did not run.
+    /// </summary>
     public string? BuiltSdkVersion { get; set; }
 
     /// <summary>
-    /// True: the deployment (<see cref="InstalledVersion"/>) is another SDK release than <see cref="BuiltSdkVersion"/>;
-    /// null when either is unknown.
+    /// True: the deployment (<see cref="InstalledVersion"/>: the one the sync picked, or the newest one the live check
+    /// finds) is another SDK release than <see cref="BuiltSdkVersion"/>; null when either is unknown or there is none.
     /// </summary>
-    public bool? SdkVersionMismatch { get; set; }
+    public bool? SdkMismatch { get; set; }
     public string? DetectedInstallPath { get; set; }
     public int FilesCopied { get; set; }
     public int FilesSkipped { get; set; }

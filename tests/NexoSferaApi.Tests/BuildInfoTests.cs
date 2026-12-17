@@ -44,7 +44,9 @@ public sealed class BuildInfoTests
     [Fact]
     public void ReadsTheNexoSdkReleaseOfTheBuild()
     {
-        Assert.Equal("63.0.0.9652", BuildInfo.SdkVersion(new[] { Meta(BuildInfo.SdkVersionKey, " 63.0.0.9652\n") }));
+        var values = BuildInfo.Read(new[] { Meta(BuildInfo.SdkVersionKey, " 63.0.0.9652\n") });
+
+        Assert.Equal("63.0.0.9652", values.SdkVersion);
     }
 
     [Theory]
@@ -52,31 +54,24 @@ public sealed class BuildInfoTests
     [InlineData(null)]
     public void ASdkReleaseTheBuildCouldNotReadIsUnknown(string? value)
     {
-        Assert.Equal(BuildInfo.Unknown, BuildInfo.SdkVersion(new[] { Meta(BuildInfo.SdkVersionKey, value) }));
-        Assert.Equal(BuildInfo.Unknown, BuildInfo.SdkVersion(Array.Empty<AssemblyMetadataAttribute>()));
+        Assert.Equal(BuildInfo.Unknown, BuildInfo.Read(new[] { Meta(BuildInfo.SdkVersionKey, value) }).SdkVersion);
     }
 
     [Fact]
-    public void TheBuildBakesTheSdkReleaseUnderTheKeyBuildInfoReads()
+    public void AnOlderBuildWithoutTheSdkReleaseIsUnknown()
     {
-        var csproj = File.ReadAllText(Path.Combine(SourceRoot(), "NexoSferaApi.csproj"));
-
-        Assert.Contains($"<_Parameter1>{BuildInfo.SdkVersionKey}</_Parameter1>", csproj);
-        Assert.Contains("InsERT.Moria.Sfera.dll'))", csproj);
+        Assert.Equal(BuildInfo.Unknown, BuildInfo.Read(new[] { Meta(BuildInfo.CommitKey, Commit) }).SdkVersion);
     }
 
-    private static string SourceRoot()
+    [Fact]
+    public void TheBuildBakesTheProductVersionOfTheSferaItReferences()
     {
-        var configured = Environment.GetEnvironmentVariable("NEXO_SOURCE_ROOT");
-        if (!string.IsNullOrWhiteSpace(configured)) return configured;
+        // The Sfera DLL next to the tests is the one the bridge was built against (copied from NexoSdkPath).
+        var sfera = Path.Combine(AppContext.BaseDirectory, "InsERT.Moria.Sfera.dll");
+        var product = System.Diagnostics.FileVersionInfo.GetVersionInfo(sfera).ProductVersion;
 
-        for (var current = new DirectoryInfo(AppContext.BaseDirectory); current is not null; current = current.Parent)
-        {
-            var candidate = Path.Combine(current.FullName, "src");
-            if (File.Exists(Path.Combine(candidate, "NexoSferaApi.csproj"))) return candidate;
-        }
-
-        throw new DirectoryNotFoundException("src/NexoSferaApi.csproj not found above the test binaries; set NEXO_SOURCE_ROOT.");
+        Assert.False(string.IsNullOrWhiteSpace(product));
+        Assert.Equal(product!.Split('+')[0], BuildInfo.Read(typeof(BuildInfo).Assembly).SdkVersion);
     }
 
     [Fact]

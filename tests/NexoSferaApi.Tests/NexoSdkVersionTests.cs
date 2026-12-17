@@ -88,7 +88,7 @@ public sealed class NexoSdkVersionTests
     }
 
     [Fact]
-    public void ANewerDeploymentThanTheBuildIsAMismatch()
+    public void ADeploymentOfAnotherReleaseThanTheBuildIsAMismatch()
     {
         // Nexo 64 installed before the database conversion: the newest deployment wins, and the bridge built on 63 says so.
         Assert.True(NexoSdkSynchronizer.DiffersFromBuild("63.0.0.9652", "64.0.0.9700+0123456789abcdef"));

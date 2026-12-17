@@ -38,11 +38,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added (2026-12-17) - the SDK release of the build is checked at startup (COD-5161)
 - The build bakes the Nexo SDK it is built on into the assembly (`AssemblyMetadata` `NexoSdkVersion`: `ProductVersion` of
-  `InsERT.Moria.Sfera.dll` in `NexoSdkPath`, without "+hash", read by an inline MSBuild task). `NexoSdkSynchronizer` still
-  loads the newest deployment, but logs an error at startup when it is another release than the build's (a newer Nexo
-  installed before the database conversion), and `GET /api/health/version` shows `builtSdkVersion` and `sdkMismatch`
-  (the loaded SDK or the installed deployment differs from the build). `GET /api/health/sdk-sync` and
-  `/api/health/sdk-version-check` carry `builtSdkVersion` and `sdkVersionMismatch`. Startup is not refused.
+  `InsERT.Moria.Sfera.dll` in `NexoSdkPath`, without "+hash", read by an inline MSBuild task). The startup SDK sync
+  (`Sfera:AutoSyncSdk`) still picks the newest deployment, but logs an error when it is another release than the
+  build's (a newer Nexo installed before the database conversion), on the console and again through the host's logger;
+  a build without the release logs a warning. Startup is not refused.
+- `GET /api/health/version`: `builtSdkVersion`; `sdkMismatch` (the bridge runs on another release: the SDK it loaded or
+  the deployment the sync picked at startup); `installedSdkMismatch` (the newest deployment on the host now differs, so
+  the next start would load it). `GET /api/health/sdk-sync` and `/api/health/sdk-version-check` carry `builtSdkVersion`
+  and `sdkMismatch` for their deployment.
 
 ### Fixed (2026-12-17) - SDK deployment picked by its real version
 - `NexoSdkSynchronizer` ranked Nexo deployments by `FileVersion` of `InsERT.Moria.Sfera.dll`, which is 1.0.0.0 in every

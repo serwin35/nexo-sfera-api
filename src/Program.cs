@@ -278,6 +278,9 @@ builder.Services.AddCors(options =>
 
 var app = builder.Build();
 
+// The SDK sync ran before the host and logged to the console only; its release check goes to the host's log too.
+NexoSdkSynchronizer.LogBuildCheck(app.Logger);
+
 // Configure the HTTP request pipeline
 
 // Add error handling middleware first
