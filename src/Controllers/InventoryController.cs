@@ -803,16 +803,21 @@ public class InventoryController : ControllerBase
             return BadRequest(ApiResponse<object>.Error("page must be >= 1 and pageSize between 1 and 1000"));
         }
 
+        var grantedBranches = RequestBranch.Granted(User);
         try
         {
-            var (rows, mismatches) = await _sferaService.ExecuteWithLockAsync(() =>
+            var (rows, mismatches, branches) = await _sferaService.ExecuteWithLockAsync(() =>
             {
                 var sfera = _sferaService.GetSfera();
-                var all = ReservationReader.OpenReservations(sfera);
-                var counters = ReservationReader.Counters(sfera, productId.HasValue ? new[] { productId.Value } : null);
-                var listed = all.GroupBy(r => r.ProductId).ToDictionary(g => g.Key, g => g.Sum(r => r.Open));
-                var symbols = all.GroupBy(r => r.ProductId).ToDictionary(g => g.Key, g => g.First().ProductSymbol);
-                return (all, ReservationRules.ChecksumErrors(listed, counters, symbols, productId));
+                var (all, errors) = ReadCheckedReservations(sfera, productId);
+                if (errors.Count > 0)
+                {
+                    // Rezerwacje and StanyMagazynowe are two queries; Subiekt may write between them. Read once more.
+                    (all, errors) = ReadCheckedReservations(sfera, productId);
+                }
+
+                var units = DocumentReadScope.Branches(sfera, all.Where(r => r.DocumentId != null).Select(r => r.DocumentId!.Value), grantedBranches);
+                return (all, errors, units);
             });
 
             if (mismatches.Count > 0)
@@ -825,6 +830,7 @@ public class InventoryController : ControllerBase
 
             var symbol = warehouseSymbol?.Trim();
             var filtered = rows
+                .Select(r => Readable(r, branches, grantedBranches) ? r : HideDocument(r))
                 .Where(r => productId == null || r.ProductId == productId)
                 .Where(r => customerId == null || r.CustomerId == customerId)
                 .Where(r => string.IsNullOrEmpty(symbol) || string.Equals(r.WarehouseSymbol, symbol, StringComparison.OrdinalIgnoreCase))
@@ -837,8 +843,8 @@ public class InventoryController : ControllerBase
                 Data = filtered.Skip((page - 1) * pageSize).Take(pageSize).Select(r => new ReservationDto
                 {
                     Id = r.ReservationId,
-                    LineId = r.LineId ?? r.SupplementedLineId,
-                    IsSupplementary = r.SupplementedLineId != null && r.LineId == null,
+                    LineId = r.HoldingLineId,
+                    IsSupplementary = r.IsSupplementary,
                     ProductId = r.ProductId,
                     ProductSymbol = r.ProductSymbol,
                     ProductName = r.ProductName,
@@ -869,6 +875,48 @@ public class InventoryController : ControllerBase
             return StatusCode(500, ApiResponse<object>.Error("Error retrieving reservations", new List<string> { ex.Message }));
         }
     }
+
+    /// <summary>Every open reservation and the products where it does not add up to the stock counters.</summary>
+    private static (List<ReservationReader.OpenRow> Rows, List<string> Mismatches) ReadCheckedReservations(
+        Uchwyt sfera, int? productId)
+    {
+        var all = ReservationReader.OpenReservations(sfera);
+        var counters = ReservationReader.Counters(sfera, productId.HasValue ? new[] { productId.Value } : null);
+        var byProduct = all.GroupBy(r => r.ProductId).ToList();
+        var listed = byProduct.ToDictionary(g => g.Key, g => g.Sum(r => r.Open));
+        var symbols = byProduct.ToDictionary(g => g.Key, g => g.First().ProductSymbol);
+        return (all, ReservationRules.ChecksumErrors(listed, counters, symbols, productId));
+    }
+
+    /// <summary>A key limited to branches reads the document of a reservation only in them (<see cref="DocumentReadScope"/>).</summary>
+    private static bool Readable(
+        ReservationReader.OpenRow row, IReadOnlyDictionary<int, DocumentUnit> branches, IReadOnlyCollection<string> grantedBranches) =>
+        grantedBranches.Count == 0
+        || row.DocumentId == null
+        || (branches.TryGetValue(row.DocumentId.Value, out var unit) && DocumentReadScope.Readable(grantedBranches, unit));
+
+    /// <summary>
+    /// The reservation without its document: a key limited to other branches still sees the quantity (the list stays
+    /// complete) but not the document, its customer or its line.
+    /// </summary>
+    private static ReservationReader.OpenRow HideDocument(ReservationReader.OpenRow row) => new()
+    {
+        ReservationId = row.ReservationId,
+        ProductId = row.ProductId,
+        ProductSymbol = row.ProductSymbol,
+        ProductName = row.ProductName,
+        Reserved = row.Reserved,
+        Realized = row.Realized,
+        IsStock = row.IsStock,
+        ExpiresAt = row.ExpiresAt,
+        StockUnitSymbol = row.StockUnitSymbol,
+        BaseUnitSymbol = row.BaseUnitSymbol,
+        DocumentSymbol = row.DocumentSymbol,
+        DocumentStatus = "in a branch this API key was not granted",
+        LineWarehouseSymbol = row.LineWarehouseSymbol,
+        DocumentWarehouseSymbol = row.DocumentWarehouseSymbol,
+        ReservedWarehouseSymbol = row.ReservedWarehouseSymbol,
+    };
 
     /// <summary>
     /// Get reservations for a specific product

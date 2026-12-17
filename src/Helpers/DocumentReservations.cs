@@ -1,3 +1,4 @@
+using System.Globalization;
 using InsERT.Moria.Dokumenty.Logistyka;
 using InsERT.Moria.ModelDanych;
 using InsERT.Moria.Sfera;
@@ -37,7 +38,7 @@ public static class DocumentReservations
         var restore = string.Equals(action, Rules.Restore, StringComparison.OrdinalIgnoreCase);
         if (!release && !restore)
         {
-            result.Refusals.Add("action must be 'release' or 'restore'.");
+            result.Refusals.Add($"action must be '{Rules.Release}' or '{Rules.Restore}'.");
             return result;
         }
 
@@ -58,21 +59,26 @@ public static class DocumentReservations
         var before = ReservationReader.LineHolds(sfera, id);
         result.LinesBefore = before.Select(Map).ToList();
         var productIds = before.Where(b => b.ProductId != null).Select(b => b.ProductId!.Value).Distinct().ToList();
-        result.CountersBefore = Map(ReservationReader.Counters(sfera, productIds));
+        var countersBefore = ReservationReader.Counters(sfera, productIds);
+        result.CountersBefore = Map(countersBefore);
 
         var header = sfera.Dokumenty().Dane.Wszystkie()
             .Where(d => d.Id == id)
-            .Select(d => new { d.StatusDokumentuId, StatusName = d.StatusDokumentu.Nazwa, d.SkutekMagazynowy })
+            .Select(d => new { d.StatusDokumentuId, d.SkutekMagazynowy })
             .FirstOrDefault();
-        result.StatusBefore = header == null ? null : $"{header.StatusDokumentuId} {header.StatusName}";
+        var statuses = ReadStatuses(sfera);
+        var current = statuses.FirstOrDefault(s => s.Id == header?.StatusDokumentuId);
+        result.StatusBefore = current == null ? header?.StatusDokumentuId.ToString(CultureInfo.InvariantCulture) : $"{current.Id} {current.Name}";
         var isOrder = entity is DokumentZK;
-        var orderType = isOrder
-            ? sfera.ZamowieniaOdKlientow().Dane.Wszystkie().Where(d => d.Id == id).Select(d => d.TypRezerwacji).FirstOrDefault()
-            : null;
+        var facts = new Rules.DocumentFacts(
+            isOrder,
+            isOrder ? sfera.ZamowieniaOdKlientow().Dane.Wszystkie().Where(d => d.Id == id).Select(d => d.TypRezerwacji).FirstOrDefault() : null,
+            header?.SkutekMagazynowy,
+            current,
+            before.Sum(b => b.Hold.Total));
+        var ask = new Rules.Ask(wanted.Count > 0, request.StatusId != null);
 
-        var (method, refusal) = release
-            ? Rules.ReleaseMethod(name, isOrder, orderType, wanted.Count > 0, request.StatusId != null)
-            : Rules.RestoreMethod(name, isOrder, orderType, wanted.Count > 0, request.StatusId != null);
+        var (method, refusal) = release ? Rules.ReleaseMethod(name, facts, ask) : Rules.RestoreMethod(name, facts, ask);
         if (refusal != null)
         {
             result.Refusals.Add(refusal);
@@ -84,7 +90,7 @@ public static class DocumentReservations
         if (method == Rules.Method.Status)
         {
             var documentType = SdkMember.Read<int?>(() => entity.Konfiguracja.TypDokumentu, null);
-            var choice = Rules.ChooseStatus(name, documentType, ReadStatuses(sfera), request.StatusId, reserving: restore);
+            var choice = Rules.ChooseStatus(name, documentType, statuses, request.StatusId, reserving: restore);
             result.StatusCandidates = choice.Candidates.Select(s => $"{s.Id} {s.Name}").ToList();
             if (choice.Error != null)
             {
@@ -94,21 +100,31 @@ public static class DocumentReservations
 
             target = choice.Chosen!;
         }
-        else if (release && Rules.SupplementaryComesBack(name, header?.SkutekMagazynowy, before.Select(b => b.Hold), wanted) is { } comesBack)
+        else if (release && Rules.SupplementaryComesBack(name, facts.StockEffect, before.Select(b => b.Hold), wanted) is { } comesBack)
         {
             result.Refusals.Add(comesBack);
             return result;
         }
 
-        var businessObject = documents.Znajdz(entity);
-        using var disposable = businessObject as IDisposable;
-        if (businessObject is not IObiektBiznesowy saveable)
+        object? businessObject;
+        try
         {
-            result.Refusals.Add($"{name}: Nexo did not open it for editing.");
+            businessObject = documents.Znajdz(entity);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            logger.LogWarning(ex, "[reservations] Nexo did not open {Name} for editing", name);
+            result.Refusals.Add($"{name}: Nexo did not open it for editing: {ex.Message}");
             return result;
         }
 
-        Dokument copy = ((dynamic)businessObject).Dane;
+        using var disposable = businessObject as IDisposable;
+        if (businessObject is not IObiektBiznesowy saveable || SdkMember.Read<Dokument?>(() => ((dynamic)businessObject).Dane as Dokument, null) is not { } copy)
+        {
+            result.Refusals.Add($"{name}: Nexo did not open it for editing (no business object or no document).");
+            return result;
+        }
+
         var changedLineIds = new List<int>();
         if (target != null)
         {
@@ -125,25 +141,42 @@ public static class DocumentReservations
             result.Refusals.Add("No line to change.");
         }
 
+        result.LinesOnCopy = LinesOnCopy(copy);
         result.CanSave = SdkMember.Read<bool?>(() => saveable.MoznaZapisac, null);
+        if (result.CanSave == false)
+        {
+            result.Errors.AddRange(SdkErrors.Of(saveable));
+            if (request.Apply && result.Refusals.Count == 0)
+            {
+                result.Refusals.Add($"{name}: Nexo refuses the change (MoznaZapisac is false); see errors.");
+            }
+        }
+
         if (result.Refusals.Count > 0 || !request.Apply)
         {
-            if (result.CanSave == false)
-            {
-                result.Errors.AddRange(SdkErrors.Of(saveable));
-            }
-
             return result;  // disposed unsaved: nothing changes
         }
 
-        result.Saved = saveable.Zapisz();
+        try
+        {
+            result.Saved = saveable.Zapisz();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // The outcome is unknown: the caller gets statusBefore and linesBefore to read the document and to restore it.
+            logger.LogError(ex, "[reservations] {Name}: Zapisz() threw", name);
+            result.SaveFailed = true;
+            result.Errors.Add($"Zapisz() threw: {ex.Message}");
+            return result;
+        }
+
         if (!result.Saved)
         {
             result.Errors.AddRange(SdkErrors.Of(saveable));
             return result;
         }
 
-        ReadBack(sfera, id, productIds, release, changedLineIds, result);
+        ReadBack(sfera, id, productIds, release, changedLineIds, before, countersBefore, result);
         return result;
     }
 
@@ -249,23 +282,65 @@ public static class DocumentReservations
         }
     }
 
-    /// <summary>After a save: lines, counters and status as the database holds them, and what a release left.</summary>
+    /// <summary>
+    /// After a save: lines, counters and status as the database holds them, and what a release left: released lines still
+    /// held, and products whose counters dropped by less than the released lines held.
+    /// </summary>
     private static void ReadBack(
         Uchwyt sfera, int id, IReadOnlyCollection<int> productIds, bool release, IReadOnlyCollection<int> changedLineIds,
+        IReadOnlyList<(Rules.LineHold Hold, int? ProductId)> before, Dictionary<int, Rules.ProductCounters> countersBefore,
         ReservationChangeDto result)
     {
         var after = ReservationReader.LineHolds(sfera, id);
         result.LinesAfter = after.Select(Map).ToList();
-        result.CountersAfter = Map(ReservationReader.Counters(sfera, productIds));
+        var countersAfter = ReservationReader.Counters(sfera, productIds);
+        result.CountersAfter = Map(countersAfter);
         var status = sfera.Dokumenty().Dane.Wszystkie()
             .Where(d => d.Id == id)
             .Select(d => new { d.StatusDokumentuId, StatusName = d.StatusDokumentu.Nazwa })
             .FirstOrDefault();
         result.StatusAfter = status == null ? null : $"{status.StatusDokumentuId} {status.StatusName}";
-        if (release)
+        if (!release)
         {
-            result.NotReleased = Rules.NotReleased(after.Select(a => a.Hold), changedLineIds);
+            return;
         }
+
+        result.NotReleased = Rules.NotReleased(after.Select(a => a.Hold), changedLineIds);
+        var releasedByProduct = before
+            .Where(b => b.ProductId != null && changedLineIds.Contains(b.Hold.LineId))
+            .GroupBy(b => b.ProductId!.Value)
+            .ToDictionary(g => g.Key, g => g.Sum(b => b.Hold.Total));
+        result.NotReleased.AddRange(Rules.CountersNotReleased(countersBefore, countersAfter, releasedByProduct));
+    }
+
+    /// <summary>
+    /// What every line of Nexo's copy holds after the change, before any save: the effect of <c>ZwolnijRezerwacje</c>
+    /// or of the status handlers in memory. A line that cannot be read is left out.
+    /// </summary>
+    private static List<ReservationLineDto> LinesOnCopy(Dokument copy)
+    {
+        var lines = new List<ReservationLineDto>();
+        foreach (var position in SdkMember.Read<IEnumerable<PozycjaDokumentu>>(() => copy.Pozycje.OrderBy(p => p.LP).ToList(), Array.Empty<PozycjaDokumentu>()))
+        {
+            var main = SdkMember.Read(() => position.Rezerwacja, null);
+            var supplementary = SdkMember.Read(() => position.RezerwacjaDopelniajaca, null);
+            var mainOpen = main == null ? 0m : Rules.OpenQuantity(SdkMember.Read(() => main.Ilosc, 0m), SdkMember.Read(() => main.IloscZrealizowana, 0m));
+            var isStock = main != null && SdkMember.Read(() => main.Ilosciowa, false);
+            lines.Add(new ReservationLineDto
+            {
+                LineId = SdkMember.Read(() => position.Id, 0),
+                LineNumber = SdkMember.Read(() => position.LP, 0),
+                ProductId = SdkMember.Read<int?>(() => position.AsortymentAktualnyId, null),
+                ProductSymbol = SdkMember.Text(() => position.AsortymentAktualny.Symbol),
+                Delivery = isStock ? 0m : mainOpen,
+                Stock = isStock ? mainOpen : 0m,
+                Supplementary = supplementary == null
+                    ? 0m
+                    : Rules.OpenQuantity(SdkMember.Read(() => supplementary.Ilosc, 0m), SdkMember.Read(() => supplementary.IloscZrealizowana, 0m)),
+            });
+        }
+
+        return lines;
     }
 
     /// <summary>Every document status with what the rules check, in one SQL projection.</summary>

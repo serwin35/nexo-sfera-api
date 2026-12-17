@@ -7672,6 +7672,17 @@ public class DocumentsController : ControllerBase
             return NotFound(ApiResponse<ReservationChangeDto>.Error(result.Refusals.First(), result.Refusals));
         }
 
+        if (result.SaveFailed)
+        {
+            return StatusCode(500, new ApiResponse<ReservationChangeDto>
+            {
+                Success = false,
+                Data = result,
+                Message = "Saving failed and the outcome is unknown; read the document (statusBefore, linesBefore) before retrying",
+                Errors = result.Errors,
+            });
+        }
+
         if (result.Refusals.Count > 0 || (request.Apply && !result.Saved))
         {
             return BadRequest(new ApiResponse<ReservationChangeDto>

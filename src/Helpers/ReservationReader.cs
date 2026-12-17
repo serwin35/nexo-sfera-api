@@ -38,10 +38,10 @@ public static class ReservationReader
             .OrderBy(r => r.LP)
             .Select(r =>
             {
-                var main = Open(r.MainQuantity, r.MainRealized);
+                var main = ReservationRules.OpenQuantity(r.MainQuantity, r.MainRealized);
                 var isStock = r.MainIsStock == true;
                 return (new ReservationRules.LineHold(r.LineId, r.LP, r.Symbol, isStock ? 0m : main, isStock ? main : 0m,
-                    Open(r.SupplementaryQuantity, r.SupplementaryRealized)), r.ProductId);
+                    ReservationRules.OpenQuantity(r.SupplementaryQuantity, r.SupplementaryRealized)), r.ProductId);
             })
             .ToList();
     }
@@ -109,10 +109,21 @@ public static class ReservationReader
         /// <summary>Held by an inventory count line (<c>PozycjeInwentaryzacji.RezerwacjaId</c>).</summary>
         public int? InventoryId { get; set; }
 
-        /// <summary>First warehouse of a stock reservation's reserved quantities (<c>IlosciZarezerwowane</c>).</summary>
+        /// <summary>
+        /// Warehouse of a stock reservation's reserved quantities (<c>IlosciZarezerwowane</c>), the first by symbol, for a
+        /// reservation no line holds.
+        /// </summary>
         public string? ReservedWarehouseSymbol { get; set; }
 
-        public decimal Open => Math.Max(0m, Reserved - Realized);
+        /// <summary>The open part, stock unit (<see cref="ReservationRules.OpenQuantity"/>).</summary>
+        public decimal Open => ReservationRules.OpenQuantity(Reserved, Realized);
+
+        /// <summary>The line that holds it, as its own reservation or as the supplementary one.</summary>
+        public int? HoldingLineId => LineId ?? SupplementedLineId;
+
+        /// <summary>Held only as a line's <c>RezerwacjaDopelniajaca</c>.</summary>
+        public bool IsSupplementary => LineId == null && SupplementedLineId != null;
+
         public string? WarehouseSymbol => LineWarehouseSymbol ?? DocumentWarehouseSymbol ?? ReservedWarehouseSymbol;
     }
 
@@ -161,7 +172,7 @@ public static class ReservationReader
                 SupplementedDocumentWarehouse = r.PozycjaDokumentuDlaKtorejDopelniajaca.Dokument.Magazyn.Symbol,
 
                 InventoryId = r.PozycjeInwentaryzacji.Select(p => (int?)p.Inwentaryzacja.Id).FirstOrDefault(),
-                ReservedWarehouse = r.IlosciZarezerwowane.Select(i => i.Magazyn.Symbol).FirstOrDefault(),
+                ReservedWarehouse = r.IlosciZarezerwowane.Select(i => i.Magazyn.Symbol).OrderBy(w => w).FirstOrDefault(),
             })
             .ToList();
 
@@ -197,5 +208,4 @@ public static class ReservationReader
         }).ToList();
     }
 
-    private static decimal Open(decimal? quantity, decimal? realized) => ReservationRules.OpenQuantity(quantity, realized);
 }

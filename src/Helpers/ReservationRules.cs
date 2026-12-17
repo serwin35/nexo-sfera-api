@@ -78,65 +78,113 @@ public static class ReservationRules
         _ => $"TypRezerwacji {type}",
     };
 
+    /// <summary><c>Dokument.SkutekMagazynowy</c>: the document reserves.</summary>
+    public const byte ReservationEffect = 1;
+
+    /// <summary><c>Dokument.SkutekMagazynowy</c>: the document reserves partially ("Częściowa rezerwacja dostaw").</summary>
+    public const byte PartialReservationEffect = 2;
+
+    /// <summary>What the rules need to know about the document, read from the database.</summary>
+    /// <param name="IsCustomerOrder">A customer order (<c>DokumentZK</c>).</param>
+    /// <param name="ReservationType"><c>DokumentZK.TypRezerwacji</c>; null for an order that reserves nothing or another document.</param>
+    /// <param name="StockEffect"><c>Dokument.SkutekMagazynowy</c>.</param>
+    /// <param name="CurrentStatus">The document's status; null when it could not be read.</param>
+    /// <param name="Held">What its lines hold together, every kind (stock unit).</param>
+    public sealed record DocumentFacts(bool IsCustomerOrder, byte? ReservationType, byte? StockEffect, Status? CurrentStatus, decimal Held);
+
+    /// <summary>What the request asks besides the action.</summary>
+    /// <param name="LinesChosen"><c>symbols</c> names lines.</param>
+    /// <param name="StatusNamed"><c>statusId</c> is sent.</param>
+    public sealed record Ask(bool LinesChosen, bool StatusNamed);
+
     /// <summary>
-    /// How a release is made. A customer order with a reservation type is released by its status, whole: per line Nexo
-    /// reserves the line again at the save. Any other document (or an order whose status reserves nothing, with lines
-    /// still held) is released line by line.
+    /// How a release is made. A customer order with a reservation type is released whole by a status without reservation.
+    /// Chosen lines of such an order are released one by one, except on a partial reservation status, where the save
+    /// turns them into supplementary reservations (17.12.2026, ZK 2026/07/3). Any other document, or an order whose status
+    /// reserves nothing but whose lines are still held, is released line by line.
     /// </summary>
-    public static (Method? Method, string? Refusal) ReleaseMethod(
-        string name, bool isCustomerOrder, byte? orderReservationType, bool linesChosen, bool statusNamed)
+    public static (Method? Method, string? Refusal) ReleaseMethod(string name, DocumentFacts document, Ask ask)
     {
-        if (!isCustomerOrder || orderReservationType == null)
+        if (!document.IsCustomerOrder || document.ReservationType == null)
         {
-            return statusNamed
-                ? (null, $"statusId: {name} is released line by line (it is {(isCustomerOrder ? "a customer order whose status reserves nothing" : "not a customer order")}); send no statusId.")
+            return ask.StatusNamed
+                ? (null, $"statusId: {name} is released line by line (it is " +
+                         $"{(document.IsCustomerOrder ? "a customer order whose status reserves nothing" : "not a customer order")}); send no statusId.")
                 : (Method.Lines, null);
         }
 
-        if (linesChosen)
+        if (ask.LinesChosen)
         {
-            return (null,
-                $"{name} reserves ({ReservationTypeName(orderReservationType)}); Nexo reserves a released line again when the " +
-                "order is saved (with a partial reservation status as a supplementary quantity reservation), so a release " +
-                "of chosen lines would not hold. Release the whole order: send no symbols, it gets a status without reservation.");
+            if (document.StockEffect == PartialReservationEffect)
+            {
+                return (null,
+                    $"{name} reserves partially (status {document.CurrentStatus?.Name ?? "?"}): when the order is saved Nexo " +
+                    "reserves a released line again as a supplementary quantity reservation, so a release of chosen lines " +
+                    "would not hold. Release the whole order: send no symbols, it gets a status without reservation.");
+            }
+
+            return ask.StatusNamed
+                ? (null, $"statusId sets the status of the whole order {name}; send no symbols.")
+                : (Method.Lines, null);
         }
 
-        return (Method.Status, null);
+        if (StatusChangeRefusal(name, document.CurrentStatus) is { } refused)
+        {
+            return (null, refused);
+        }
+
+        return document.Held > 0m
+            ? (Method.Status, null)
+            : (null, $"{name}: no line holds a reservation (linesBefore), so there is nothing to release and its status stays.");
     }
 
     /// <summary>
     /// How a restore is made. A customer order whose status reserves nothing (e.g. after a release) gets a reserving
-    /// status back (<paramref name="statusNamed"/>, whole order); any other document reserves its lines up to their quantity.
+    /// status back (<c>statusId</c>, whole order); any other document reserves its lines up to their quantity.
     /// </summary>
-    public static (Method? Method, string? Refusal) RestoreMethod(
-        string name, bool isCustomerOrder, byte? orderReservationType, bool linesChosen, bool statusNamed)
+    public static (Method? Method, string? Refusal) RestoreMethod(string name, DocumentFacts document, Ask ask)
     {
-        if (!isCustomerOrder)
+        if (!document.IsCustomerOrder)
         {
-            return statusNamed
+            return ask.StatusNamed
                 ? (null, $"statusId: only a customer order (ZK) is restored by its status; {name} is not one.")
                 : (Method.Lines, null);
         }
 
-        if (orderReservationType != null)
+        if (document.ReservationType != null)
         {
-            return statusNamed
-                ? (null, $"statusId: {name} already reserves ({ReservationTypeName(orderReservationType)}); its lines are " +
+            return ask.StatusNamed
+                ? (null, $"statusId: {name} already reserves ({ReservationTypeName(document.ReservationType)}); its lines are " +
                          "restored without a status change, send no statusId.")
                 : (Method.Lines, null);
         }
 
-        if (!statusNamed)
+        if (!ask.StatusNamed)
         {
             return (null,
                 $"{name} has a status without reservation, so Nexo reserves none of its lines; restore it with statusId of a " +
                 "reserving customer order status (the statusBefore of its release).");
         }
 
-        return linesChosen
-            ? (null, $"statusId sets the status of the whole order {name}; send no symbols.")
-            : (Method.Status, null);
+        if (ask.LinesChosen)
+        {
+            return (null, $"statusId sets the status of the whole order {name}; send no symbols.");
+        }
+
+        return StatusChangeRefusal(name, document.CurrentStatus) is { } refused ? (null, refused) : (Method.Status, null);
     }
+
+    /// <summary>
+    /// Why the order's status must not be changed here: unreadable, cancelled (a new status would undo the cancel) or
+    /// closed (it would reopen the order). Null: it may be changed.
+    /// </summary>
+    public static string? StatusChangeRefusal(string name, Status? current) => current switch
+    {
+        null => $"{name}: its status could not be read, so it is not changed; nothing was saved.",
+        { Cancels: true } => $"{name} is cancelled (status {current.Id} {current.Name}); a status change here would undo that.",
+        { Closes: true } => $"{name} is closed (status {current.Id} {current.Name}); a status change here would reopen it.",
+        _ => null,
+    };
 
     /// <summary>
     /// The status for a release (<paramref name="reserving"/> false: reserves nothing, no stock effect) or a restore
@@ -187,7 +235,7 @@ public static class ReservationRules
     /// </summary>
     public static string? SupplementaryComesBack(string name, byte? stockEffect, IEnumerable<LineHold> lines, IReadOnlySet<string> chosenSymbols)
     {
-        if (stockEffect is not (1 or 2))
+        if (stockEffect is not (ReservationEffect or PartialReservationEffect))
         {
             return null;
         }
@@ -213,6 +261,34 @@ public static class ReservationRules
             .OrderBy(l => l.Lp)
             .Select(l => $"LP {l.Lp} {l.Symbol}: still holds {Describe(l)} after the save.")
             .ToList();
+
+    /// <summary>
+    /// After a release was saved: products whose counters (<c>IloscZarezerwowanaIlosciowo + IloscZarezerwowanaDostawowo</c>)
+    /// dropped by less than the released lines held. Catches a reservation the line no longer links but that stays open.
+    /// </summary>
+    public static List<string> CountersNotReleased(
+        IReadOnlyDictionary<int, ProductCounters> before,
+        IReadOnlyDictionary<int, ProductCounters> after,
+        IReadOnlyDictionary<int, decimal> releasedByProduct)
+    {
+        var errors = new List<string>();
+        foreach (var (productId, released) in releasedByProduct.Where(r => r.Value > 0m).OrderBy(r => r.Key))
+        {
+            var was = before.TryGetValue(productId, out var b) ? b.Total : 0m;
+            var now = after.TryGetValue(productId, out var a) ? a.Total : 0m;
+            var dropped = was - now;
+            if (Math.Round(dropped, 6) >= Math.Round(released, 6))
+            {
+                continue;
+            }
+
+            var symbol = b?.Symbol ?? a?.Symbol ?? "?";
+            errors.Add($"{symbol} (product {productId}): the released lines held {Q(released)}, the stock counters dropped by " +
+                       $"{Q(dropped)} ({Q(was)} → {Q(now)}); {Q(released - dropped)} is still reserved.");
+        }
+
+        return errors;
+    }
 
     /// <summary>What a line holds, e.g. "delivery 2, supplementary 4".</summary>
     public static string Describe(LineHold line)

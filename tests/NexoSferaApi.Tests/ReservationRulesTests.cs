@@ -23,60 +23,92 @@ public sealed class ReservationRulesTests
 
     private static readonly Rules.Status[] Statuses = { PartialDelivery, DeliveryReservation, NoReservation, Cancelled, Closed, InvoiceWithoutReservation };
 
+    private static Rules.DocumentFacts PartialOrder(decimal held = 28m) =>
+        new(true, Rules.DeliveryReservationType, Rules.PartialReservationEffect, PartialDelivery, held);
+
+    private static Rules.DocumentFacts OrderWithoutReservation(Rules.Status? current = null) =>
+        new(true, null, 0, current ?? NoReservation, 0m);
+
+    private static readonly Rules.DocumentFacts Invoice = new(false, null, Rules.PartialReservationEffect, InvoiceWithoutReservation, 2m);
+
+    private static readonly Rules.Ask Whole = new(LinesChosen: false, StatusNamed: false);
+    private static readonly Rules.Ask Chosen = new(LinesChosen: true, StatusNamed: false);
+    private static readonly Rules.Ask WholeWithStatus = new(LinesChosen: false, StatusNamed: true);
+
     [Fact]
     public void AReservingOrderIsReleasedWholeByItsStatus()
     {
-        var (method, refusal) = Rules.ReleaseMethod(Order, true, Rules.DeliveryReservationType, linesChosen: false, statusNamed: false);
+        var (method, refusal) = Rules.ReleaseMethod(Order, PartialOrder(), Whole);
 
         Assert.Equal(Rules.Method.Status, method);
         Assert.Null(refusal);
     }
 
     [Fact]
-    public void ChosenLinesOfAReservingOrderAreRefusedBecauseTheSaveReservesThemAgain()
+    public void ChosenLinesOfAPartiallyReservingOrderAreRefusedBecauseTheSaveReservesThemAgain()
     {
-        var (method, refusal) = Rules.ReleaseMethod(Order, true, Rules.DeliveryReservationType, linesChosen: true, statusNamed: false);
+        var (method, refusal) = Rules.ReleaseMethod(Order, PartialOrder(), Chosen);
 
         Assert.Null(method);
+        Assert.Contains("supplementary quantity reservation", refusal);
         Assert.Contains("Release the whole order", refusal);
-        Assert.Contains("supplementary", refusal);
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void AnOrderWithoutReservationTypeOrAnotherDocumentIsReleasedLineByLine(bool isOrder)
-    {
-        var (method, refusal) = Rules.ReleaseMethod("FS 1/2026", isOrder, null, linesChosen: true, statusNamed: false);
-
-        Assert.Equal(Rules.Method.Lines, method);
-        Assert.Null(refusal);
     }
 
     [Fact]
-    public void AStatusIsNotNamedForALineByLineRelease()
+    public void ChosenLinesOfAFullyReservingOrderAreStillReleasedLineByLine()
     {
-        var (method, refusal) = Rules.ReleaseMethod("FS 1/2026", false, null, linesChosen: false, statusNamed: true);
+        var order = new Rules.DocumentFacts(true, Rules.DeliveryReservationType, Rules.ReservationEffect, DeliveryReservation, 8m);
+
+        Assert.Equal(Rules.Method.Lines, Rules.ReleaseMethod(Order, order, Chosen).Method);
+        Assert.Contains("send no symbols", Rules.ReleaseMethod(Order, order, new Rules.Ask(true, true)).Refusal);
+    }
+
+    [Fact]
+    public void AnOrderWithoutReservationTypeOrAnotherDocumentIsReleasedLineByLine()
+    {
+        Assert.Equal(Rules.Method.Lines, Rules.ReleaseMethod(Order, OrderWithoutReservation(), Chosen).Method);
+        Assert.Equal(Rules.Method.Lines, Rules.ReleaseMethod("FS 1/2026", Invoice, Whole).Method);
+        Assert.Contains("send no statusId", Rules.ReleaseMethod("FS 1/2026", Invoice, WholeWithStatus).Refusal);
+    }
+
+    [Fact]
+    public void AnOrderHoldingNothingKeepsItsStatus()
+    {
+        var (method, refusal) = Rules.ReleaseMethod(Order, PartialOrder(held: 0m), Whole);
 
         Assert.Null(method);
-        Assert.Contains("send no statusId", refusal);
+        Assert.Contains("nothing to release", refusal);
+    }
+
+    [Fact]
+    public void ACancelledOrClosedOrderIsNeverGivenAnotherStatus()
+    {
+        var cancelled = new Rules.DocumentFacts(true, Rules.DeliveryReservationType, Rules.PartialReservationEffect, Cancelled, 2m);
+        var closed = new Rules.DocumentFacts(true, Rules.DeliveryReservationType, Rules.PartialReservationEffect, Closed, 2m);
+        var unreadable = new Rules.DocumentFacts(true, Rules.DeliveryReservationType, Rules.PartialReservationEffect, null, 2m);
+
+        Assert.Contains("would undo that", Rules.ReleaseMethod(Order, cancelled, Whole).Refusal);
+        Assert.Contains("would reopen it", Rules.ReleaseMethod(Order, closed, Whole).Refusal);
+        Assert.Contains("could not be read", Rules.ReleaseMethod(Order, unreadable, Whole).Refusal);
+        Assert.Contains("would undo that", Rules.RestoreMethod(Order, OrderWithoutReservation(Cancelled), WholeWithStatus).Refusal);
+        Assert.Contains("would reopen it", Rules.RestoreMethod(Order, OrderWithoutReservation(Closed), WholeWithStatus).Refusal);
     }
 
     [Fact]
     public void AnOrderWithoutReservationTypeIsRestoredOnlyWithAReservingStatus()
     {
-        Assert.Contains("restore it with statusId", Rules.RestoreMethod(Order, true, null, false, statusNamed: false).Refusal);
-        Assert.Equal(Rules.Method.Status, Rules.RestoreMethod(Order, true, null, false, statusNamed: true).Method);
-        Assert.Contains("send no symbols", Rules.RestoreMethod(Order, true, null, linesChosen: true, statusNamed: true).Refusal);
+        Assert.Contains("restore it with statusId", Rules.RestoreMethod(Order, OrderWithoutReservation(), Whole).Refusal);
+        Assert.Equal(Rules.Method.Status, Rules.RestoreMethod(Order, OrderWithoutReservation(), WholeWithStatus).Method);
+        Assert.Contains("send no symbols", Rules.RestoreMethod(Order, OrderWithoutReservation(), new Rules.Ask(true, true)).Refusal);
     }
 
     [Fact]
     public void AReservingOrderOrAnotherDocumentIsRestoredLineByLine()
     {
-        Assert.Equal(Rules.Method.Lines, Rules.RestoreMethod(Order, true, Rules.StockReservationType, true, false).Method);
-        Assert.Equal(Rules.Method.Lines, Rules.RestoreMethod("FS 1/2026", false, null, false, false).Method);
-        Assert.Contains("already reserves", Rules.RestoreMethod(Order, true, Rules.StockReservationType, false, true).Refusal);
-        Assert.Contains("only a customer order", Rules.RestoreMethod("FS 1/2026", false, null, false, true).Refusal);
+        Assert.Equal(Rules.Method.Lines, Rules.RestoreMethod(Order, PartialOrder(), Chosen).Method);
+        Assert.Equal(Rules.Method.Lines, Rules.RestoreMethod("FS 1/2026", Invoice, Whole).Method);
+        Assert.Contains("already reserves", Rules.RestoreMethod(Order, PartialOrder(), WholeWithStatus).Refusal);
+        Assert.Contains("only a customer order", Rules.RestoreMethod("FS 1/2026", Invoice, WholeWithStatus).Refusal);
     }
 
     [Fact]
@@ -139,6 +171,28 @@ public sealed class ReservationRulesTests
         var notReleased = Rules.NotReleased(after, new[] { 1001, 1002 });
 
         Assert.Equal(new[] { "LP 3 DMSUDKS00023_01GL: still holds supplementary 4 after the save." }, notReleased);
+    }
+
+    [Fact]
+    public void CountersThatDidNotDropByWhatWasReleasedAreReported()
+    {
+        // ZK 2026/07/3 on 17.12: the release was saved and 28 of DMSUDKS00023_01GL stayed reserved by quantity.
+        var before = new Dictionary<int, Rules.ProductCounters>
+        {
+            [7001] = new(7001, "DMSUDKS00023_01GL", 28m, 0m),
+            [7002] = new(7002, "DMSUDKS00023_0801", 1m, 0m),
+        };
+        var after = new Dictionary<int, Rules.ProductCounters>
+        {
+            [7001] = new(7001, "DMSUDKS00023_01GL", 28m, 0m),
+            [7002] = new(7002, "DMSUDKS00023_0801", 0m, 0m),
+        };
+        var released = new Dictionary<int, decimal> { [7001] = 28m, [7002] = 1m };
+
+        Assert.Equal(
+            new[] { "DMSUDKS00023_01GL (product 7001): the released lines held 28, the stock counters dropped by 0 (28 → 28); 28 is still reserved." },
+            Rules.CountersNotReleased(before, after, released));
+        Assert.Empty(Rules.CountersNotReleased(before, new Dictionary<int, Rules.ProductCounters>(), released));
     }
 
     [Fact]

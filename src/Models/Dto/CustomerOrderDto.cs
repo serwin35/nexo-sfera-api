@@ -255,7 +255,7 @@ public class CustomerOrderItemDto
     /// reservation; null without a reservation.
     /// </summary>
     public string? ReservationKind { get; set; }
-    /// <summary>Rezerwacja.Termin (reservation expiry).</summary>
+    /// <summary>Rezerwacja.Termin (reservation expiry); RezerwacjaDopelniajaca.Termin for a line held only by it.</summary>
     public DateTime? ReservationExpiresAt { get; set; }
 
     /// <summary>

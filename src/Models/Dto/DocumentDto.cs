@@ -743,8 +743,13 @@ public class ReservationChangeDto
     /// </summary>
     public string? Method { get; set; }
 
-    /// <summary>Status before and (method <c>status</c>) the status set, "id name".</summary>
+    /// <summary>The document's status before, "id name".</summary>
     public string? StatusBefore { get; set; }
+
+    /// <summary>
+    /// "id name": after a save, the status read back from the database; on a dry run of method <c>status</c>, the status
+    /// Nexo's copy took.
+    /// </summary>
     public string? StatusAfter { get; set; }
 
     /// <summary>Statuses the request may name in <c>statusId</c> when the bridge cannot pick one.</summary>
@@ -756,6 +761,12 @@ public class ReservationChangeDto
     /// <summary>What every line holds before, read from the database.</summary>
     public List<ReservationLineDto> LinesBefore { get; set; } = new();
 
+    /// <summary>
+    /// What every line of Nexo's copy holds after the change, before a save (dry run too). The save can dispose lines
+    /// again (<see cref="LinesAfter"/> is what the database keeps).
+    /// </summary>
+    public List<ReservationLineDto> LinesOnCopy { get; set; } = new();
+
     /// <summary>After a save: what every line holds, read back from the database.</summary>
     public List<ReservationLineDto> LinesAfter { get; set; } = new();
 
@@ -763,8 +774,14 @@ public class ReservationChangeDto
     public List<ReservationCountersDto> CountersBefore { get; set; } = new();
     public List<ReservationCountersDto> CountersAfter { get; set; } = new();
 
-    /// <summary>After a release was saved: released lines that still hold a reservation (the release did not hold).</summary>
+    /// <summary>
+    /// After a release was saved: released lines that still hold a reservation, and products whose counters dropped by less
+    /// than those lines held (the release did not hold).
+    /// </summary>
     public List<string> NotReleased { get; set; } = new();
+
+    /// <summary><c>Zapisz()</c> threw: the outcome is unknown, read the document before trying again.</summary>
+    public bool SaveFailed { get; set; }
 
     public List<string> Refusals { get; set; } = new();
     public List<string> Errors { get; set; } = new();
