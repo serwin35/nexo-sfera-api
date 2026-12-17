@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-17) - gate-B round 2 of the SDK 63 follow-up (#132)
+- `SdkErrors.BySeverity` listed a message once with the severity of its first entry, so an error sharing a warning's
+  text could end up as a note and a compensation dry run passed where Nexo refuses. A shared text now blocks if any of
+  its entries does. Tests with real `DataErrorInfo` entities: an ignored member leaves a warning as a note, another
+  error still blocks, an error with a warning's text blocks.
+- `scripts/setup-sdk.ps1`: "source not found" lists the fallback folders skipped for another SDK release (it used
+  `Write-Error`, which under `ErrorActionPreference=Stop` ended the script before any hint), and the script exits 1
+  when required DLLs are still missing (it exited 0). Version paths read with `-LiteralPath`.
+
 ### Changed (2026-12-17) - SDK 63.0.0.9652
 - **Breaking: the bridge targets nexo SDK 63.0.0.9652 and needs Nexo 63.0.0** on its host and database (README,
   `scripts/setup-sdk.ps1`). Deploy it after the Nexo upgrade, in the order in README "Wersja na hoście i aktualizacja
