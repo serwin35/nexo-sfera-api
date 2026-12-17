@@ -354,8 +354,8 @@ public static class NexoSdkSynchronizer
 
         logger?.LogDebug("[SDK Sync] Found {Count} copies, selecting best by version and completeness...", dllPaths.Count);
 
-        // Collect info about each candidate. The real SDK version comes from the DLL's file version -
-        // size/write-time heuristics picked a stale 61.0.0 deployment over a 61.1.0 one (both had 625 DLLs).
+        // Collect info about each candidate. The real SDK version comes from the DLL's product version (see
+        // SdkVersionOf) - size/write-time heuristics picked a stale 61.0.0 deployment over a 61.1.0 one (both had 625 DLLs).
         var candidates = new List<(string dllPath, string dir, Version version, long size, DateTime writeTime, int dllCount)>();
         foreach (var dllPath in dllPaths)
         {
@@ -393,21 +393,36 @@ public static class NexoSdkSynchronizer
     }
 
     /// <summary>
-    /// Reads the numeric file version of a DLL (e.g. 61.1.0.9431); returns 0.0.0.0 when unavailable.
+    /// Reads the SDK version of a DLL (e.g. 63.0.0.9652); returns 0.0.0.0 when unavailable.
     /// </summary>
     private static Version ReadDllVersion(string dllPath)
     {
         try
         {
             var info = FileVersionInfo.GetVersionInfo(dllPath);
-            var raw = info.FileVersion ?? info.ProductVersion ?? "";
-            var numeric = new string(raw.TakeWhile(ch => char.IsDigit(ch) || ch == '.').ToArray());
-            return Version.TryParse(numeric, out var v) ? v : new Version(0, 0, 0, 0);
+            return SdkVersionOf(info.ProductVersion, info.FileVersion);
         }
         catch
         {
             return new Version(0, 0, 0, 0);
         }
+    }
+
+    /// <summary>
+    /// The SDK version from a DLL's version resource. The obfuscated <c>InsERT.Moria.Sfera.dll</c> keeps
+    /// <c>FileVersion</c> at 1.0.0.0 in every release (62.0.0.9537 and 63.0.0.9652 alike); only <c>ProductVersion</c>
+    /// carries the release, as "63.0.0.9652+&lt;hash&gt;". Reading the file version first made every deployment tie, so
+    /// the folder with more DLLs won: after an upgrade an old 62 folder (600 DLLs) beat the new 63 one (592) and its
+    /// binaries were copied over the 63 ones. The product version wins; the file version is only a fallback.
+    /// </summary>
+    public static Version SdkVersionOf(string? productVersion, string? fileVersion)
+        => ParseVersionPrefix(productVersion) ?? ParseVersionPrefix(fileVersion) ?? new Version(0, 0, 0, 0);
+
+    private static Version? ParseVersionPrefix(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var numeric = new string(raw.Trim().TakeWhile(ch => char.IsDigit(ch) || ch == '.').ToArray()).TrimEnd('.');
+        return Version.TryParse(numeric, out var v) ? v : null;
     }
 
     /// <summary>
