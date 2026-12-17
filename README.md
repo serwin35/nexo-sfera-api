@@ -23,7 +23,8 @@ Rozwijane przez **[DMservice](https://dmservice.pl)** | 📧 mateusz.serwinowski
 > ⚠️ **Most wymaga Nexo 63.0.0.** Ten kod jest budowany na SDK 63.0.0.9652 i nie działa z bazą ani instalacją Nexo 62.x.
 > Wdrażaj go dopiero po aktualizacji Nexo na hoście mostu (kolejność w
 > [Wersja na hoście i aktualizacja Nexo](#wersja-na-hoście-i-aktualizacja-nexo)). Ostatni kod na SDK 62.0.0.9537 to
-> pierwszy rodzic merge'a tej zmiany na `main`.
+> `b286e93` (pierwszy rodzic merge'a z tagiem `sdk-63.0.0.9652`). Powrót do 62 wymaga też kopii bazy sprzed aktualizacji
+> i Nexo 62: konwersja bazy działa w jedną stronę.
 
 ---
 
@@ -314,8 +315,9 @@ Aktualizacja Nexo (np. do 63.0.0) idzie tylko w tej kolejności:
 3. zatrzymanie mostu: jego sesje Sfery blokują konwersję bazy, a WolfFire i tak dostałby w tym czasie błędy;
 4. kopia bazy, potem aktualizacja Nexo na serwerze i stanowiskach (konwersja bazy);
 5. build mostu na hoście na czysto: usuń `src\bin`, `src\obj` i `src\lib\nexo-sdk`, uruchom `.\scripts\setup-sdk.ps1`
-   z nowym SDK, zbuduj. Stare DLL-e z poprzedniej wersji w `bin` potrafią zablokować start
-   („baza zawiera oczekujące aktualizacje”);
+   z nowym SDK (paczka SDK rozpakowana do `docs\nexoSDK_<wersja>\` na hoście albo `-SdkSourcePath` wskazujący folder
+   `Binaries` nowego Nexo; skrypt zatrzyma się, gdy źródło jest w innej wersji), zbuduj. Stare DLL-e z poprzedniej
+   wersji w `bin` potrafią zablokować start („baza zawiera oczekujące aktualizacje”);
 6. start mostu (przy `PreferDeploymentBinaries=true` ładuje przy starcie DLL-e z instalacji Nexo) i sprawdzenie
    `GET /api/health/version` (`sdkVersion` i `installedNexoVersion` w nowej wersji), `GET /api/health/sdk-version-check`
    i `GET /api/health/sfera`.
