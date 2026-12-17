@@ -18,12 +18,12 @@ Rozwijane przez **[DMservice](https://dmservice.pl)** | 📧 mateusz.serwinowski
 
 > 🚀 **Swagger UI:** dostępny po włączeniu flagi `Swagger:Enabled` i uwierzytelnieniu kluczem API.
 > 🔑 Autoryzacja kluczem API — patrz [Autentykacja](#-autentykacja)
-> 📦 Wersja SDK: **nexo 62.0.0.9537** (`docs/nexoSDK_62.0.0.9537/`)
+> 📦 Wersja SDK: **nexo 63.0.0.9652** (`docs/nexoSDK_63.0.0.9652/`)
 >
-> ⚠️ **Nexo 62.0.3 nie jest jeszcze obsługiwane.** Most jest budowany i sprawdzany na SDK 62.0.0.9537 (produkcja: Nexo 62.0.0).
-> Aktualizacja wymaga najpierw podmiany SDK i przebiegu testów kontraktowych na Windows. Nie aktualizuj Nexo na hoście mostu
-> przed tym krokiem: przy `PreferDeploymentBinaries=true` most ładuje przy starcie DLL-e z instalacji Nexo, więc dostałby
-> binaria 62.0.3 pod kod zbudowany na 62.0.0.
+> ⚠️ **Most wymaga Nexo 63.0.0.** Ten kod jest budowany na SDK 63.0.0.9652 i nie działa z bazą ani instalacją Nexo 62.x.
+> Wdrażaj go dopiero po aktualizacji Nexo na hoście mostu (kolejność w
+> [Wersja na hoście i aktualizacja Nexo](#wersja-na-hoście-i-aktualizacja-nexo)). Ostatni kod na SDK 62.0.0.9537 to
+> pierwszy rodzic merge'a tej zmiany na `main`.
 
 ---
 
@@ -307,13 +307,18 @@ SDK Sfery działa na **jednym dedykowanym wątku STA** — wszystkie operacje SD
 
 Wersję mostu i Nexo na hoście sprawdzisz bez logowania na serwer: `GET /api/health/version` (`commit`, `dirty: true`,
 gdy checkout miał niezatwierdzone zmiany, `sdkVersion`, `installedNexoVersion`) i `GET /api/health/sdk-version-check`.
-Aktualizacja Nexo (np. do 62.0.3) idzie tylko w tej kolejności:
+Aktualizacja Nexo (np. do 63.0.0) idzie tylko w tej kolejności:
 
 1. nowe SDK do `docs/nexoSDK_<wersja>/` i build mostu na nim;
 2. testy kontraktowe na Windows (`dotnet test tests/NexoSferaApi.Tests`);
-3. aktualizacja Nexo na hoście mostu;
-4. restart mostu (przy `PreferDeploymentBinaries=true` ładuje przy starcie DLL-e z instalacji Nexo) i sprawdzenie
-   `GET /api/health/version`.
+3. zatrzymanie mostu: jego sesje Sfery blokują konwersję bazy, a WolfFire i tak dostałby w tym czasie błędy;
+4. kopia bazy, potem aktualizacja Nexo na serwerze i stanowiskach (konwersja bazy);
+5. build mostu na hoście na czysto: usuń `src\bin`, `src\obj` i `src\lib\nexo-sdk`, uruchom `.\scripts\setup-sdk.ps1`
+   z nowym SDK, zbuduj. Stare DLL-e z poprzedniej wersji w `bin` potrafią zablokować start
+   („baza zawiera oczekujące aktualizacje”);
+6. start mostu (przy `PreferDeploymentBinaries=true` ładuje przy starcie DLL-e z instalacji Nexo) i sprawdzenie
+   `GET /api/health/version` (`sdkVersion` i `installedNexoVersion` w nowej wersji), `GET /api/health/sdk-version-check`
+   i `GET /api/health/sfera`.
 
 ## 📡 Moduły API
 
@@ -1647,7 +1652,7 @@ nexo-sfera-api/
 │   └── Program.cs
 ├── lib/nexo-sdk/            # DLL-e SDK Nexo
 ├── docs/
-│   ├── nexoSDK_62.0.0.9537/ # Oficjalna dokumentacja SDK (nieśledzona w git)
+│   ├── nexoSDK_63.0.0.9652/ # Oficjalna dokumentacja SDK (nieśledzona w git)
 │   └── AUDIT-2026-06-12.md  # Audyt jakości i mapa pokrycia SDK
 └── scripts/                 # Skrypty deploy/diagnostyka
 ```

@@ -1,17 +1,17 @@
 # Setup InsERT Nexo SDK for build
 # Copies required SDK DLLs from a full SDK installation to the lib folder.
 #
-# Default source: docs\nexoSDK_62.0.0.9537\Bin (latest SDK shipped with this repo)
+# Default source: docs\nexoSDK_63.0.0.9652\Bin (latest SDK shipped with this repo)
 # Default target: src\lib\nexo-sdk (matches NexoSdkPath in NexoSferaApi.csproj)
 #
 # Usage:
-#   .\scripts\setup-sdk.ps1                       # use defaults (62.0.0)
+#   .\scripts\setup-sdk.ps1                       # use defaults (63.0.0)
 #   .\scripts\setup-sdk.ps1 -SdkSourcePath "C:\Other\Bin"
 #   .\scripts\setup-sdk.ps1 -SyncRootLib          # also sync legacy root .\lib\nexo-sdk
 #   .\scripts\setup-sdk.ps1 -DryRun               # show what would happen without copying
 
 param(
-    [string]$SdkSourcePath = "docs\nexoSDK_62.0.0.9537\Bin",
+    [string]$SdkSourcePath = "docs\nexoSDK_63.0.0.9652\Bin",
     [string]$TargetPath    = "src\lib\nexo-sdk",
     [switch]$SyncRootLib,
     [switch]$DryRun
@@ -106,10 +106,12 @@ $requiredDlls = @(
 # Note: some namespaces do NOT exist as standalone assemblies in the SDK Bin folder -
 # they are exposed through InsERT.Moria.API.dll and must NOT be listed above:
 # InsERT.Moria.Dokumenty, InsERT.Moria.CennikiICeny, InsERT.Moria.Intrastat.
-# (still confirmed absent as standalone DLLs in SDK 62.0.0.9537)
+# (still confirmed absent as standalone DLLs in SDK 63.0.0.9652)
 # SDK 62.0.0 adds standalone assemblies (InsERT.Mox.DataModeling.Abstractions,
 # InsERT.WebServices.Client.KSeF2.CollectiveIdentifiers, InsERT.WebServices.Extensions.Http,
-# InsERT.Mox.Controls.TelerikUI) and drops CoreWCF.*. None of them is referenced by the
+# InsERT.Mox.Controls.TelerikUI) and drops CoreWCF.*. SDK 63.0.0 adds InsERT.Moria.WooCommerce(.Configuration)
+# and PdfiumViewer, and drops Enums.NET, MathNet.Numerics, Microsoft.IO.RecyclableMemoryStream, Microsoft.Xades,
+# NPOI.*, SixLabors.* and InsERT.WebServices.Client.Sts.VM.3.0.17. None of them is referenced by the
 # csproj - they are runtime dependencies that NexoSdkSynchronizer copies from the nexo
 # installation - so this required-DLL list is unchanged from 60.1.1.
 
@@ -203,7 +205,7 @@ if (-not (Test-Path $sourcePath)) {
     Write-Host ""
     Write-Host "Hint: pass -SdkSourcePath '<path>' pointing at the SDK Bin folder or the nexo install dir," -ForegroundColor Yellow
     Write-Host "e.g. -SdkSourcePath 'C:\Program Files (x86)\InsERT\nexo'" -ForegroundColor Yellow
-    Write-Host "or extract the SDK documentation package to docs\nexoSDK_62.0.0.9537\." -ForegroundColor Yellow
+    Write-Host "or extract the SDK documentation package to docs\nexoSDK_63.0.0.9652\." -ForegroundColor Yellow
     exit 1
 }
 
