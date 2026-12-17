@@ -50,6 +50,31 @@ public sealed class SdkErrorsNotesTests
     }
 
     [Fact]
+    public void TheSdk63CollectiveIdentifierWarningsReachTheClient()
+    {
+        // The real SDK 63 types Nexo adds on settlements and bank operations: none blocks, each is a message.
+        IDataError[] warnings =
+        {
+            new InsERT.Moria.Rozrachunki.RozliczeniaBezNumeruKSeFOstrzezenie(),
+            new InsERT.Moria.Rozrachunki.RozliczeniaSpozaIdentyfikatoraZbiorczegoOstrzezenie(),
+            new InsERT.Moria.Rozrachunki.BrakIdentyfikatoraZbiorczegoOstrzezenie(),
+            new InsERT.Moria.Rozrachunki.BrakDanychIdentyfikatoraZbiorczegoOstrzezenie(),
+            new InsERT.Moria.Finanse.BrakIdentyfikatoraZbiorczegoTytulOstrzezenie("IZ/2026/1"),
+            new InsERT.Moria.Finanse.NiezgodnyIdentyfikatorZbiorczyTytulOstrzezenie("IZ/2026/1", "IZ/2026/2"),
+        };
+        var entity = new Entity();
+        foreach (var warning in warnings)
+        {
+            entity.Add(warning, "NumerKSeF");
+        }
+
+        Assert.All(warnings, warning => Assert.False(SdkErrors.Blocks(warning)));
+        Assert.Equal(
+            warnings.Select(w => $"NumerKSeF: {w.ToString()!.Trim()}").Distinct(),
+            SdkErrors.Notes(BusinessObject(entity)));
+    }
+
+    [Fact]
     public void AnEntryThatBlocksIsNoNote()
     {
         // A member Nexo fills only on save (a compensation's WalutaWartosci) is not a message for the client.
