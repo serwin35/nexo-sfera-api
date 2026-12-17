@@ -108,7 +108,15 @@ public static class SdkErrors
         if (string.IsNullOrWhiteSpace(text)) return;
 
         var trimmed = text.Trim();
-        if (entries.Any(e => e.Text == trimmed)) return;
-        entries.Add(new Entry(trimmed, Blocks(error)));
+        var blocks = Blocks(error);
+        var existing = entries.FindIndex(e => e.Text == trimmed);
+        if (existing < 0)
+        {
+            entries.Add(new Entry(trimmed, blocks));
+            return;
+        }
+
+        // Same text twice (a warning and an error can share it): the message is listed once and blocks if either does.
+        if (blocks && !entries[existing].Blocks) entries[existing] = entries[existing] with { Blocks = true };
     }
 }
