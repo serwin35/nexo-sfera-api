@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using NexoSferaApi.Models.Requests;
 
 namespace NexoSferaApi.Models.Dto;
@@ -66,6 +67,15 @@ public class PaymentDto
     /// What the payment settled, read from Nexo (BP, BW). After a dry run: what it would settle, nothing saved.
     /// </summary>
     public List<SettledDocumentDto> SettledDocuments { get; set; } = new();
+
+    /// <summary>
+    /// BP, BW the request wrote or settled (also a dry run): Nexo's warnings and info on the operation and the settlements
+    /// it made, read before the save; they do not stop it. SDK 63 adds the KSeF collective-identifier warnings here
+    /// (<c>RozliczeniaSpozaIdentyfikatoraZbiorczegoOstrzezenie</c>, <c>BrakIdentyfikatoraZbiorczegoTytulOstrzezenie</c>,
+    /// ...). Absent on a read.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? NexoMessages { get; set; }
 }
 
 /// <summary>
@@ -101,6 +111,13 @@ public class DocumentPairSettlementDto
     /// its balance less that amount).
     /// </summary>
     public List<SettledDocumentDto> Documents { get; set; } = new();
+
+    /// <summary>
+    /// Nexo's warnings and info on the compensation or the settlement, read before the save (also in a dry run); they do
+    /// not stop it. SDK 63 adds the KSeF collective-identifier warnings here
+    /// (<c>RozliczeniaBezNumeruKSeFOstrzezenie</c>, <c>RozliczeniaSpozaIdentyfikatoraZbiorczegoOstrzezenie</c>, ...).
+    /// </summary>
+    public List<string> NexoMessages { get; set; } = new();
 }
 
 /// <summary>

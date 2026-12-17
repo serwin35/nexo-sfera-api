@@ -72,7 +72,7 @@ public class DocumentRemovalDto
     /// <summary>Documents Nexo links to this one; any link refuses the request and is listed here.</summary>
     public List<RelatedDocumentDto> LinkedDocuments { get; set; } = new();
 
-    /// <summary>Nexo's own info and warnings (<c>Bledy</c> when it can be saved).</summary>
+    /// <summary>Nexo's own info and warnings, read from the entities when it can be saved.</summary>
     public List<string> NexoMessages { get; set; } = new();
 
     public List<string> Warnings { get; set; } = new();

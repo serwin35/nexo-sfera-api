@@ -65,7 +65,7 @@ public class DocumentPartyDto
     /// <summary>Documents Nexo links to this one; a linked document refuses the change and is listed here.</summary>
     public List<RelatedDocumentDto> LinkedDocuments { get; set; } = new();
 
-    /// <summary>Nexo's own info and warnings for the change (<c>Bledy</c> when it can be saved).</summary>
+    /// <summary>Nexo's own info and warnings for the change, read from the entities when it can be saved.</summary>
     public List<string> NexoMessages { get; set; } = new();
 
     public List<string> Warnings { get; set; } = new();

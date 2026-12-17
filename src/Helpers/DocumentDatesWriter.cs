@@ -269,15 +269,15 @@ public static class DocumentDatesWriter
                 if (errors.Count == 0)
                 {
                     var canSave = SdkMember.Read<bool?>(() => businessObject.MoznaZapisac, null);
-                    var messages = SdkErrors.Of(businessObject);
                     if (canSave == false)
                     {
+                        var messages = SdkErrors.Of(businessObject);
                         errors.AddRange(messages.Count > 0 ? messages : new List<string> { $"{name}: Nexo says it cannot be saved without naming a reason." });
                     }
                     else
                     {
-                        // MoznaZapisac: what is left are Nexo's info and warnings (e.g. the renumbering info).
-                        result.NexoMessages.AddRange(messages);
+                        // Nexo's info and warnings (e.g. the renumbering info), read from the entities: Bledy is empty now.
+                        result.NexoMessages.AddRange(SdkErrors.Notes(businessObject));
                     }
                 }
 

@@ -1517,6 +1517,9 @@ curl -X POST http://localhost:5000/api/payments/bank/bp \
 - `201`: operacja odczytana z nexo po zapisie: `id`, data, kwota, rachunek, `externalReference` i `settledDocuments`
   (`documentId`, `documentNumber`, `settledAmount`, `remainingAmount` = saldo dokumentu po zapisie, `settlementDate`).
   Operacja bankowa nie ma numeru w nexo (`number` = `null`).
+- `nexoMessages` (`201` i `dryRun`): ostrzeżenia i informacje nexo o operacji i jej rozliczeniach, odczytane przed
+  zapisem; nie blokują go. Od SDK 63 są tu ostrzeżenia o identyfikatorze zbiorczym KSeF (np. „rozliczenia spoza
+  identyfikatora zbiorczego”, brak identyfikatora w tytule). Odczyt operacji (`GET`) tego pola nie ma.
 - Oddziały: operacja bankowa nie ma oddziału, a nexo nie sprawdza oddziału przy rozliczaniu, więc BP z rachunku centrali
   może rozliczyć FS oddziału IT. `branchSymbol` → `400` (jak na innych endpointach bez oddziału). Klucz API z oddziałami
   (`DefaultBranch` / `AllowedBranches`) rozlicza tylko dokumenty oddziałów, które mu nadano. Dokument spoza nich dostaje
@@ -1557,7 +1560,7 @@ curl -X POST http://localhost:5000/api/payments/bank/4411/settlements \
 - `TNR` (identyfikator transakcji z banku) i tytuł z wyciągu zostają bez zmian; `externalReference` trafia do opisu sesji
   rozliczeniowej (`SesjaRozliczeniowa.Opis`). Ponowne użycie tego samego klucza → `409` z informacją, gdzie jest użyty.
 - `200`: operacja odczytana z nexo po zapisie: wszystkie rozliczenia (także wcześniejsze) i `unsettledAmount`.
-  `dryRun: true` → `200`, nic nie jest zapisane. `404`: nie ma takiej operacji.
+  `dryRun: true` → `200`, nic nie jest zapisane. `404`: nie ma takiej operacji. W obu `nexoMessages` jak wyżej.
 - Operacja bankowa w nexo nie należy do żadnego oddziału, więc istniejącą rozlicza tylko klucz całej firmy: bez
   oddziałów albo taki, którego `DefaultBranch` + `AllowedBranches` obejmują wszystkie jednostki z
   `GET /api/organization/branches` (centrala i każdy oddział, także usunięty; lista czytana przy każdym żądaniu). Klucz
@@ -1589,7 +1592,9 @@ curl -X POST http://localhost:5000/api/payments/settlements \
   rozliczenia ustawia nexo (późniejsza z dat obu dokumentów), więc `date` jest odrzucana.
 - Zawsze: ten sam płatnik, jedna należność i jedno zobowiązanie, ta sama waluta, jedna rata, `amount` ≤ saldo każdego
   z dokumentów. `externalReference` → opis kompensaty albo sesji rozliczeniowej; ponowne użycie → `409`.
-- `200`: oba dokumenty z saldem (`remainingAmount`) odczytanym z nexo po zapisie.
+- `200`: oba dokumenty z saldem (`remainingAmount`) odczytanym z nexo po zapisie, a w `nexoMessages` ostrzeżenia
+  i informacje nexo o kompensacie albo rozliczeniu (także przy `dryRun`), np. o identyfikatorze zbiorczym KSeF
+  rozrachunku faktury (SDK 63). Nie blokują zapisu.
 - Czy nexo sam rozlicza KFS z fakturą przy zapisie korekty, zależy od parametru rozrachunków
   `AutomatyczneRozliczanieRozrachunkowKorektDokumentowSprzedazy` (zakup: `…Zakupu`); wtedy ta korekta ma saldo 0 i
   ten endpoint ją odrzuci jako rozliczoną.

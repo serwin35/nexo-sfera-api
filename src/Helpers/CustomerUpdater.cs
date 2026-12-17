@@ -257,7 +257,8 @@ public static class CustomerUpdater
         }
 
         outcome.ValidatedOnly = true;
-        outcome.NexoMessages.AddRange(messages);
+        // Read from the entities: Bledy is empty once Nexo can save.
+        outcome.NexoMessages.AddRange(SdkErrors.Notes(podmiot));
         outcome.Message = "Validate only: the update passes every check and Nexo would save it; nothing was saved";
 
         try

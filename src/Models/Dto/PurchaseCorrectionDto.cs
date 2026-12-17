@@ -106,7 +106,10 @@ public class PurchaseCorrectionDto
     /// <summary>Nexo's period lock, as checked.</summary>
     public DocumentPeriodLockDto? PeriodLock { get; set; }
 
-    /// <summary>Nexo's messages before the save (<c>Bledy</c>, info and warnings included).</summary>
+    /// <summary>
+    /// Nexo's info and warnings before the save, read from the entities; when the bridge refuses the correction first,
+    /// what Nexo held then (<c>Bledy</c>, errors included).
+    /// </summary>
     public List<string> NexoMessages { get; set; } = new();
 
     public List<string> Warnings { get; set; } = new();

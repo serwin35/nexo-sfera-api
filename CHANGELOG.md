@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-17) - Nexo's warnings reach the client (COD-5161)
+- `nexoMessages` of `PUT /api/documents/{id}/dates`, `PUT /api/documents/{id}/party`, `POST /api/documents/{id}/cancel`,
+  `DELETE /api/documents/{id}`, the purchase correction endpoints and `PUT /api/customers/{id}` (`validateOnly`) was
+  always empty once Nexo could save: it was read from `IObiektBiznesowy.Bledy`, which lists only entities with an
+  Error-severity entry (`BusinessObject.InvalidData`). `SdkErrors.Notes` reads the entries from the entities themselves,
+  walked as `InvalidData` walks them (`DataDomain.TraverseData` from `IBusinessObject.Data`), in the business object and in
+  every other one of its unit of work (`UnitOfWork.Participants`, what `Zapisz()` saves), and leaves out entries that
+  block by their type. Info and warnings only; refusals are unchanged.
+
+### Added (2026-12-17) - Nexo's messages on settlements (COD-5161)
+- `POST /api/payments/bank/bp|bw`, `POST /api/payments/bank/{id}/settlements` (`data.nexoMessages`, absent on a read)
+  and `POST /api/payments/settlements` (`data.nexoMessages`) return Nexo's warnings and info on the operation, the
+  compensation or the settlement, read before the save and in a dry run. SDK 63 adds the KSeF collective-identifier
+  warnings there (`RozliczeniaBezNumeruKSeFOstrzezenie`, `RozliczeniaSpozaIdentyfikatoraZbiorczegoOstrzezenie`,
+  `BrakIdentyfikatoraZbiorczegoOstrzezenie`, `BrakDanychIdentyfikatoraZbiorczegoOstrzezenie`,
+  `BrakIdentyfikatoraZbiorczegoTytulOstrzezenie`, `NiezgodnyIdentyfikatorZbiorczyTytulOstrzezenie`), on the settled
+  copy of the other settlement that `Rozlicz` loads into the unit of work. Nexo validates an entity when a related
+  collection changes (`AfterRelatedCollectionAddPrivate`), so no extra `MoznaZapisac` runs on these paths and saving
+  is unchanged. The compensation dry run returns these messages instead of logging them.
+
 ### Fixed (2026-12-17) - gate-B round 2 of the SDK 63 follow-up (#132)
 - `SdkErrors.BySeverity` listed a message once with the severity of its first entry, so an error sharing a warning's
   text could end up as a note and a compensation dry run passed where Nexo refuses. A shared text now blocks if any of

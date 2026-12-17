@@ -368,12 +368,13 @@ public static class PurchaseCorrectionWriter
             errors.Add(branchError);
         }
 
-        result.NexoMessages.AddRange(SdkErrors.Of(opened.BusinessObject));
         result.Number = SdkMember.Text(() => (opened.BusinessObject as IObiektNumerowany)?.ZrodloNumerowRezerwujace?.PodajPrzewidywanyNumer(header)?.ToString());
         result.NumberIsPreview = true;
 
         if (errors.Count > 0)
         {
+            // What Nexo held when the bridge refused, errors included.
+            result.NexoMessages.AddRange(SdkErrors.Of(opened.BusinessObject));
             return Refused($"The {tag} does not match the request; nothing was saved", errors, result);
         }
 
@@ -384,6 +385,8 @@ public static class PurchaseCorrectionWriter
             return Refused($"Nexo reports errors on the {tag}; nothing was saved", pending, result);
         }
 
+        // Nexo's info and warnings, read from the entities: Bledy is empty once Nexo can save.
+        result.NexoMessages.AddRange(SdkErrors.Notes(opened.BusinessObject));
         return null;
     }
 
