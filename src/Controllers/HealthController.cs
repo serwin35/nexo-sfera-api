@@ -119,13 +119,16 @@ public class HealthController : ControllerBase
     }
 
     /// <summary>
-    /// The running build: git commit and UTC build time baked in at build, the Nexo SDK the bridge loaded and the
-    /// installed Nexo version. Read-only; "unknown" for what the build could not record.
+    /// The running build: git commit, UTC build time and Nexo SDK release baked in at build, the Nexo SDK the bridge
+    /// loaded and the installed Nexo version, and <c>sdkMismatch</c> when the loaded or installed SDK is another release
+    /// than the build's. Read-only; "unknown" for what the build could not record.
     /// </summary>
     [HttpGet("version")]
     public ActionResult<ApiResponse<BridgeVersionResponse>> GetVersion()
     {
         var build = BuildInfo.Read(typeof(HealthController).Assembly);
+        var builtSdk = BuildInfo.SdkVersion(typeof(HealthController).Assembly);
+        var loadedSdk = BuildInfo.VersionOf(typeof(InsERT.Moria.Sfera.Uchwyt).Assembly);
         string installed;
         try
         {
@@ -143,8 +146,10 @@ public class HealthController : ControllerBase
             Commit = build.Commit,
             Dirty = build.Dirty,
             BuiltAtUtc = build.BuiltAtUtc,
-            SdkVersion = BuildInfo.VersionOf(typeof(InsERT.Moria.Sfera.Uchwyt).Assembly),
+            SdkVersion = loadedSdk,
             InstalledNexoVersion = installed,
+            BuiltSdkVersion = builtSdk,
+            SdkMismatch = NexoSdkSynchronizer.DiffersFromBuild(builtSdk, loadedSdk, installed),
         }));
     }
 
@@ -174,6 +179,18 @@ public class BridgeVersionResponse
     public string SdkVersion { get; set; } = BuildInfo.Unknown;
 
     public string InstalledNexoVersion { get; set; } = BuildInfo.Unknown;
+
+    /// <summary>
+    /// Nexo SDK release the bridge was built on: <c>ProductVersion</c> of <c>InsERT.Moria.Sfera.dll</c> in
+    /// <c>NexoSdkPath</c> at build, without "+hash".
+    /// </summary>
+    public string BuiltSdkVersion { get; set; } = BuildInfo.Unknown;
+
+    /// <summary>
+    /// True: <see cref="SdkVersion"/> or <see cref="InstalledNexoVersion"/> is another release than
+    /// <see cref="BuiltSdkVersion"/> (the startup log has the error); false: they match; null: unknown.
+    /// </summary>
+    public bool? SdkMismatch { get; set; }
 }
 
 public class HealthCheckResponse

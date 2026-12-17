@@ -300,14 +300,24 @@ SDK Sfery działa na **jednym dedykowanym wątku STA** — wszystkie operacje SD
 - `GET /api/health` — status API (anonimowy)
 - `GET /api/health/sfera` — status połączenia ze Sferą (wymaga klucza API)
 - `POST /api/health/reconnect` — pełna rekonekcja (wymaga klucza API; limit 2 żądań/minutę na adres IP)
-- `GET /api/health/version` — działający build: commit i czas builda (UTC, wpisane przy budowaniu), SDK Nexo mostu
-  i zainstalowane Nexo (wymaga klucza API)
+- `GET /api/health/version` — działający build: commit, czas builda (UTC) i wersja SDK Nexo, na której most był
+  budowany (wpisane przy budowaniu), SDK Nexo załadowane przez most, zainstalowane Nexo i `sdkMismatch` (wymaga klucza
+  API)
 - `GET /api/health/sdk-version-check` — porównanie DLL-i SDK mostu z instalacją Nexo (wymaga klucza API)
 
 ### Wersja na hoście i aktualizacja Nexo
 
 Wersję mostu i Nexo na hoście sprawdzisz bez logowania na serwer: `GET /api/health/version` (`commit`, `dirty: true`,
-gdy checkout miał niezatwierdzone zmiany, `sdkVersion`, `installedNexoVersion`) i `GET /api/health/sdk-version-check`.
+gdy checkout miał niezatwierdzone zmiany, `builtSdkVersion`, `sdkVersion`, `installedNexoVersion`, `sdkMismatch`)
+i `GET /api/health/sdk-version-check`.
+
+`builtSdkVersion` to SDK, na którym most był budowany (`ProductVersion` `InsERT.Moria.Sfera.dll` z `NexoSdkPath`, bez
+„+hash”). Most ładuje binaria najnowszego wdrożenia Nexo na hoście. Gdy to wdrożenie albo załadowane SDK ma inną
+wersję niż build, `sdkMismatch` = `true`, a przy starcie w logu jest błąd `[SDK Sync] The bridge was built on Nexo SDK…`.
+Tak będzie np. po instalacji nowego Nexo przed konwersją bazy. Most nadal startuje. Po konwersji zbuduj go na nowym SDK.
+Do tego czasu `Sfera:NexoInstallPath` może wskazywać folder `Binaries` wersji z buildu. `null` = nie wiadomo (build bez
+SDK albo brak instalacji Nexo).
+
 Aktualizacja Nexo (np. do 63.0.0) idzie tylko w tej kolejności:
 
 1. nowe SDK do `docs/nexoSDK_<wersja>/` i build mostu na nim;
@@ -319,7 +329,8 @@ Aktualizacja Nexo (np. do 63.0.0) idzie tylko w tej kolejności:
    `Binaries` nowego Nexo; skrypt zatrzyma się, gdy źródło jest w innej wersji), zbuduj. Stare DLL-e z poprzedniej
    wersji w `bin` potrafią zablokować start („baza zawiera oczekujące aktualizacje”);
 6. start mostu (przy `PreferDeploymentBinaries=true` ładuje przy starcie DLL-e z instalacji Nexo) i sprawdzenie
-   `GET /api/health/version` (`sdkVersion` i `installedNexoVersion` w nowej wersji), `GET /api/health/sdk-version-check`
+   `GET /api/health/version` (`builtSdkVersion`, `sdkVersion` i `installedNexoVersion` w nowej wersji, `sdkMismatch: false`),
+   `GET /api/health/sdk-version-check`
    i `GET /api/health/sfera`.
 
 ## 📡 Moduły API

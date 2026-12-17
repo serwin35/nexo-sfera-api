@@ -38,9 +38,39 @@
     <NexoSdkPath Condition="'$(NexoSdkPath)' == ''">lib\nexo-sdk</NexoSdkPath>
   </PropertyGroup>
 
-  <!-- Build metadata for GET /api/health/version: the commit and the UTC build time, read back by Helpers/BuildInfo.
-       Without git (or outside a checkout) the values stay empty and the endpoint says "unknown". -->
+  <!-- The Nexo SDK release the bridge is built on: ProductVersion of InsERT.Moria.Sfera.dll in NexoSdkPath, without
+       "+hash" (its FileVersion is 1.0.0.0 in every release). Empty when the file is missing or unreadable. -->
+  <UsingTask TaskName="ReadNexoSdkVersion" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <DllPath ParameterType="System.String" Required="true" />
+      <SdkVersion ParameterType="System.String" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        SdkVersion = string.Empty;
+        try
+        {
+            var path = DllPath.Replace('\\', System.IO.Path.DirectorySeparatorChar);
+            if (System.IO.File.Exists(path))
+            {
+                var product = System.Diagnostics.FileVersionInfo.GetVersionInfo(path).ProductVersion ?? string.Empty;
+                SdkVersion = product.Split('+')[0].Trim();
+            }
+        }
+        catch (System.Exception)
+        {
+            SdkVersion = string.Empty;
+        }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <!-- Build metadata for GET /api/health/version: the commit, the UTC build time and the Nexo SDK release, read back by
+       Helpers/BuildInfo. Without git (or outside a checkout) the values stay empty and the endpoint says "unknown". -->
   <Target Name="BakeBuildInfo" BeforeTargets="GetAssemblyAttributes">
+    <ReadNexoSdkVersion DllPath="$([System.IO.Path]::Combine($(MSBuildProjectDirectory), $(NexoSdkPath), 'InsERT.Moria.Sfera.dll'))">
+      <Output TaskParameter="SdkVersion" PropertyName="BridgeNexoSdkVersion" />
+    </ReadNexoSdkVersion>
     <Exec Command="git rev-parse HEAD" ConsoleToMSBuild="true" IgnoreExitCode="true" StandardOutputImportance="low" StandardErrorImportance="low" WorkingDirectory="$(MSBuildProjectDirectory)">
       <Output TaskParameter="ConsoleOutput" PropertyName="BridgeGitCommit" />
       <Output TaskParameter="ExitCode" PropertyName="BridgeGitExit" />
@@ -66,6 +96,10 @@
       <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
         <_Parameter1>BuildTimeUtc</_Parameter1>
         <_Parameter2>$(BridgeBuildTimeUtc)</_Parameter2>
+      </AssemblyAttribute>
+      <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+        <_Parameter1>NexoSdkVersion</_Parameter1>
+        <_Parameter2>$(BridgeNexoSdkVersion)</_Parameter2>
       </AssemblyAttribute>
     </ItemGroup>
   </Target>

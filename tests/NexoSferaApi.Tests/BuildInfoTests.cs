@@ -42,6 +42,44 @@ public sealed class BuildInfoTests
     }
 
     [Fact]
+    public void ReadsTheNexoSdkReleaseOfTheBuild()
+    {
+        Assert.Equal("63.0.0.9652", BuildInfo.SdkVersion(new[] { Meta(BuildInfo.SdkVersionKey, " 63.0.0.9652\n") }));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(null)]
+    public void ASdkReleaseTheBuildCouldNotReadIsUnknown(string? value)
+    {
+        Assert.Equal(BuildInfo.Unknown, BuildInfo.SdkVersion(new[] { Meta(BuildInfo.SdkVersionKey, value) }));
+        Assert.Equal(BuildInfo.Unknown, BuildInfo.SdkVersion(Array.Empty<AssemblyMetadataAttribute>()));
+    }
+
+    [Fact]
+    public void TheBuildBakesTheSdkReleaseUnderTheKeyBuildInfoReads()
+    {
+        var csproj = File.ReadAllText(Path.Combine(SourceRoot(), "NexoSferaApi.csproj"));
+
+        Assert.Contains($"<_Parameter1>{BuildInfo.SdkVersionKey}</_Parameter1>", csproj);
+        Assert.Contains("InsERT.Moria.Sfera.dll'))", csproj);
+    }
+
+    private static string SourceRoot()
+    {
+        var configured = Environment.GetEnvironmentVariable("NEXO_SOURCE_ROOT");
+        if (!string.IsNullOrWhiteSpace(configured)) return configured;
+
+        for (var current = new DirectoryInfo(AppContext.BaseDirectory); current is not null; current = current.Parent)
+        {
+            var candidate = Path.Combine(current.FullName, "src");
+            if (File.Exists(Path.Combine(candidate, "NexoSferaApi.csproj"))) return candidate;
+        }
+
+        throw new DirectoryNotFoundException("src/NexoSferaApi.csproj not found above the test binaries; set NEXO_SOURCE_ROOT.");
+    }
+
+    [Fact]
     public void TheVersionOfAnAssemblyPrefersItsInformationalVersion()
     {
         var assembly = typeof(BuildInfoTests).Assembly;

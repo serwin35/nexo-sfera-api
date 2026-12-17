@@ -86,4 +86,36 @@ public sealed class NexoSdkVersionTests
     {
         Assert.Equal(Version.Parse(expected), NexoSdkSynchronizer.SdkVersionOf(productVersion, fileVersion));
     }
+
+    [Fact]
+    public void ANewerDeploymentThanTheBuildIsAMismatch()
+    {
+        // Nexo 64 installed before the database conversion: the newest deployment wins, and the bridge built on 63 says so.
+        Assert.True(NexoSdkSynchronizer.DiffersFromBuild("63.0.0.9652", "64.0.0.9700+0123456789abcdef"));
+        Assert.True(NexoSdkSynchronizer.DiffersFromBuild("63.0.0.9652", "62.0.0.9537+94af020d8a8fb88644649b3a4eb0"));
+    }
+
+    [Fact]
+    public void TheSameReleaseWithItsHashIsNoMismatch()
+    {
+        Assert.False(NexoSdkSynchronizer.DiffersFromBuild("63.0.0.9652", "63.0.0.9652+57189d37c84bb03b86b8904d93cc"));
+    }
+
+    [Fact]
+    public void AnyKnownVersionThatDiffersIsAMismatch()
+    {
+        // Loaded 63 until the restart, deployment already 64.
+        Assert.True(NexoSdkSynchronizer.DiffersFromBuild("63.0.0.9652", "63.0.0.9652+57189d37c84bb03b86b8904d93cc", "64.0.0.9700"));
+        Assert.False(NexoSdkSynchronizer.DiffersFromBuild("63.0.0.9652", "63.0.0.9652", "unknown", null));
+    }
+
+    [Theory]
+    [InlineData("unknown", "64.0.0.9700")]
+    [InlineData(null, "64.0.0.9700")]
+    [InlineData("63.0.0.9652", "unknown")]
+    [InlineData("63.0.0.9652", null)]
+    public void WithoutBothVersionsThereIsNoVerdict(string? built, string? other)
+    {
+        Assert.Null(NexoSdkSynchronizer.DiffersFromBuild(built, other));
+    }
 }
