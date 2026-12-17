@@ -502,15 +502,13 @@ public static class DocumentSettlementWriter
             session.Dane.Opis = request.ExternalReference;
         }
 
-        var (pending, notes) = SdkErrors.BySeverity(rozrachunek);
+        var pending = SdkErrors.Of(rozrachunek);
         if (pending.Count > 0)
         {
             var refused = new Outcome { Message = "Nexo reports errors on the settlement; nothing was saved" };
             refused.Errors.AddRange(pending);
             return refused;
         }
-
-        LogNotes(logger, "Correction", $"{first.Id}, {second.Id}", notes);
 
         var openedRemaining = SdkMember.Read<decimal?>(() => rozrachunek.Dane.KwotaPozostala, null);
         var otherRemaining = BankSettlementWriter.RemainingAfter(rozliczenie, other.Id);
@@ -568,7 +566,10 @@ public static class DocumentSettlementWriter
         return refused;
     }
 
-    /// <summary>Nexo's warnings and info before a save (<see cref="SdkErrors.BySeverity"/>): no refusal, logged.</summary>
+    /// <summary>
+    /// Warnings and info left in a compensation dry run once its save-only errors are ignored
+    /// (<see cref="SdkErrors.BySeverity"/>): no refusal, logged.
+    /// </summary>
     private static void LogNotes(ILogger logger, string tag, string documentIds, List<string> notes)
     {
         if (notes.Count == 0) return;
