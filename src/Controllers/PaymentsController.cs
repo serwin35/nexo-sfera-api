@@ -512,8 +512,7 @@ public class PaymentsController : ControllerBase
 
             if (outcome.DryRun)
             {
-                outcome.Preview!.NexoMessages = outcome.NexoMessages;
-                return Ok(ApiResponse<PaymentDto>.Ok(outcome.Preview, outcome.Message));
+                return Ok(ApiResponse<PaymentDto>.Ok(outcome.Preview!, outcome.Message));
             }
 
             var operationId = outcome.OperationId!.Value;
@@ -628,12 +627,7 @@ public class PaymentsController : ControllerBase
             }
 
             if (!outcome.Success) return BadRequest(ApiResponse<PaymentDto>.Error(outcome.Message, outcome.Errors));
-            if (outcome.DryRun)
-            {
-                if (outcome.Preview != null) outcome.Preview.NexoMessages = outcome.NexoMessages;
-                return Ok(ApiResponse<PaymentDto>.Ok(outcome.Preview!, outcome.Message));
-            }
-
+            if (outcome.DryRun) return Ok(ApiResponse<PaymentDto>.Ok(outcome.Preview!, outcome.Message));
             if (dto == null)
             {
                 return Ok(ApiResponse<PaymentDto>.Ok(

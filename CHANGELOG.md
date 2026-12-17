@@ -14,7 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Error-severity entry (`BusinessObject.InvalidData`). `SdkErrors.Notes` reads the entries from the entities themselves,
   walked as `InvalidData` walks them (`DataDomain.TraverseData` from `IBusinessObject.Data`), in the business object and in
   every other one of its unit of work (`UnitOfWork.Participants`, what `Zapisz()` saves), and leaves out entries that
-  block by their type. Info and warnings only; refusals are unchanged.
+  block by their type. A settlement's entry starts with its source document (`Rozrachunek.DokumentZrodlowy`,
+  "FS 12/2026: …"). Info and warnings only; refusals and their messages are unchanged.
 
 ### Added (2026-12-17) - Nexo's messages on settlements (COD-5161)
 - `POST /api/payments/bank/bp|bw`, `POST /api/payments/bank/{id}/settlements` (`data.nexoMessages`, absent on a read)
@@ -24,8 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `BrakIdentyfikatoraZbiorczegoOstrzezenie`, `BrakDanychIdentyfikatoraZbiorczegoOstrzezenie`,
   `BrakIdentyfikatoraZbiorczegoTytulOstrzezenie`, `NiezgodnyIdentyfikatorZbiorczyTytulOstrzezenie`), on the settled
   copy of the other settlement that `Rozlicz` loads into the unit of work. Nexo validates an entity when a related
-  collection changes (`AfterRelatedCollectionAddPrivate`), so no extra `MoznaZapisac` runs on these paths and saving
-  is unchanged. The compensation dry run returns these messages instead of logging them.
+  collection changes (`AfterRelatedCollectionAddPrivate`) and re-checks the title warnings when `Tytul` changes
+  (`TytulOfOperacjaBankowaChanged`), so no extra `MoznaZapisac` runs on these paths and saving is unchanged. A
+  compensation dry run also runs Nexo's whole validation (`MoznaZapisac`, as before), so it can list a warning its
+  real save reads only in `Zapisz()`. It returns the messages instead of logging them.
 
 ### Fixed (2026-12-17) - gate-B round 2 of the SDK 63 follow-up (#132)
 - `SdkErrors.BySeverity` listed a message once with the severity of its first entry, so an error sharing a warning's

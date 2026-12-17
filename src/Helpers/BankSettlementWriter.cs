@@ -74,7 +74,8 @@ public static class BankSettlementWriter
 
         /// <summary>
         /// Saved or a dry run: Nexo's warnings and info on the operation and its settlements, read before the save
-        /// (<see cref="SdkErrors.Notes"/>; SDK 63: the KSeF collective-identifier warnings).
+        /// (<see cref="SdkErrors.Notes"/>; SDK 63: the KSeF collective-identifier warnings). A dry run's
+        /// <see cref="Preview"/> carries them too.
         /// </summary>
         public List<string> NexoMessages { get; } = new();
 
@@ -198,14 +199,16 @@ public static class BankSettlementWriter
                     s.Amount,
                     s.RemainingAfter))
                 .ToList();
+            var preview = Preview(dane, income, planned, Unsettled(own, dane));
+            preview.NexoMessages = SdkErrors.Notes(operacja);
             var checkedOnly = new Outcome
             {
                 DryRun = true,
                 Message = $"Dry run: the {tag} passes every check; nothing was saved",
-                Preview = Preview(dane, income, planned, Unsettled(own, dane)),
+                Preview = preview,
             };
             checkedOnly.Planned.AddRange(planned);
-            checkedOnly.NexoMessages.AddRange(SdkErrors.Notes(operacja));
+            checkedOnly.NexoMessages.AddRange(preview.NexoMessages);
             return checkedOnly;
         }
 
@@ -367,6 +370,9 @@ public static class BankSettlementWriter
                 }
             }
 
+            var notes = SdkErrors.Notes(operacja);
+            if (preview != null) preview.NexoMessages = notes;
+
             var checkedOnly = new Outcome
             {
                 DryRun = true,
@@ -374,11 +380,11 @@ public static class BankSettlementWriter
                 Preview = preview,
             };
             checkedOnly.Planned.AddRange(planned);
-            checkedOnly.NexoMessages.AddRange(SdkErrors.Notes(operacja));
+            checkedOnly.NexoMessages.AddRange(notes);
             return checkedOnly;
         }
 
-        var notes = SdkErrors.Notes(operacja);
+        var saveNotes = SdkErrors.Notes(operacja);
         if (!operacja.Zapisz())
         {
             var refused = new Outcome { Message = $"Nexo refused the settlement of {tag} {operationId}; nothing saved" };
@@ -398,7 +404,7 @@ public static class BankSettlementWriter
             OperationId = operationId,
             Message = $"Bank operation {tag} {operationId} settled with {settled.Count} document(s)",
         };
-        settledOutcome.NexoMessages.AddRange(notes);
+        settledOutcome.NexoMessages.AddRange(saveNotes);
         return settledOutcome;
     }
 

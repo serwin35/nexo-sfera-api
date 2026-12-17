@@ -1,4 +1,5 @@
 using System.Reflection;
+using InsERT.Moria.ModelDanych;
 using InsERT.Mox.BusinessObjects;
 using InsERT.Mox.DataAccess;
 using InsERT.Mox.ObiektyBiznesowe;
@@ -7,8 +8,9 @@ using InsERT.Mox.Validation;
 namespace NexoSferaApi.Helpers;
 
 /// <summary>
-/// Typed read of the validation errors of an SDK business object after a failed <c>Zapisz()</c> or <c>Usun()</c>:
-/// <c>IObiektBiznesowy.Bledy</c>, with the errors of each entity and of its members.
+/// Typed read of the validation entries of an SDK business object: its errors (<see cref="Of(IObiektBiznesowy)"/>,
+/// <c>IObiektBiznesowy.Bledy</c>, for a refusal or a failed <c>Zapisz()</c> or <c>Usun()</c>) and, when Nexo can save,
+/// its warnings and info for the client (<see cref="Notes"/>, read from the entities).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -97,6 +99,12 @@ public static class SdkErrors
     /// <c>WalutaWartosci</c>) is not a message. An installation that lowers an error type to a warning is not seen here,
     /// so such a warning is left out too. Best effort: what cannot be read is skipped.
     /// </para>
+    /// <para>
+    /// The unit of work belongs to the business object the request opened (<c>Zapisz()</c> refuses one that does not own
+    /// it), so it holds what that request opened and what Nexo loaded for it, never another request's objects. An entry
+    /// of a settlement (<c>Rozrachunek</c>) is prefixed with its source document (<c>DokumentZrodlowy</c>): a payment that
+    /// settles several invoices tells which one a warning is about.
+    /// </para>
     /// </remarks>
     public static List<string> Notes(IObiektBiznesowy businessObject)
     {
@@ -116,7 +124,10 @@ public static class SdkErrors
                 {
                     try
                     {
-                        if (node is ITypedDataErrorInfo { HasErrors: true } entity) AddEntity(entries, entity, Array.Empty<string>());
+                        if (node is ITypedDataErrorInfo { HasErrors: true } entity)
+                        {
+                            AddEntity(entries, entity, Array.Empty<string>(), SourceOf(node));
+                        }
                     }
                     catch
                     {
@@ -134,6 +145,10 @@ public static class SdkErrors
 
         return entries.Where(e => !e.Blocks).Select(e => e.Text).ToList();
     }
+
+    /// <summary>The prefix of an entity's messages: a settlement's source document ("FS 12/2026: "), else none.</summary>
+    private static string SourceOf(object entity) =>
+        entity is Rozrachunek { DokumentZrodlowy: { } source } && !string.IsNullOrWhiteSpace(source) ? $"{source.Trim()}: " : string.Empty;
 
     /// <summary><paramref name="businessObject"/>, then the other business objects of its unit of work.</summary>
     private static List<object> BusinessObjectsOf(IObiektBiznesowy businessObject)
@@ -172,11 +187,12 @@ public static class SdkErrors
         return entries;
     }
 
-    private static void AddEntity(List<Entry> entries, ITypedDataErrorInfo entity, IReadOnlyCollection<string> ignoredMembers)
+    private static void AddEntity(
+        List<Entry> entries, ITypedDataErrorInfo entity, IReadOnlyCollection<string> ignoredMembers, string prefix = "")
     {
         foreach (var error in entity.Errors ?? Enumerable.Empty<IDataError>())
         {
-            Add(entries, error?.ToString(), error);
+            Add(entries, error?.ToString(), error, prefix);
         }
 
         foreach (var memberError in entity.MemberErrors ?? Enumerable.Empty<IGrouping<IDataError, string>>())
@@ -185,15 +201,15 @@ public static class SdkErrors
 
             var members = string.Join(", ", memberError.Where(m => !string.IsNullOrWhiteSpace(m)));
             var text = memberError.Key?.ToString();
-            Add(entries, string.IsNullOrEmpty(members) ? text : $"{members}: {text}", memberError.Key);
+            Add(entries, string.IsNullOrEmpty(members) ? text : $"{members}: {text}", memberError.Key, prefix);
         }
     }
 
-    private static void Add(List<Entry> entries, string? text, IDataError? error)
+    private static void Add(List<Entry> entries, string? text, IDataError? error, string prefix)
     {
         if (string.IsNullOrWhiteSpace(text)) return;
 
-        var trimmed = text.Trim();
+        var trimmed = prefix + text.Trim();
         var blocks = Blocks(error);
         var existing = entries.FindIndex(e => e.Text == trimmed);
         if (existing < 0)

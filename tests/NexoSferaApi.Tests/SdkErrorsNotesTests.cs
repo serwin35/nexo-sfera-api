@@ -1,4 +1,5 @@
 using System.Reflection;
+using InsERT.Moria.ModelDanych;
 using InsERT.Mox.BusinessObjects;
 using InsERT.Mox.DataAccess;
 using InsERT.Mox.ObiektyBiznesowe;
@@ -93,6 +94,43 @@ public sealed class SdkErrorsNotesTests
     }
 
     [Fact]
+    public void ASettlementsMessageNamesItsSourceDocument()
+    {
+        // A BP that settles two invoices: each warning says which invoice's settlement it is on.
+        var first = new SettlementEntity("FS 12/2026");
+        first.Add(new CollectiveIdentifierWarning(), "NumerKSeF");
+        var second = new SettlementEntity("FS 13/2026");
+        second.Add(new CollectiveIdentifierWarning(), "NumerKSeF");
+        using var unitOfWork = new UnitOfWork();
+        var payment = BusinessObject(new Entity(), unitOfWork);
+        Enlist(unitOfWork, payment);
+        Enlist(unitOfWork, BusinessObject(first, unitOfWork));
+        Enlist(unitOfWork, BusinessObject(second, unitOfWork));
+
+        Assert.Equal(
+            new[]
+            {
+                "FS 12/2026: NumerKSeF: Rozliczenia spoza identyfikatora zbiorczego",
+                "FS 13/2026: NumerKSeF: Rozliczenia spoza identyfikatora zbiorczego",
+            },
+            SdkErrors.Notes(payment));
+    }
+
+    [Fact]
+    public void AnUnreadableBusinessObjectDoesNotHideTheOthers()
+    {
+        var copy = new Entity();
+        copy.Add(new CollectiveIdentifierWarning());
+        using var unitOfWork = new UnitOfWork();
+        var broken = BusinessObject(new Entity(), unitOfWork);
+        ((WalkableBusinessObjectStub)(object)broken).Broken = true;
+        Enlist(unitOfWork, broken);
+        Enlist(unitOfWork, BusinessObject(copy, unitOfWork));
+
+        Assert.Equal(new[] { "Rozliczenia spoza identyfikatora zbiorczego" }, SdkErrors.Notes(broken));
+    }
+
+    [Fact]
     public void ABusinessObjectWithoutItsDataGivesNoNotes()
     {
         var bare = DispatchProxy.Create<IObiektBiznesowy, BusinessObjectStub>();
@@ -100,7 +138,7 @@ public sealed class SdkErrorsNotesTests
         Assert.Empty(SdkErrors.Notes(bare));
     }
 
-    private static IObiektBiznesowy BusinessObject(Entity data, UnitOfWork? unitOfWork = null)
+    private static IObiektBiznesowy BusinessObject(IIdentifiable data, UnitOfWork? unitOfWork = null)
     {
         var proxy = DispatchProxy.Create<IWalkableBusinessObject, WalkableBusinessObjectStub>();
         var stub = (WalkableBusinessObjectStub)(object)proxy;
@@ -114,6 +152,27 @@ public sealed class SdkErrorsNotesTests
     {
         var stub = (WalkableBusinessObjectStub)(object)businessObject;
         ((IUnitOfWorkEvents)unitOfWork).GetAllDataQuery += stub.OnGetAllData;
+    }
+
+    /// <summary>A real <c>Rozrachunek</c> whose validation entries are kept in a real <c>DataErrorInfo</c>.</summary>
+    public sealed class SettlementEntity : Rozrachunek, ITypedDataErrorInfo
+    {
+        private readonly Entity _entries = new();
+
+        public SettlementEntity(string sourceDocument) => DokumentZrodlowy = sourceDocument;
+
+        public void Add(IDataError error, params string[] members) => _entries.Add(error, members);
+
+        IEnumerable<IDataError> ITypedDataErrorInfo.Errors => _entries.Errors;
+        bool ITypedDataErrorInfo.HasErrors => _entries.HasErrors;
+        IEnumerable<IDataError> ITypedDataErrorInfo.this[string member] => _entries[member];
+        ILookup<IDataError, string> ITypedDataErrorInfo.MemberErrors => _entries.MemberErrors;
+
+        event EventHandler<TypedDataErrorInfoChangedEventArgs>? ITypedDataErrorInfo.Changed
+        {
+            add => ((ITypedDataErrorInfo)_entries).Changed += value;
+            remove => ((ITypedDataErrorInfo)_entries).Changed -= value;
+        }
     }
 
     /// <summary>An SDK entity: identifiable, its validation entries in a real <c>DataErrorInfo</c>.</summary>
@@ -157,6 +216,9 @@ public class WalkableBusinessObjectStub : DispatchProxy
 {
     public IIdentifiable? Data { get; set; }
 
+    /// <summary>Reading <c>Data</c> throws, as an unreadable business object would.</summary>
+    public bool Broken { get; set; }
+
     public UnitOfWork? UnitOfWork { get; set; }
 
     public void OnGetAllData(object? sender, GetAllDataEventArgs e)
@@ -166,7 +228,7 @@ public class WalkableBusinessObjectStub : DispatchProxy
     protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) => targetMethod?.Name switch
     {
         "get_Bledy" or "get_InvalidData" => Array.Empty<ITypedDataErrorInfo>(),
-        "get_Data" => Data,
+        "get_Data" => Broken ? throw new InvalidOperationException("unreadable") : Data,
         "get_DataDomain" => new DataDomain(),
         "get_UnitOfWork" => UnitOfWork,
         _ => throw new NotSupportedException(targetMethod?.Name),

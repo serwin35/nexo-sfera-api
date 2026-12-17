@@ -274,6 +274,11 @@ public static class DocumentDatesWriter
                         var messages = SdkErrors.Of(businessObject);
                         errors.AddRange(messages.Count > 0 ? messages : new List<string> { $"{name}: Nexo says it cannot be saved without naming a reason." });
                     }
+                    else if (canSave == null)
+                    {
+                        // No verdict: what Bledy holds, as before.
+                        result.NexoMessages.AddRange(SdkErrors.Of(businessObject));
+                    }
                     else
                     {
                         // Nexo's info and warnings (e.g. the renumbering info), read from the entities: Bledy is empty now.
