@@ -379,17 +379,35 @@ public static class NexoSdkSynchronizer
         if (candidates.Count == 0)
             return Path.GetDirectoryName(dllPaths[0])!;
 
-        // Highest SDK version wins (must match the Nexo database version, which is always upgraded to the newest
-        // deployment); among equal versions prefer the most complete directory, then the most recently written one.
-        var best = candidates
-            .OrderByDescending(c => c.version)
-            .ThenByDescending(c => c.dllCount)
-            .ThenByDescending(c => c.writeTime)
-            .First();
+        var best = ChooseDeployment(candidates
+            .Select(c => new DeploymentCandidate(c.dir, c.version, c.dllCount, c.writeTime))
+            .ToList());
 
         logger?.LogInformation("[SDK Sync] Selected deployment: {Dir} (version {Version}, modified {Time}, {Count} DLLs in dir)",
-            best.dir, best.version, best.writeTime.ToString("yyyy-MM-dd HH:mm:ss"), best.dllCount);
-        return best.dir;
+            best.Dir, best.Version, best.WriteTime.ToString("yyyy-MM-dd HH:mm:ss"), best.DllCount);
+        return best.Dir;
+    }
+
+    /// <summary>A folder holding <c>InsERT.Moria.Sfera.dll</c>: its SDK version (<see cref="SdkVersionOf"/>) and size.</summary>
+    public sealed record DeploymentCandidate(string Dir, Version Version, int DllCount, DateTime WriteTime);
+
+    /// <summary>
+    /// The deployment to load. Only complete folders compete: at least half the DLLs of the largest one, so a partial
+    /// folder (a connector's subset of the SDK) never wins on version alone. Among them the highest SDK version wins (it
+    /// must match the Nexo database, which is upgraded to the newest deployment), then the most DLLs, then the newest
+    /// write time. Unreadable versions are 0.0.0.0 and lose to any readable one.
+    /// </summary>
+    public static DeploymentCandidate ChooseDeployment(IReadOnlyList<DeploymentCandidate> candidates)
+    {
+        if (candidates.Count == 0) throw new ArgumentException("No deployment to choose from.", nameof(candidates));
+
+        var largest = candidates.Max(c => c.DllCount);
+        return candidates
+            .Where(c => c.DllCount * 2 >= largest)
+            .OrderByDescending(c => c.Version)
+            .ThenByDescending(c => c.DllCount)
+            .ThenByDescending(c => c.WriteTime)
+            .First();
     }
 
     /// <summary>

@@ -10,6 +10,12 @@ namespace NexoSferaApi.Tests;
 /// </summary>
 public sealed class NexoSdkVersionTests
 {
+    private static readonly DateTime Earlier = new(2026, 10, 22, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTime Later = new(2026, 12, 17, 0, 0, 0, DateTimeKind.Utc);
+
+    private static NexoSdkSynchronizer.DeploymentCandidate Folder(string dir, string version, int dlls, DateTime written)
+        => new(dir, Version.Parse(version), dlls, written);
+
     [Fact]
     public void TheProductVersionTellsTheReleaseWhenTheFileVersionIsStuck()
     {
@@ -19,6 +25,55 @@ public sealed class NexoSdkVersionTests
         Assert.Equal(new Version(62, 0, 0, 9537), sdk62);
         Assert.Equal(new Version(63, 0, 0, 9652), sdk63);
         Assert.True(sdk63 > sdk62);
+    }
+
+    [Fact]
+    public void AnOldBiggerDeploymentLosesToTheNewOne()
+    {
+        // The upgrade the old FileVersion read got wrong: 62 has 600 DLLs, 63 has 592.
+        var chosen = NexoSdkSynchronizer.ChooseDeployment(new[]
+        {
+            Folder(@"Deployments\Nexo\62", "62.0.0.9537", 600, Later),
+            Folder(@"Deployments\Nexo\63", "63.0.0.9652", 592, Earlier),
+        });
+
+        Assert.Equal(@"Deployments\Nexo\63", chosen.Dir);
+    }
+
+    [Fact]
+    public void WithinOneVersionTheCompleteFolderWins()
+    {
+        var chosen = NexoSdkSynchronizer.ChooseDeployment(new[]
+        {
+            Folder("Binaries", "63.0.0.9652", 592, Earlier),
+            Folder(@"Binaries\SelloConnector", "63.0.0.9652", 40, Later),
+        });
+
+        Assert.Equal("Binaries", chosen.Dir);
+    }
+
+    [Fact]
+    public void APartialFolderNeverWinsOnVersionAlone()
+    {
+        var chosen = NexoSdkSynchronizer.ChooseDeployment(new[]
+        {
+            Folder(@"Deployments\Nexo\63", "63.0.0.9652", 592, Earlier),
+            Folder(@"InsERT\Connector", "64.0.0.1", 40, Later),
+        });
+
+        Assert.Equal(@"Deployments\Nexo\63", chosen.Dir);
+    }
+
+    [Fact]
+    public void AnUnreadableVersionLosesToAReadableOne()
+    {
+        var chosen = NexoSdkSynchronizer.ChooseDeployment(new[]
+        {
+            Folder("unreadable", "0.0.0.0", 600, Later),
+            Folder("63", "63.0.0.9652", 592, Earlier),
+        });
+
+        Assert.Equal("63", chosen.Dir);
     }
 
     [Theory]
