@@ -9,12 +9,19 @@
 #   .\scripts\setup-sdk.ps1 -SdkSourcePath "C:\Other\Bin"
 #   .\scripts\setup-sdk.ps1 -SyncRootLib          # also sync legacy root .\lib\nexo-sdk
 #   .\scripts\setup-sdk.ps1 -DryRun               # show what would happen without copying
+#   .\scripts\setup-sdk.ps1 -AllowOtherVersion    # accept a source whose SDK is not -ExpectedVersion
+#
+# The source must be SDK -ExpectedVersion (read from InsERT.Moria.Sfera.dll ProductVersion, "63.0.0.9652+hash";
+# its FileVersion is 1.0.0.0 in every release). Anything else stops the script: the bridge built on other DLLs
+# would not match the Nexo database.
 
 param(
     [string]$SdkSourcePath = "docs\nexoSDK_63.0.0.9652\Bin",
     [string]$TargetPath    = "src\lib\nexo-sdk",
     [switch]$SyncRootLib,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [string]$ExpectedVersion = "63.0.0.9652",
+    [switch]$AllowOtherVersion
 )
 
 $ErrorActionPreference = "Stop"
@@ -115,6 +122,20 @@ $requiredDlls = @(
 # csproj - they are runtime dependencies that NexoSdkSynchronizer copies from the nexo
 # installation - so this required-DLL list is unchanged from 60.1.1.
 
+# SDK release of a folder: ProductVersion of its InsERT.Moria.Sfera.dll without the "+hash" (null when unreadable).
+function Get-SdkVersion {
+    param([string]$Folder)
+    $sfera = Join-Path $Folder "InsERT.Moria.Sfera.dll"
+    if (-not (Test-Path $sfera)) { return $null }
+    try {
+        $product = (Get-Item $sfera).VersionInfo.ProductVersion
+        if ([string]::IsNullOrWhiteSpace($product)) { return $null }
+        return $product.Split('+')[0].Trim()
+    } catch {
+        return $null
+    }
+}
+
 function Sync-SdkFolder {
     param(
         [string]$Source,
@@ -190,7 +211,8 @@ if (-not $PSBoundParameters.ContainsKey('SdkSourcePath') -and -not (Test-Path $s
     $fallbacks += "$env:ProgramFiles\InsERT\nexo"
 
     foreach ($candidate in $fallbacks) {
-        if ($candidate -and (Test-Path (Join-Path $candidate "InsERT.Moria.API.dll"))) {
+        if ($candidate -and (Test-Path (Join-Path $candidate "InsERT.Moria.API.dll")) -and
+            ($AllowOtherVersion -or (Get-SdkVersion $candidate) -eq $ExpectedVersion)) {
             Write-Host "Default SDK source not found - using fallback: $candidate" -ForegroundColor Yellow
             $sourcePath = $candidate
             break
@@ -209,15 +231,13 @@ if (-not (Test-Path $sourcePath)) {
     exit 1
 }
 
-# Detect SDK version from InsERT.Moria.API.dll for confirmation
-$apiDll = Join-Path $sourcePath "InsERT.Moria.API.dll"
-if (Test-Path $apiDll) {
-    try {
-        $ver = (Get-Item $apiDll).VersionInfo.FileVersion
-        Write-Host "Detected SDK build: InsERT.Moria.API.dll v$ver" -ForegroundColor Cyan
-    } catch {
-        Write-Host "Could not read SDK version metadata." -ForegroundColor Yellow
-    }
+# The source must be the SDK this code is built for.
+$sourceVersion = Get-SdkVersion $sourcePath
+Write-Host "Detected SDK: $(if ($sourceVersion) { $sourceVersion } else { 'unknown' }) (expected $ExpectedVersion)" -ForegroundColor Cyan
+if ($sourceVersion -ne $ExpectedVersion -and -not $AllowOtherVersion) {
+    Write-Host "SDK source is not $ExpectedVersion - stopping. Point -SdkSourcePath at the $ExpectedVersion SDK Bin folder" -ForegroundColor Red
+    Write-Host "(or the Nexo $ExpectedVersion Binaries folder), or pass -AllowOtherVersion if you really mean it." -ForegroundColor Red
+    exit 1
 }
 
 $results = @()
@@ -249,7 +269,9 @@ if ($stillMissing.Count -gt 0) {
         $found = $null
         foreach ($root in $extraRoots) {
             if (-not (Test-Path $root)) { continue }
+            # Only from a folder of the same SDK release (its InsERT.Moria.Sfera.dll), never from an older deployment.
             $found = Get-ChildItem -Path $root -Recurse -Filter $dll -ErrorAction SilentlyContinue |
+                Where-Object { $AllowOtherVersion -or (Get-SdkVersion $_.DirectoryName) -eq $ExpectedVersion } |
                 Sort-Object LastWriteTime -Descending | Select-Object -First 1
             if ($found) { break }
         }

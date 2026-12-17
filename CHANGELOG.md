@@ -12,7 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/setup-sdk.ps1`). Deploy it after the Nexo upgrade, in the order in README "Wersja na hoście i aktualizacja
   Nexo": stop the bridge, back up the database, upgrade Nexo, build clean (`src\bin`, `src\obj`, `src\lib\nexo-sdk`
   removed), start, check `GET /api/health/version`, `/api/health/sdk-version-check` and `/api/health/sfera`. The last
-  code on SDK 62.0.0.9537 is the first parent of this change's merge commit.
+  code on SDK 62.0.0.9537 is `b286e93` (first parent of the merge tagged `sdk-63.0.0.9652`; the older tag
+  `sdk-62.0.0.9537` marks the start of 62, not its end). Rolling back also needs the pre-upgrade database backup and
+  Nexo 62: the database conversion is one-way.
 - Reviewed, read-only: InsERT's `ZmianyAPI_62.0.3_63.0.0.txt` and `ZmianyModeluDanych_62.0.3_63.0.0.txt` item by item,
   the public metadata and normalised IL of every referenced assembly plus `EgzekutorMagazynowy` and `Dokumenty.SQL`,
   every `dynamic`, reflection and name-string member the bridge uses, every column its SQL reads, and the enum values it
@@ -29,25 +31,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `NexoSdkSynchronizer` ranked Nexo deployments by `FileVersion` of `InsERT.Moria.Sfera.dll`, which is 1.0.0.0 in every
   release (obfuscated); only `ProductVersion` carries "63.0.0.9652+hash". Every deployment tied and the folder with more
   DLLs won: after the upgrade an old 62 folder (600 DLLs) would beat the 63 one (592) and its binaries would be copied
-  over the 63 ones. The product version now wins, the file version is a fallback (`SdkVersionOf`, tests in
-  `NexoSdkVersionTests`). `GET /api/health/sdk-version-check` uses the same pick. Without this build,
-  `Sfera:NexoInstallPath` set to the exact 63 `Binaries` folder avoids the pick.
+  over the 63 ones. The product version now wins, the file version is a fallback (`SdkVersionOf`). Only folders with at
+  least half the DLLs of the largest one compete (`ChooseDeployment`), so a partial folder never wins on version alone.
+  Tests in `NexoSdkVersionTests`. `GET /api/health/sdk-version-check` runs the same folder search, but reads more
+  configuration than startup does (startup: `appsettings.json`, `Sfera__NexoInstallPath`, `NEXO_INSTALL_PATH`). Without
+  this build, `Sfera:NexoInstallPath` set from one of those to the exact 63 `Binaries` folder avoids the pick.
+- `scripts/setup-sdk.ps1` stops unless its source is SDK `-ExpectedVersion` (63.0.0.9652, read from the Sfera
+  `ProductVersion`; it printed the always-1.0.0.0 `FileVersion` before), skips fallback folders of other releases, and
+  recovers missing DLLs only from folders of the same release. `-AllowOtherVersion` overrides.
 
-### Fixed (2026-12-17) - warnings no longer refuse settlements
-- The checks before saving a document-pair settlement (correction against its invoice, compensation dry run) and before
-  a bank operation's dry run refused on any entry in Nexo's error lists, warnings included. SDK 63 adds KSeF
-  collective-identifier warnings exactly there (`RozliczeniaBezNumeruKSeFOstrzezenie`,
-  `RozliczeniaSpozaIdentyfikatoraZbiorczegoOstrzezenie` when a settlement has an IZ; `BrakIdentyfikatoraZbiorczegoTytulOstrzezenie`,
-  `NiezgodnyIdentyfikatorZbiorczyTytulOstrzezenie` when a transfer title holds one), all `[DefaultSeverity(Warning)]`
-  (checked on the 63 types). `SdkErrors.BySeverity` splits entries by that attribute (walking base types; unmarked =
-  error): errors still refuse, warnings and info are logged and the save goes on. `Zapisz()` still refuses whatever
-  Nexo counts as an error.
+### Fixed (2026-12-17) - compensation dry run refused on warnings
+- `IObiektBiznesowy.Bledy` (`BusinessObject.InvalidData`, same IL in 62.0.0.9537 and 63.0.0.9652) holds only entities
+  with at least one Error-severity entry, each with all its entries, and `MoznaZapisac` is `!InvalidData.Any()`. A
+  non-empty list is Nexo's own "cannot save", so the pre-save checks of a correction settlement and of bank dry runs
+  stay as they were; the SDK 63 KSeF collective-identifier warnings reach them only next to a real error.
+- The compensation dry run ignores the save-only `WalutaWartosci` error; warnings or info left on the same entity still
+  refused it. `SdkErrors.BySeverity` splits that rest by `[DefaultSeverity]` on the entry's exact type, read as Nexo
+  reads it (`inherit: false`, none → Error): errors refuse, warnings and info are logged.
+
+### Changed (2026-12-17) - KFZ KSeF number lookup normalised
 - KFZ `ksefNumber` is looked up normalised by Nexo's own `WalidatorNumeruKsef.NormalizujNumerKsef` (63 stores KSeF
   numbers that way: other dashes → `-`, trimmed), so a number typed with an en dash finds the document that holds it.
 
 ### Notes (2026-12-17) - SDK 63 behaviour the bridge passes through
-- Product saves: the split-payment PKWiU check is now a warning (plus new CN and "own assessment" warnings), so it no
-  longer fails `PUT /api/products/{id}`, price-list writes or product creation.
+- Products: new split-payment warnings for CN codes and "own assessment" (the PKWiU one was already a warning in 62,
+  63 renames it); none blocks a save.
 - KFZ: `VatPodlegaOdliczeniu` is no longer recalculated on a date change of a non-collective purchase correction;
   the dates writer reports the before/after values it reads.
 - KSeF numbers: every number is registered in `OplaconeNumeryKSeF`; a changed document KSeF number is copied by SQL to

@@ -51,6 +51,7 @@ $targets = @(
     )}
     @{ Path = "scripts\setup-sdk.ps1"; Patterns = @(
         @{ Find = "nexoSDK_$verPattern"; Replace = "nexoSDK_$Version" }
+        @{ Find = "ExpectedVersion = `"$verPattern`""; Replace = "ExpectedVersion = `"$Version`"" }
     )}
     @{ Path = ".github\workflows\build.yml"; Patterns = @(
         @{ Find = "nexoSDK_$verPattern"; Replace = "nexoSDK_$Version" }

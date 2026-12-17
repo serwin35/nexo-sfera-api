@@ -9,12 +9,23 @@ namespace NexoSferaApi.Helpers;
 /// <c>IObiektBiznesowy.Bledy</c>, with the errors of each entity and of its members.
 /// </summary>
 /// <remarks>
+/// <para>
 /// The late-bound readers in the controllers look up <c>Errors</c> / <c>MemberErrors</c> by reflection, but the entities
 /// implement <c>ITypedDataErrorInfo</c> explicitly, so those lookups find nothing; and <c>dynamic</c> never binds the
 /// <c>PodajBledy</c> extension method. Both come back empty. Best effort: a failure to read the errors yields an empty list.
+/// </para>
+/// <para>
+/// What <c>Bledy</c> holds (<c>BusinessObject.InvalidData</c>, same IL in SDK 62.0.0.9537 and 63.0.0.9652): only the
+/// entities with at least one entry of severity Error, and for each of them all its entries, warnings and info included.
+/// An entity with only warnings is not there, and <c>MoznaZapisac</c> is <c>!InvalidData.Any()</c>. So a non-empty list
+/// is Nexo's own "cannot save"; only a caller that drops some entries (ignored members) has to look at the severity of
+/// what is left (<see cref="BySeverity"/>).
+/// </para>
 /// </remarks>
 public static class SdkErrors
 {
+    private readonly record struct Entry(string Text, bool Blocks);
+
     public static List<string> Of(IObiektBiznesowy businessObject) => Of(businessObject, Array.Empty<string>());
 
     /// <summary>
@@ -22,28 +33,27 @@ public static class SdkErrors
     /// (<see cref="BankSettlementRules.OnlyMembers"/>): members Nexo itself fills on save.
     /// </summary>
     public static List<string> Of(IObiektBiznesowy businessObject, IReadOnlyCollection<string> ignoredMembers)
-        => Collect(businessObject, ignoredMembers, _ => true);
+        => Entries(businessObject, ignoredMembers).Select(e => e.Text).ToList();
 
     /// <summary>
-    /// <see cref="Of(IObiektBiznesowy, IReadOnlyCollection{string})"/> split by the severity of each entry, for a check
-    /// before <c>Zapisz()</c>. Nexo lists errors, warnings and info together; a warning does not stop <c>Zapisz()</c>.
-    /// SDK 63 adds KSeF collective-identifier warnings to settlements and bank operations
-    /// (<c>RozliczeniaBezNumeruKSeFOstrzezenie</c>, <c>RozliczeniaSpozaIdentyfikatoraZbiorczegoOstrzezenie</c>,
-    /// <c>BrakIdentyfikatoraZbiorczegoTytulOstrzezenie</c>, <c>NiezgodnyIdentyfikatorZbiorczyTytulOstrzezenie</c>), so a
-    /// check that refuses on any entry would refuse saves Nexo accepts. See <see cref="Blocks"/>.
+    /// <see cref="Of(IObiektBiznesowy, IReadOnlyCollection{string})"/> split by severity, for a check that ignores
+    /// members. An entity is in <c>Bledy</c> because of its errors; when the only error is on an ignored member, what is
+    /// left can be warnings or info of the same entity, which do not stop <c>Zapisz()</c> (compensation dry run, where
+    /// <c>WalutaWartosci</c> is filled only on save).
     /// </summary>
     public static (List<string> Blocking, List<string> Notes) BySeverity(
-        IObiektBiznesowy businessObject, IReadOnlyCollection<string>? ignoredMembers = null)
+        IObiektBiznesowy businessObject, IReadOnlyCollection<string> ignoredMembers)
     {
-        var ignored = ignoredMembers ?? Array.Empty<string>();
-        return (Collect(businessObject, ignored, Blocks), Collect(businessObject, ignored, error => !Blocks(error)));
+        var entries = Entries(businessObject, ignoredMembers);
+        return (entries.Where(e => e.Blocks).Select(e => e.Text).ToList(),
+            entries.Where(e => !e.Blocks).Select(e => e.Text).ToList());
     }
 
     /// <summary>
-    /// Whether an entry stops a save: yes unless its type, or the nearest base type that says, is marked
-    /// <c>[DefaultSeverity]</c> Warning, Info or Trace (Nexo's <c>...Ostrzezenie</c> and <c>...Informacja</c>). The
-    /// attribute is not inherited by reflection, so the base types are walked by hand. An installation that raises a
-    /// warning to an error is not seen here; <c>Zapisz()</c> still refuses it and the caller reports that.
+    /// Whether an entry is an error for Nexo: the <c>[DefaultSeverity]</c> on its exact type is Error, or the type has
+    /// none. Nexo reads it the same way (<c>ValidationMetadataStore.CreateEntryForType</c>: the attribute with
+    /// <c>inherit: false</c>; none → Error), so a type deriving from a warning without its own attribute is an error.
+    /// An installation override of a severity is not seen here; <c>Zapisz()</c> still decides.
     /// </summary>
     public static bool Blocks(IDataError? error)
     {
@@ -51,28 +61,19 @@ public static class SdkErrors
 
         try
         {
-            for (var type = error.GetType(); type != null; type = type.BaseType)
-            {
-                var attribute = type.GetCustomAttribute<DefaultSeverityAttribute>(inherit: false);
-                if (attribute != null)
-                {
-                    return attribute.DefaultSeverity is not
-                        (DataErrorSeverity.Warning or DataErrorSeverity.Info or DataErrorSeverity.Trace);
-                }
-            }
+            var attribute = error.GetType().GetCustomAttribute<DefaultSeverityAttribute>(inherit: false);
+            return attribute == null || attribute.DefaultSeverity == DataErrorSeverity.Error;
         }
         catch
         {
-            // Unreadable metadata: count it as an error, as before.
+            // Unreadable metadata: count it as an error.
+            return true;
         }
-
-        return true;
     }
 
-    private static List<string> Collect(
-        IObiektBiznesowy businessObject, IReadOnlyCollection<string> ignoredMembers, Func<IDataError?, bool> include)
+    private static List<Entry> Entries(IObiektBiznesowy businessObject, IReadOnlyCollection<string> ignoredMembers)
     {
-        var messages = new List<string>();
+        var entries = new List<Entry>();
         try
         {
             foreach (var entity in businessObject.Bledy ?? Enumerable.Empty<ITypedDataErrorInfo>())
@@ -81,18 +82,16 @@ public static class SdkErrors
 
                 foreach (var error in entity.Errors ?? Enumerable.Empty<IDataError>())
                 {
-                    if (!include(error)) continue;
-                    Add(messages, error?.ToString());
+                    Add(entries, error?.ToString(), error);
                 }
 
                 foreach (var memberError in entity.MemberErrors ?? Enumerable.Empty<IGrouping<IDataError, string>>())
                 {
                     if (ignoredMembers.Count > 0 && BankSettlementRules.OnlyMembers(memberError, ignoredMembers)) continue;
-                    if (!include(memberError.Key)) continue;
 
                     var members = string.Join(", ", memberError.Where(m => !string.IsNullOrWhiteSpace(m)));
                     var text = memberError.Key?.ToString();
-                    Add(messages, string.IsNullOrEmpty(members) ? text : $"{members}: {text}");
+                    Add(entries, string.IsNullOrEmpty(members) ? text : $"{members}: {text}", memberError.Key);
                 }
             }
         }
@@ -101,14 +100,15 @@ public static class SdkErrors
             // Error details are informative only; the caller reports the failed save anyway.
         }
 
-        return messages;
+        return entries;
     }
 
-    private static void Add(List<string> messages, string? text)
+    private static void Add(List<Entry> entries, string? text, IDataError? error)
     {
         if (string.IsNullOrWhiteSpace(text)) return;
 
         var trimmed = text.Trim();
-        if (!messages.Contains(trimmed)) messages.Add(trimmed);
+        if (entries.Any(e => e.Text == trimmed)) return;
+        entries.Add(new Entry(trimmed, Blocks(error)));
     }
 }

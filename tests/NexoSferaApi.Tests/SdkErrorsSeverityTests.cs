@@ -5,9 +5,9 @@ using Xunit;
 namespace NexoSferaApi.Tests;
 
 /// <summary>
-/// A check before <c>Zapisz()</c> refuses only on what stops the save. Nexo marks warnings and info with
-/// <c>[DefaultSeverity]</c> on the entry's type; SDK 63 adds such warnings to settlements and bank operations
-/// (KSeF collective identifier).
+/// An entry is an error for Nexo when the <c>[DefaultSeverity]</c> on its exact type is Error or missing
+/// (<c>ValidationMetadataStore.CreateEntryForType</c> reads it with <c>inherit: false</c>). Used where a check drops
+/// some entries and must judge what is left (compensation dry run).
 /// </summary>
 public sealed class SdkErrorsSeverityTests
 {
@@ -44,7 +44,6 @@ public sealed class SdkErrorsSeverityTests
     {
         Assert.False(SdkErrors.Blocks(new Warning()));
         Assert.False(SdkErrors.Blocks(new Info()));
-        Assert.False(SdkErrors.Blocks(new InheritedWarning()));
     }
 
     [Fact]
@@ -53,5 +52,12 @@ public sealed class SdkErrorsSeverityTests
         Assert.True(SdkErrors.Blocks(new MarkedError()));
         Assert.True(SdkErrors.Blocks(new UnmarkedError()));
         Assert.True(SdkErrors.Blocks(null));
+    }
+
+    [Fact]
+    public void AWarningBaseDoesNotMakeItsUnmarkedSubtypeAWarning()
+    {
+        // As in SDK 63: InsERT.Moria.Deklaracje.*Blad types derive from a Warning-marked base and are errors for Nexo.
+        Assert.True(SdkErrors.Blocks(new InheritedWarning()));
     }
 }
