@@ -44,7 +44,7 @@ public static class BuildInfo
         return new Values(commit.ToLowerInvariant(), dirty, Get(BuiltAtKey));
     }
 
-    /// <summary>The informational version of an assembly (the Nexo SDK one carries "62.0.0.9537+hash").</summary>
+    /// <summary>The informational version of an assembly (the Nexo SDK one carries "63.0.0.9652+hash").</summary>
     public static string VersionOf(Assembly assembly) =>
         assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
         ?? assembly.GetName().Version?.ToString()

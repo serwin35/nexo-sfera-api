@@ -7,6 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (2026-12-17) - SDK 63.0.0.9652
+- **Breaking: the bridge targets nexo SDK 63.0.0.9652 and needs Nexo 63.0.0** on its host and database (README,
+  `scripts/setup-sdk.ps1`). Deploy it after the Nexo upgrade, in the order in README "Wersja na hoście i aktualizacja
+  Nexo": stop the bridge, back up the database, upgrade Nexo, build clean (`src\bin`, `src\obj`, `src\lib\nexo-sdk`
+  removed), start, check `GET /api/health/version`, `/api/health/sdk-version-check` and `/api/health/sfera`. The last
+  code on SDK 62.0.0.9537 is the first parent of this change's merge commit.
+- Reviewed, read-only: InsERT's `ZmianyAPI_62.0.3_63.0.0.txt` and `ZmianyModeluDanych_62.0.3_63.0.0.txt` item by item,
+  the public metadata and normalised IL of every referenced assembly plus `EgzekutorMagazynowy` and `Dokumenty.SQL`,
+  every `dynamic`, reflection and name-string member the bridge uses, every column its SQL reads, and the enum values it
+  stores (62.0.0.9537 → 63.0.0.9652). The warehouse engine (`EgzekutorMagazynowy`, 1157 methods), dispositions, the
+  quantity-reservation bypass, `IDokumentRezerwujacy`, cost corrections, realization, numbering and period locks are
+  unchanged in IL. All 1289 static SDK references of the bridge exist in 63. Build on macOS against 63: 0 errors, no
+  new compiler warnings, same assembly-version conflicts as on 62. The 63 DLLs still target .NET 8 and reference the
+  same SqlClient, `Microsoft.Extensions.*` and `ConfigurationManager` versions.
+- SDK 63 drops Enums.NET, MathNet.Numerics, Microsoft.IO.RecyclableMemoryStream, Microsoft.Xades, NPOI.*, SixLabors.*
+  and `InsERT.WebServices.Client.Sts.VM.3.0.17`, and adds `InsERT.Moria.WooCommerce(.Configuration)` and PdfiumViewer.
+  None is referenced by the bridge; no 63 DLL references a dropped one, so stale copies in `bin` are never loaded.
+
+### Fixed (2026-12-17) - SDK deployment picked by its real version
+- `NexoSdkSynchronizer` ranked Nexo deployments by `FileVersion` of `InsERT.Moria.Sfera.dll`, which is 1.0.0.0 in every
+  release (obfuscated); only `ProductVersion` carries "63.0.0.9652+hash". Every deployment tied and the folder with more
+  DLLs won: after the upgrade an old 62 folder (600 DLLs) would beat the 63 one (592) and its binaries would be copied
+  over the 63 ones. The product version now wins, the file version is a fallback (`SdkVersionOf`, tests in
+  `NexoSdkVersionTests`). `GET /api/health/sdk-version-check` uses the same pick. Without this build,
+  `Sfera:NexoInstallPath` set to the exact 63 `Binaries` folder avoids the pick.
+
+### Fixed (2026-12-17) - warnings no longer refuse settlements
+- The checks before saving a document-pair settlement (correction against its invoice, compensation dry run) and before
+  a bank operation's dry run refused on any entry in Nexo's error lists, warnings included. SDK 63 adds KSeF
+  collective-identifier warnings exactly there (`RozliczeniaBezNumeruKSeFOstrzezenie`,
+  `RozliczeniaSpozaIdentyfikatoraZbiorczegoOstrzezenie` when a settlement has an IZ; `BrakIdentyfikatoraZbiorczegoTytulOstrzezenie`,
+  `NiezgodnyIdentyfikatorZbiorczyTytulOstrzezenie` when a transfer title holds one), all `[DefaultSeverity(Warning)]`
+  (checked on the 63 types). `SdkErrors.BySeverity` splits entries by that attribute (walking base types; unmarked =
+  error): errors still refuse, warnings and info are logged and the save goes on. `Zapisz()` still refuses whatever
+  Nexo counts as an error.
+- KFZ `ksefNumber` is looked up normalised by Nexo's own `WalidatorNumeruKsef.NormalizujNumerKsef` (63 stores KSeF
+  numbers that way: other dashes → `-`, trimmed), so a number typed with an en dash finds the document that holds it.
+
+### Notes (2026-12-17) - SDK 63 behaviour the bridge passes through
+- Product saves: the split-payment PKWiU check is now a warning (plus new CN and "own assessment" warnings), so it no
+  longer fails `PUT /api/products/{id}`, price-list writes or product creation.
+- KFZ: `VatPodlegaOdliczeniu` is no longer recalculated on a date change of a non-collective purchase correction;
+  the dates writer reports the before/after values it reads.
+- KSeF numbers: every number is registered in `OplaconeNumeryKSeF`; a changed document KSeF number is copied by SQL to
+  payments settled only with that document. Sending can be cancelled with a reason; FA schemas are unchanged.
+- An FS realizing a WZ zeroes the WZ's uninvoiced amount by a SQL `UPDATE` after save. ZPM/ZPR get an edit lock once
+  their automatic warehouse document is booked. A company save warns about PKD 2007 (PKD 2025 from 2027).
+- Nothing new for ZK reservations: the complementary quantity reservation still has no SDK member to list or release it.
+
 ### Reverted (2026-12-14) - #128 (resolve the outcome of a throwing `Zapisz()`)
 - Reverted before the next deploy: after a throw that happened after the commit, a missed lookup would call
   `ZwolnijNumer` on a confirmed number, which Nexo frees (`ZrodloNumerow.UsunNumer`) - a duplicate document number.

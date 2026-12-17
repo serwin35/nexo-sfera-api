@@ -401,13 +401,15 @@ public static class DocumentSettlementWriter
                 logger.LogWarning("[Compensation] WalutaWartosci is still empty for documents {Ids}; Nexo sets it on save", documentIds);
             }
 
-            var pending = SdkErrors.Of(kompensata, saveOnly);
+            var (pending, notes) = SdkErrors.BySeverity(kompensata, saveOnly);
             if (pending.Count > 0)
             {
                 var refused = new Outcome { Message = "Nexo reports errors on the compensation at MoznaZapisac; nothing was saved" };
                 refused.Errors.AddRange(pending);
                 return refused;
             }
+
+            LogNotes(logger, "Compensation", documentIds, notes);
         }
 
         var result = new DocumentPairSettlementDto
@@ -500,13 +502,15 @@ public static class DocumentSettlementWriter
             session.Dane.Opis = request.ExternalReference;
         }
 
-        var pending = SdkErrors.Of(rozrachunek);
+        var (pending, notes) = SdkErrors.BySeverity(rozrachunek);
         if (pending.Count > 0)
         {
             var refused = new Outcome { Message = "Nexo reports errors on the settlement; nothing was saved" };
             refused.Errors.AddRange(pending);
             return refused;
         }
+
+        LogNotes(logger, "Correction", $"{first.Id}, {second.Id}", notes);
 
         var openedRemaining = SdkMember.Read<decimal?>(() => rozrachunek.Dane.KwotaPozostala, null);
         var otherRemaining = BankSettlementWriter.RemainingAfter(rozliczenie, other.Id);
@@ -562,6 +566,14 @@ public static class DocumentSettlementWriter
         }
 
         return refused;
+    }
+
+    /// <summary>Nexo's warnings and info before a save (<see cref="SdkErrors.BySeverity"/>): no refusal, logged.</summary>
+    private static void LogNotes(ILogger logger, string tag, string documentIds, List<string> notes)
+    {
+        if (notes.Count == 0) return;
+        logger.LogInformation("[{Tag}] Nexo notes for documents {Ids} (warnings or info, no refusal): {Notes}",
+            tag, documentIds, string.Join(" | ", notes));
     }
 
     private static Outcome Refused(List<string> errors)

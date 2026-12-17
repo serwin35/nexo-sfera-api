@@ -1053,7 +1053,8 @@ public static class PurchaseCorrectionWriter
         var checks = new List<string>();
         if (!string.IsNullOrWhiteSpace(request.KsefNumber))
         {
-            var ksef = request.KsefNumber.Trim();
+            // Nexo 63 stores a KSeF number normalised (other dashes → '-', trimmed); look it up the same way.
+            var ksef = WalidatorNumeruKsef.NormalizujNumerKsef(request.KsefNumber);
             checks.Add(Rules.KsefRefusal(ksef, DocumentsWithKsefNumber(sfera, ksef, grantedBranches),
                 KsefBuffer(sfera, grantedBranches, e => e.NumerKSeF == ksef)));
             return checks;

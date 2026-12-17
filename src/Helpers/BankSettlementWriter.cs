@@ -176,12 +176,17 @@ public static class BankSettlementWriter
         if (request.DryRun)
         {
             // What Nexo already holds against the operation; the checks it runs only in Zapisz() do not run here.
-            var pending = SdkErrors.Of(operacja);
+            var (pending, notes) = SdkErrors.BySeverity(operacja);
             if (pending.Count > 0)
             {
                 var refused = new Outcome { Message = $"Dry run: Nexo reports errors on the {tag}; nothing was saved" };
                 refused.Errors.AddRange(pending);
                 return refused;
+            }
+
+            if (notes.Count > 0)
+            {
+                logger.LogInformation("[{Tag}] Dry run: Nexo notes (warnings or info, no refusal): {Notes}", tag, string.Join(" | ", notes));
             }
 
             var planned = settled
@@ -331,12 +336,17 @@ public static class BankSettlementWriter
 
         if (request.DryRun)
         {
-            var pending = SdkErrors.Of(operacja);
+            var (pending, notes) = SdkErrors.BySeverity(operacja);
             if (pending.Count > 0)
             {
                 var refused = new Outcome { Message = $"Dry run: Nexo reports errors on the {tag}; nothing was saved" };
                 refused.Errors.AddRange(pending);
                 return refused;
+            }
+
+            if (notes.Count > 0)
+            {
+                logger.LogInformation("[{Tag}] Dry run: Nexo notes (warnings or info, no refusal): {Notes}", tag, string.Join(" | ", notes));
             }
 
             var planned = settled
