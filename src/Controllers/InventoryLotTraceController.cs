@@ -890,7 +890,8 @@ public class InventoryLotSwapController : ControllerBase
                             .Select(d => new CostCorrectionDocumentDto
                             {
                                 DocumentId = d.DokumentId,
-                                Correction = Convert.ToString(d.KorektaKosztuMagazynowegoWWalucieSystemowej, System.Globalization.CultureInfo.InvariantCulture)
+                                DocumentNumber = d.Dokument?.NumerWewnetrzny?.PelnaSygnatura,
+                                Correction = CostCorrectionAmountDto.From(d.KorektaKosztuMagazynowegoWWalucieSystemowej)
                             })
                             .ToList()
                     };
@@ -1315,8 +1316,42 @@ public class CostCorrectionResultDto
 public class CostCorrectionDocumentDto
 {
     public int? DocumentId { get; set; }
-    /// <summary>Correction of the warehouse cost in PLN, as Nexo computed it.</summary>
-    public string? Correction { get; set; }
+
+    /// <summary>Full number of the corrected document (e.g. "WZ MG/2026/12/37"); null when Nexo has none.</summary>
+    public string? DocumentNumber { get; set; }
+
+    /// <summary>
+    /// Correction of the document's warehouse cost in PLN, as Nexo computed it (<c>WartoscKosztu</c>, system currency).
+    /// Null when Nexo gives no amount.
+    /// </summary>
+    public CostCorrectionAmountDto? Correction { get; set; }
+}
+
+/// <summary>The parts of Nexo's <c>WartoscKosztu</c>: positive raises the document's cost, negative lowers it.</summary>
+public class CostCorrectionAmountDto
+{
+    public decimal GoodsIssued { get; set; }
+    public decimal GoodsReceived { get; set; }
+    public decimal PackagingIssued { get; set; }
+    public decimal PackagingReceived { get; set; }
+    public decimal Services { get; set; }
+    public decimal Additional { get; set; }
+
+    /// <summary>Nexo's <c>KosztDoUjecia</c>: the cost the correction books (materials and free items included).</summary>
+    public decimal ToRecognize { get; set; }
+
+    public static CostCorrectionAmountDto? From(InsERT.Moria.ModelDanych.WartoscKosztu? value) => value == null
+        ? null
+        : new CostCorrectionAmountDto
+        {
+            GoodsIssued = value.KosztTowarowWydanych,
+            GoodsReceived = value.KosztTowarowPrzyjetych,
+            PackagingIssued = value.KosztOpakowanWydanych,
+            PackagingReceived = value.KosztOpakowanPrzyjetych,
+            Services = value.KosztUslug,
+            Additional = value.KosztDodatkowy,
+            ToRecognize = value.KosztDoUjecia,
+        };
 }
 
 public class LotSwapRequest

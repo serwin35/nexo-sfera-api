@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-18) - cost-correction shows the amounts
+- `POST /api/inventory/cost-correction` returned the type name `InsERT.Moria.ModelDanych.WartoscKosztu` as each
+  document's `correction`, so a dry run could not show what the KK would change. `correction` is now an object with
+  the parts of `WartoscKosztu` in PLN (`goodsIssued`, `goodsReceived`, `packagingIssued`, `packagingReceived`,
+  `services`, `additional`, `toRecognize`), and each document carries `documentNumber`. Clients that read the old
+  string got no usable value from it.
+
 ### Added (2026-12-18) - net price or value of a saved PW line
 - `POST /api/warehouse-documents/{id}/line-price` with `lineId`, `expectedProductSymbol`, `expectedQuantity`,
   `expectedPriceNet`, exactly one of `priceNet` and `valueNet`, and `apply` (dry run by default). For a PW booked at
