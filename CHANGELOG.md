@@ -112,6 +112,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `InsERT.WebServices.Client.Sts.VM.3.0.17`, and adds `InsERT.Moria.WooCommerce(.Configuration)` and PdfiumViewer.
   None is referenced by the bridge; no 63 DLL references a dropped one, so stale copies in `bin` are never loaded.
 
+### Added (2026-12-17) - the SDK release of the build is checked at startup (COD-5161)
+- The build bakes the Nexo SDK it is built on into the assembly (`AssemblyMetadata` `NexoSdkVersion`: `ProductVersion` of
+  `InsERT.Moria.Sfera.dll` in `NexoSdkPath`, without "+hash", read by an inline MSBuild task). The startup SDK sync
+  (`Sfera:AutoSyncSdk`) still picks the newest deployment, but logs an error when it is another release than the
+  build's (a newer Nexo installed before the database conversion), on the console and again through the host's logger;
+  a build without the release logs a warning. Startup is not refused.
+- `GET /api/health/version`: `builtSdkVersion`; `sdkMismatch` (the bridge runs on another release: the SDK it loaded or
+  the deployment the sync picked at startup); `installedSdkMismatch` (the newest deployment on the host now differs, so
+  the next start would load it). `GET /api/health/sdk-sync` and `/api/health/sdk-version-check` carry `builtSdkVersion`
+  and `sdkMismatch` for their deployment.
+
 ### Fixed (2026-12-17) - SDK deployment picked by its real version
 - `NexoSdkSynchronizer` ranked Nexo deployments by `FileVersion` of `InsERT.Moria.Sfera.dll`, which is 1.0.0.0 in every
   release (obfuscated); only `ProductVersion` carries "63.0.0.9652+hash". Every deployment tied and the folder with more

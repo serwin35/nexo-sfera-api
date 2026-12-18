@@ -42,6 +42,39 @@ public sealed class BuildInfoTests
     }
 
     [Fact]
+    public void ReadsTheNexoSdkReleaseOfTheBuild()
+    {
+        var values = BuildInfo.Read(new[] { Meta(BuildInfo.SdkVersionKey, " 63.0.0.9652\n") });
+
+        Assert.Equal("63.0.0.9652", values.SdkVersion);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(null)]
+    public void ASdkReleaseTheBuildCouldNotReadIsUnknown(string? value)
+    {
+        Assert.Equal(BuildInfo.Unknown, BuildInfo.Read(new[] { Meta(BuildInfo.SdkVersionKey, value) }).SdkVersion);
+    }
+
+    [Fact]
+    public void AnOlderBuildWithoutTheSdkReleaseIsUnknown()
+    {
+        Assert.Equal(BuildInfo.Unknown, BuildInfo.Read(new[] { Meta(BuildInfo.CommitKey, Commit) }).SdkVersion);
+    }
+
+    [Fact]
+    public void TheBuildBakesTheProductVersionOfTheSferaItReferences()
+    {
+        // The Sfera DLL next to the tests is the one the bridge was built against (copied from NexoSdkPath).
+        var sfera = Path.Combine(AppContext.BaseDirectory, "InsERT.Moria.Sfera.dll");
+        var product = System.Diagnostics.FileVersionInfo.GetVersionInfo(sfera).ProductVersion;
+
+        Assert.False(string.IsNullOrWhiteSpace(product));
+        Assert.Equal(product!.Split('+')[0], BuildInfo.Read(typeof(BuildInfo).Assembly).SdkVersion);
+    }
+
+    [Fact]
     public void TheVersionOfAnAssemblyPrefersItsInformationalVersion()
     {
         var assembly = typeof(BuildInfoTests).Assembly;
