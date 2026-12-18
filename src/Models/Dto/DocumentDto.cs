@@ -866,3 +866,73 @@ public class ReceiptDateDto
     public List<string> Refusals { get; set; } = new();
     public List<string> Errors { get; set; } = new();
 }
+
+/// <summary>Answer of <c>POST /api/warehouse-documents/{id}/line-price</c>: one PW line before and after the change.</summary>
+public class ReceiptLinePriceDto
+{
+    public int Id { get; set; }
+    public string? FullNumber { get; set; }
+    public string? Symbol { get; set; }
+    public bool NotFound { get; set; }
+    public int LineId { get; set; }
+    public string? ProductSymbol { get; set; }
+    public decimal Quantity { get; set; }
+    /// <summary>"price" (<c>priceNet</c>) or "value" (<c>valueNet</c>): the member the request set.</summary>
+    public string? Changed { get; set; }
+    /// <summary>The requested net price or net value.</summary>
+    public decimal? Requested { get; set; }
+    public decimal PriceNetBefore { get; set; }
+    public decimal ValueNetBefore { get; set; }
+    /// <summary>The line's net price after the change, as Nexo computed it (not saved unless <c>saved</c>).</summary>
+    public decimal? PriceNetAfter { get; set; }
+    /// <summary>The line's net value after the change, as Nexo computed it.</summary>
+    public decimal? ValueNetAfter { get; set; }
+    /// <summary>Nexo's figure differs from the requested one: it rounded it to the document's precision.</summary>
+    public bool RoundedByNexo { get; set; }
+    /// <summary>Decimals of the document's currency (<c>Waluta.Precyzja</c>): line values are rounded to it.</summary>
+    public int? CurrencyDecimals { get; set; }
+    /// <summary>
+    /// Price decimals of the currency (<c>Waluta.PrecyzjaCeny</c>). A line price is rounded to it when the document's
+    /// configuration says so (<c>PrecyzjaCenyNaDokumencie</c>), else to <see cref="CurrencyDecimals"/>.
+    /// </summary>
+    public int? CurrencyPriceDecimals { get; set; }
+    public decimal TotalNetBefore { get; set; }
+    public decimal TotalNetAfter { get; set; }
+    public decimal TotalGrossBefore { get; set; }
+    public decimal TotalGrossAfter { get; set; }
+    /// <summary>Every line before and after the change: id, product, quantity x net price = net / gross value.</summary>
+    public List<string> LinesBefore { get; set; } = new();
+    public List<string> LinesAfter { get; set; } = new();
+    /// <summary>Issues that took from this line's receipt (its lot); their warehouse cost stays until a cost correction.</summary>
+    public List<ReceiptLineIssueDto> Issues { get; set; } = new();
+    /// <summary>When something was issued from the line: the cost correction it needs. This endpoint never runs it.</summary>
+    public CostCorrectionHintDto? CostCorrection { get; set; }
+    public bool? CanSave { get; set; }
+    /// <summary>Nexo's own info and warnings for the change, read from the entities when it can be saved.</summary>
+    public List<string> NexoMessages { get; set; } = new();
+    public bool Saved { get; set; }
+    public List<string> Refusals { get; set; } = new();
+    public List<string> Errors { get; set; } = new();
+}
+
+/// <summary>One issue (<c>Rozchody</c> row) that took from a receipt line's lot.</summary>
+public class ReceiptLineIssueDto
+{
+    public int IssueId { get; set; }
+    public DateTime Date { get; set; }
+    public decimal Quantity { get; set; }
+    /// <summary>The issue's warehouse cost now (<c>Rozchod.KosztMagazynowy</c>).</summary>
+    public decimal? WarehouseCost { get; set; }
+    public int? DocumentId { get; set; }
+    /// <summary>Full number of the issuing document; null for a document outside the API key's branches.</summary>
+    public string? DocumentNumber { get; set; }
+}
+
+/// <summary>The <c>POST /api/inventory/cost-correction</c> request the changed receipt needs, dry run first.</summary>
+public class CostCorrectionHintDto
+{
+    public string? Warehouse { get; set; }
+    public DateTime DateFrom { get; set; }
+    public DateTime DateTo { get; set; }
+    public string? Note { get; set; }
+}

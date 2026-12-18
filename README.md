@@ -1435,6 +1435,30 @@ w całości albo wcale i odczytują pozycje przed zapisem i po nim. Szczegóły,
 - Stary kształt żądania (`customerId`, `customerNIP`, `correctionReason`, `dryRun`, `unit`…) jest odrzucany z nazwą
   pola i powodem: korekty zakupu bez dokumentu korygowanego nie są już tworzone.
 
+### Cena albo wartość pozycji zapisanego PW (`line-price`)
+
+`POST /api/warehouse-documents/{id}/line-price` zmienia cenę netto (`priceNet`) albo wartość netto (`valueNet`) jednej
+pozycji zapisanego PW, np. gdy PW przyjęło wyrób po innym koszcie niż RW, z którego powstał. Bez `apply: true` nic nie
+zapisuje.
+
+```json
+{ "lineId": 163443, "expectedProductSymbol": "DMSZEKM00391", "expectedQuantity": 4, "expectedPriceNet": 298.81,
+  "valueNet": 1235.27, "apply": false }
+```
+
+- `expected…` to pozycja taka, jaka jest teraz; inna (towar, ilość, cena) albo z rabatem → `400`, nic nie zmienione.
+  Wysyła się jedno z dwóch: `priceNet` albo `valueNet`.
+- Liczy nexo, most niczego nie zaokrągla. Cena: nexo zaokrągla ją do precyzji ceny dokumentu, a wartość to cena ×
+  ilość w precyzji waluty. Wartość: nexo ją zostawia, a cenę wylicza (wartość / ilość). Na PW w produkcji ceny mają
+  2 miejsca, więc `priceNet: 308.8175` da 308,82 i 1 235,28, a `valueNet: 1235.27` zostawi 1 235,27 przy cenie 308,82.
+  Odpowiedź pokazuje cenę, wartość i sumy przed i po oraz `roundedByNexo`.
+- W całości albo wcale: zmienia się tylko cena i wartość tej pozycji, a sumy dokumentu o tyle samo. Inne pozycje
+  i nagłówek muszą zostać bez zmian. Tylko PW: PZ ma `pz-correction` (KPZ), FZ korektę KFZ. Dokument spoza oddziałów
+  klucza → `404`. Odmowa nexo (otwarcie, zmiana, `MoznaZapisac`, `Zapisz()`) → `400` z komunikatem nexo.
+- `issues` to rozchody z dostawy tej pozycji (dokument, data, ilość, koszt magazynowy). Ich koszt nie zmienia się sam:
+  `costCorrection` podaje magazyn i zakres dat do `POST /api/inventory/cost-correction` (najpierw bez `apply`).
+  Endpoint sam korekty kosztów nie robi.
+
 ### Odbiór faktur z KSeF (bufor) i import do Subiekta
 
 ```bash
