@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-18) - net price or value of a saved PW line
+- `POST /api/warehouse-documents/{id}/line-price` with `lineId`, `expectedProductSymbol`, `expectedQuantity`,
+  `expectedPriceNet`, exactly one of `priceNet` and `valueNet`, and `apply` (dry run by default). For a PW booked at
+  another cost than the RW it was produced from: PW MG/2026/12/39 (15.12.2026) took 4 x DMSZEKM00391 in at 298.81
+  (1 195.24), RW MG/2026/12/40 is worth 1 235.27, and all 4 went out on WZ MG/2026/12/37 the same day.
+- Typed (`PrzychodyWewnetrzne().Znajdz`, `Cena.NettoPrzedRabatem` or `Wartosc.NettoPoRabacie`, `Przelicz()`), all or
+  nothing: refused unless the line holds the expected product, quantity and net price and has no discount, and unless
+  only that line's price and value change and the net and gross totals move by exactly the line's change; every other
+  line and the header (number, dates, warehouse, status, notes) must come out unchanged. Only PW: a PZ points to
+  `pz-correction` (KPZ), an FZ to the KFZ. The API key's branches apply (404 outside them, as `PATCH`).
+- Nexo does the arithmetic and the response shows it (`priceNetAfter`, `valueNetAfter`, totals before and after,
+  `roundedByNexo`, the currency's `currencyDecimals` and `currencyPriceDecimals`). From the SDK 63 IL
+  (`InsERT.Moria.Logistyka`): a price is rounded to the document's price precision and the value is price x quantity
+  rounded to the currency's precision; a value is kept and the price is value / quantity rounded to the price
+  precision. The price precision is `Waluta.PrecyzjaCeny` when the document's configuration has
+  `PrecyzjaCenyNaDokumencie`, else `Waluta.Precyzja`. PW unit prices in production have 2 decimals (PW MG/2026/10/9
+  and 10/10: 0.15444 became 0.15), so `priceNet: 308.8175` would give 308.82 and 1 235.28, while `valueNet: 1235.27`
+  keeps 1 235.27 with a price of 308.82. The dry run says which.
+- The response lists the issues that took from the line's lot (`Rozchody` with a `Wydanie`: document, date, quantity,
+  warehouse cost) and, when there are any, the `POST /api/inventory/cost-correction` warehouse and date range their
+  cost needs (`costCorrection`). The endpoint never runs the cost correction itself.
+- A refusal by Nexo when it opens the PW, on the change itself, in `MoznaZapisac` or in `Zapisz()` (`Bledy`) is a 400
+  with Nexo's message; when Nexo can save, its info and warnings are in `nexoMessages` (`SdkErrors.Notes`). 500 only
+  when `Zapisz()` threw (outcome unknown) or the figures read after the save differ from the ones checked.
+
 ### Fixed (2026-12-17) - Nexo's warnings reach the client (COD-5161)
 - `nexoMessages` of `PUT /api/documents/{id}/dates`, `PUT /api/documents/{id}/party`, `POST /api/documents/{id}/cancel`,
   `DELETE /api/documents/{id}`, the purchase correction endpoints and `PUT /api/customers/{id}` (`validateOnly`) was

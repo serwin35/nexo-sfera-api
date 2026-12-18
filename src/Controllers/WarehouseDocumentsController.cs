@@ -354,6 +354,85 @@ public class WarehouseDocumentsController : ControllerBase
     }
 
     /// <summary>
+    /// Changes the net price (<c>priceNet</c>) or the net value (<c>valueNet</c>) of one line of a saved internal receipt
+    /// (PW), e.g. a PW booked at another cost than the RW it was produced from.
+    /// </summary>
+    /// <remarks>
+    /// All or nothing (<see cref="ReceiptLinePrice"/>): refused unless the line holds <c>expectedProductSymbol</c>,
+    /// <c>expectedQuantity</c> and <c>expectedPriceNet</c> and has no discount, and unless only that line's price and value
+    /// and the totals (by the same amount) change. Only PW: a PZ is corrected by a KPZ (<c>pz-correction</c>), an FZ by a
+    /// KFZ. Nexo rounds and computes; the response gives its price, value and totals, and whether it rounded the request
+    /// (<c>roundedByNexo</c>). A price is rounded to the document's price precision and the value follows it; a value is
+    /// kept and the price follows it. The response lists the issues that took from the line's lot and, when there are
+    /// any, the <c>POST /api/inventory/cost-correction</c> range their warehouse cost needs; this endpoint does not run
+    /// it. Dry run unless <c>apply</c>. A refusal by Nexo (when it opens the PW, on the change, or in its validation)
+    /// is a 400 with Nexo's own message; 500 only when Nexo threw on the save itself (outcome unknown) or saved other
+    /// figures than were checked.
+    /// </remarks>
+    [HttpPost("{id}/line-price")]
+    [ProducesResponseType(typeof(ApiResponse<ReceiptLinePriceDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<ReceiptLinePriceDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<ReceiptLinePriceDto>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<ReceiptLinePriceDto>), StatusCodes.Status500InternalServerError)]
+    public async Task<ActionResult<ApiResponse<ReceiptLinePriceDto>>> ChangeReceiptLinePrice(int id, [FromBody] ReceiptLinePriceRequest request)
+    {
+        var grantedBranches = RequestBranch.Granted(User);
+        ReceiptLinePriceDto result;
+        try
+        {
+            result = await _sferaService.ExecuteWithLockAsync(() =>
+                ReceiptLinePrice.Change(_sferaService.GetSfera(), id, request, grantedBranches));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[line-price] {Id}: failed; with apply the outcome is unknown", id);
+            return StatusCode(500, ApiResponse<ReceiptLinePriceDto>.Error(
+                "Line price change failed; with apply, read the document before retrying", new List<string> { ex.Message }));
+        }
+
+        if (result.NotFound)
+        {
+            return NotFound(ApiResponse<ReceiptLinePriceDto>.Error(result.Refusals.First(), result.Refusals));
+        }
+
+        if (result.Refusals.Count > 0 || result.CanSave == false || (request.Apply && !result.Saved))
+        {
+            return BadRequest(new ApiResponse<ReceiptLinePriceDto>
+            {
+                Success = false,
+                Data = result,
+                Message = "Line price not changed",
+                Errors = result.Refusals.Concat(result.Errors).ToList(),
+            });
+        }
+
+        if (result.Saved && result.Errors.Count > 0)
+        {
+            _logger.LogError("[line-price] {Id} {Number}: line {Line} saved, but the read-back differs: {Errors}",
+                id, result.FullNumber, result.LineId, string.Join(" | ", result.Errors));
+            return StatusCode(500, new ApiResponse<ReceiptLinePriceDto>
+            {
+                Success = false,
+                Data = result,
+                Message = "Line price saved, but Nexo holds other figures than were checked; read the document",
+                Errors = result.Errors,
+            });
+        }
+
+        _logger.LogInformation("[line-price] {Id} {Number}: line {Line} {Changed} {Requested}: price {PriceBefore} -> {PriceAfter}, "
+            + "value {ValueBefore} -> {ValueAfter}, total {TotalBefore} -> {TotalAfter}, {Issues} issue(s), apply {Apply}",
+            id, result.FullNumber, result.LineId, result.Changed, result.Requested, result.PriceNetBefore, result.PriceNetAfter,
+            result.ValueNetBefore, result.ValueNetAfter, result.TotalNetBefore, result.TotalNetAfter, result.Issues.Count, request.Apply);
+        var message = request.Apply ? "Line price changed" : "Dry run: the change can be saved";
+        if (result.CostCorrection != null)
+        {
+            message += "; the issues listed need POST /api/inventory/cost-correction";
+        }
+
+        return Ok(ApiResponse<ReceiptLinePriceDto>.Ok(result, message));
+    }
+
+    /// <summary>
     /// Create external release (WZ - Wydanie zewnętrzne)
     /// </summary>
     /// <remarks>

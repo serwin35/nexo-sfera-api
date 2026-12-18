@@ -80,6 +80,7 @@ number *contained* the one asked for (`FS 2024/07/7` could answer `FS 2024/07/77
 | `PATCH {id}` | See 2.4. Opens the document through the manager of its kind (`PrzyjeciaZewnetrzne().Znajdz` …); it used to call `manager.Edytuj`, which no manager has | yes | yes |
 | `POST {id}/receipt-date` | PZ header date back to the day its stock entered (only within the number's month) | yes | yes |
 | `POST {id}/line-product` | Move one PZ line to another card | yes | yes |
+| `POST {id}/line-price` | Net price or net value of one PW line (`priceNet` or `valueNet`), all or nothing; lists the issues that took from it and the cost-correction range they need | yes | yes |
 | `POST pz-correction` | KPZ of a saved PZ no FZ realizes (`PurchaseCorrectionWriter`, 3.5.1) | yes | yes |
 | `POST {id}/associate` | Alias of `POST /api/documents/{id}/associate` (`DocumentSkojarzenie.AssociateLegacy`): a `Skojarzenie`, read back, branch-scoped (404). It used to write `DokumentyPowiazane` through `dynamic` and save the whole document, with no read-back | yes | no |
 
@@ -150,7 +151,8 @@ None of them changes business data except the diagnostics pair; diagnostics answ
 | FZ issue, receipt and purchase dates, due date, number | `PUT {id}/dates` | **New.** See section 4. |
 | FS: recalculation from gross, stock issue, warehouse date of the issue | `recalculate-from-gross`, `issue-stock` | |
 | Line product (FZ, PZ) | `line-product` | Same quantity and net price only. |
-| Lines (quantity, price, VAT, add, remove) | none | Gap report gap 2. |
+| Line net price or value (PW) | `line-price` | **New.** One line; Nexo rounds (price to the document's price precision, value to the currency's). Issue costs follow only after `cost-correction`. |
+| Lines (quantity, price on other documents, VAT, add, remove) | none | Gap report gap 2. |
 | Buyer, recipient, payer (FS, WZ), seller (FZ), supplier (PZ) | `PUT {id}/party` | **New.** See 3.2. |
 | Number alone | none | Gap 3.1. |
 
@@ -179,7 +181,8 @@ read-back, the API key's branches). It opens the document through the manager of
 `manager.Edytuj`, which none has, so every request failed. Refused (400): `externalDocumentDate` (no SDK 62 member:
 `DataDokumentuZewnetrznego` does not exist [meta]; which member holds the supplier document date on a PZ is
 [unverified]), `description` (no `Opis`), `wystawilaOsobaId` (never bound: see §2.1) and unknown fields. An MMP is not edited (404).
-Also: `receipt-date` (PZ header date back to its stock date, same month) and `line-product`.
+Also: `receipt-date` (PZ header date back to its stock date, same month), `line-product` and `line-price` (net price
+or value of one PW line; the issues that took from it keep their cost until `POST /api/inventory/cost-correction`).
 
 ## 3. Gaps
 
