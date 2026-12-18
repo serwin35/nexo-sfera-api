@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-18) - receipts with the buyer's NIP that need an invoice (COD-5163)
+- `GET /api/documents/receipts-to-invoice?dateFrom=yyyy-MM-dd[&dateTo=yyyy-MM-dd][&includeInvoiced=false]`: receipts
+  (PA) that need a sales invoice "do paragonu" from 1 January 2027, by Subiekt 63's rule `_WymagaFakturowania` of the
+  list "Paragony i faktury uproszczone" (`FakturyUproszczone.sgd`, SDK 63.0.0.9652): a Paragon, Paragon imienny or
+  Paragon fiskalny entered on or after 2027-01-01, issued to a company, whose buyer is a typed NIP or a card with a NIP,
+  NIP formatted or EU NIP; `invoiced` once `DokumentDS_DokumentPochodny_Id` is set. Rows: `id`, `fullNumber`,
+  `enteredAt`, `issueDate`, `totalGross`, `currency`, `isCanceled`, `receiptInvoicing`, `invoiceForReceipt`,
+  `branchSymbol`; no buyer name or NIP. 400 for a missing `dateFrom`, a day not yyyy-MM-dd, `dateTo` before `dateFrom`
+  or more than 366 days; 503 without the exception's text when Nexo is not connected or the query fails, never an
+  empty list. Scoped to the API key's branches as `GET /api/documents/{id}`.
+- `GET /api/documents/{id}` of a receipt carries `receiptInvoicing` (`notRequired`, `required`, `invoiced`) and
+  `invoiceForReceipt`; both null on every other document. `GET /api/documents/capabilities` → `receiptInvoicing: true`.
+- One raw SQL read with every value a parameter (`ReceiptInvoicingReader`); the status is a pure function
+  (`ReceiptInvoicingRules`). No SDK 63 type: the columns are the same in the databases of nexo 62 and 63. The
+  threshold is a constant in code, passed to SQL as a parameter. Contract and rule: `docs/receipts-to-invoice.md`.
+
 ### Added (2026-12-18) - net price or value of a saved PW line
 - `POST /api/warehouse-documents/{id}/line-price` with `lineId`, `expectedProductSymbol`, `expectedQuantity`,
   `expectedPriceNet`, exactly one of `priceNet` and `valueNet`, and `apply` (dry run by default). For a PW booked at

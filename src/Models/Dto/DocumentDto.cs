@@ -213,6 +213,20 @@ public class DocumentDto
     /// </summary>
     public DocumentCorrectionRefDto? Correction { get; set; }
 
+    /// <summary>
+    /// Receipts (PA) only, in <c>GET /api/documents/{id}</c>: whether the receipt still needs a sales invoice "do paragonu"
+    /// under Subiekt 63's rule (<see cref="Helpers.ReceiptInvoicingRules"/>): <c>notRequired</c>, <c>required</c>,
+    /// <c>invoiced</c>. Null for every other document, on the other reads, and for a receipt whose state could not be read
+    /// (the response <c>message</c> says so).
+    /// </summary>
+    public string? ReceiptInvoicing { get; set; }
+
+    /// <summary>
+    /// The sales invoice issued "do paragonu" (<c>DokumentDS_DokumentPochodny_Id</c>) when <see cref="ReceiptInvoicing"/>
+    /// is <c>invoiced</c>; null otherwise, and when that invoice is in a branch the API key was not granted.
+    /// </summary>
+    public InvoiceForReceiptDto? InvoiceForReceipt { get; set; }
+
     // Timestamps
     /// <summary>Naglowek.Utworzono (local time).</summary>
     public DateTime? CreatedAt { get; set; }
@@ -651,6 +665,14 @@ public class DocumentCapabilitiesDto
     /// one asked for.
     /// </summary>
     public IReadOnlyList<string> NumberLookup { get; set; } = Array.Empty<string>();
+
+    /// <summary>
+    /// True: <c>GET /api/documents/receipts-to-invoice</c> lists the receipts with the buyer's NIP that need a sales
+    /// invoice "do paragonu" (Subiekt 63's rule, from 1 January 2027), and <c>GET /api/documents/{id}</c> of a receipt
+    /// carries <c>receiptInvoicing</c> and <c>invoiceForReceipt</c>. A bridge without it has no list: the path reaches
+    /// <c>GET /api/documents/{id}</c>, which refuses it.
+    /// </summary>
+    public bool ReceiptInvoicing { get; set; }
 }
 
 /// <summary>Outcome of POST /api/documents/{id}/recalculate-from-gross.</summary>
