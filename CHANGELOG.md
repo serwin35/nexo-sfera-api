@@ -29,6 +29,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`TytulOfOperacjaBankowaChanged`), so no extra `MoznaZapisac` runs on these paths and saving is unchanged. A
   compensation dry run also runs Nexo's whole validation (`MoznaZapisac`, as before), so it can list a warning its
   real save reads only in `Zapisz()`. It returns the messages instead of logging them.
+### Fixed (2026-12-17) - supplementary reservations: release drops them, every read shows them (COD-5154)
+- **`POST /api/documents/{id}/reservations` `release` left the supplementary reservation in place and answered
+  `saved: true`.** On 17.12 ZK 2026/07/3 [113724] was released, saved, and its counters did not move (28 of
+  DMSUDKS00023_01GL still reserved by quantity); ZK 2026/05/6 kept 2 of DMSUDKP00106 and blocked RW MG/25/12/000020 of the
+  ILUO backfill. IL of SDK 63.0.0.9652 (`InsERT.Moria.Logistyka`): `ZwolnijRezerwacje` does drop the supplementary
+  reservation in memory (`KoordynatorDokumentowoMagazynowy.ZwolnijRezerwacje(pozycja, true)` always ends with
+  `WycofajRezerwacjeDopelniajaca`), but `Zapisz()` disposes every changed line again by the order's reservation type
+  (`AplikujSkutkiMagazynowe_PozycjaDokumentu` → `PrzeliczIlosciEgzekutoraRozchodowe` → `ZadysponujPozycje`), and on a
+  partial status ("Częściowa rezerwacja dostaw") that creates a new `RezerwacjaDopelniajaca`. A release line by line of
+  such an order turned delivery reservations into supplementary ones. Only the order's reservation type drops them for
+  good: a status sets `DokumentZK.TypRezerwacji` (`StatusDokumentuOfDokumentZKSet`), whose handler
+  (`TypRezerwacjiOfDokumentZKChanged` → `ZmienTypRezerwacji` → `ZmianaTypuRezerwacji(pozycja, null)`) removes the
+  supplementary and the main reservation of every line. That is "Bez rezerwacji" in Subiekt.
+- `release` of a ZK with a reservation type now sets a ZK status that reserves nothing, has no stock effect and neither
+  cancels nor closes (the only one, or `statusId` among the candidates listed in `statusCandidates`), for the whole
+  order. Nexo's copy must hold the new status and type before the save. Refused: an order whose current status cancels
+  or closes it (a new status would undo the cancel or reopen it), whose status cannot be read, or whose lines hold
+  nothing. Chosen lines (`symbols`) of an order with a partial reservation status are refused (the save would turn them
+  into supplementary reservations); chosen lines of other reserving orders, a ZK whose status reserves nothing and every
+  other document are released line by line as before. A line by line release of a document that still reserves is
+  refused before the save when a chosen line has a supplementary reservation.
+- `restore` of a ZK whose status reserves nothing (e.g. after such a release) needs `statusId` of a reserving ZK status
+  (the release's `statusBefore`), and Nexo reserves the lines by the type of that status. Other documents and reserving
+  orders: line by line as before.
+- Every answer lists what each line holds before (`linesBefore`: delivery, stock, supplementary), what Nexo's copy holds
+  after the change and before any save (`linesOnCopy`, dry run too), the products' counters (`countersBefore`:
+  `IloscZarezerwowanaIlosciowo`, `IloscZarezerwowanaDostawowo` over their warehouses), `method`, `statusBefore` and
+  `statusAfter`. After a save lines and counters are read back (`linesAfter`, `countersAfter`). A release answers 500
+  with `notReleased` when a released line still holds anything or a product's counters dropped by less than its released
+  lines held (a reservation the line no longer links but that stays open). `Zapisz()` throwing answers 500 with
+  `saveFailed` and the data read before, and `MoznaZapisac = false` refuses an `apply` before the save. The endpoint is
+  scoped to the API key's branches (404 outside them), as the other document writes.
+- **`GET /api/inventory/reservations` lists every open reservation** (`Rezerwacje`, `Ilosc > IloscZrealizowana`) whatever
+  holds it: a line of any document type (its own reservation or the supplementary one, `isSupplementary`), an inventory
+  count (`inventoryId`), or nothing the model links. It used to read only `PozycjeDokumentu.Rezerwacja` of ZK and
+  returned 0 rows on 16.12 with 81 reserved by quantity on 21 cards. Before answering, the full listing is checked
+  against the counters: per product the open quantities must equal `IloscZarezerwowanaIlosciowo +
+  IloscZarezerwowanaDostawowo` over its warehouses (with `productId`, that product only); a difference answers 500 with
+  the products, never a shorter list. The two queries are not one snapshot, so a difference is read once more before the
+  500. A key limited to branches sees every reservation (the list stays complete), but a document outside its branches
+  only by type symbol: no id, number, customer or line. **Breaking:** `id` is now the reservation (`Rezerwacje.Id`, a line
+  can hold two); the line is `lineId`. New: `sourceDocumentSymbol`. Invalidated documents are no longer skipped (a
+  reservation they still hold counts on the counters).
+- `GET /api/customer-orders/{id}` (and the order lines elsewhere): `isReserved`, `reservedQuantity` and
+  `reservedQuantityInBaseUnit` include the supplementary reservation, `supplementaryReservedQuantityInBaseUnit` shows it;
+  a line held only by it has `reservationKind: stock`.
+- Tests: `ReservationRulesTests` (method per document, reservation type and current status, status choice, read-back of
+  lines and counters, checksum with the numbers of ZK 2026/07/3). Run on macOS in a net9.0 harness of the same two files
+  (20 passed, also with `LC_ALL=pl_PL.UTF-8`); the bridge and the test project build against SDK 63.0.0.9652 with no
+  warning in the changed files. Not run yet: the Windows contract tests, and anything against the database (the reads
+  and the status path are verified only through IL).
+- Not covered: a reservation held by another document type with a partial reservation status (e.g. an FS) is still
+  refused line by line, with a pointer to Subiekt; the bridge changes the status of a customer order only.
 
 ### Fixed (2026-12-17) - gate-B round 2 of the SDK 63 follow-up (#132)
 - `SdkErrors.BySeverity` listed a message once with the severity of its first entry, so an error sharing a warning's

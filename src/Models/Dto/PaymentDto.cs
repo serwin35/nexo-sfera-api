@@ -324,7 +324,18 @@ public class InventoryItemDto
 /// </summary>
 public class ReservationDto
 {
+    /// <summary>The reservation (<c>Rezerwacje.Id</c>); a line can hold two, its own and a supplementary one.</summary>
     public int Id { get; set; }
+
+    /// <summary>The document line that holds it (<c>PozycjeDokumentu.Id</c>); null for an inventory count or an unlinked one.</summary>
+    public int? LineId { get; set; }
+
+    /// <summary>
+    /// The line holds it as <c>RezerwacjaDopelniajaca</c>: the quantity part of a partial reservation (a document with a
+    /// status like "Częściowa rezerwacja dostaw").
+    /// </summary>
+    public bool IsSupplementary { get; set; }
+
     public int ProductId { get; set; }
     public string? ProductSymbol { get; set; }
     public string? ProductName { get; set; }
@@ -345,10 +356,14 @@ public class ReservationDto
     public string? ReservationKind { get; set; }
 
     /// <summary>
-    /// Source document (usually customer order ZK)
+    /// Source document of any type (ZK, FS, WZ, RW...); null for an inventory count or an unlinked reservation
     /// </summary>
     public int? SourceDocumentId { get; set; }
+    public string? SourceDocumentSymbol { get; set; }
     public string? SourceDocumentNumber { get; set; }
+
+    /// <summary>Inventory count (<c>Inwentaryzacje.Id</c>) whose line holds the reservation.</summary>
+    public int? InventoryId { get; set; }
 
     public int? CustomerId { get; set; }
     public string? CustomerName { get; set; }

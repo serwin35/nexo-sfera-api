@@ -49,7 +49,7 @@ endpoint can check without saving (`dryRun`, `validateOnly` or `apply: false`).
 | `PUT {id}/dates` | **New.** FZ issue, receipt, purchase and due dates; Nexo renumbers into the corrected period | yes | yes |
 | `POST {id}/recalculate-from-gross` | Recalculate an FS from gross (its XML summary wrongly describes `associate`) | yes | yes |
 | `POST {id}/issue-stock` | Issue the goods of a saved FS (status with automatic WZ) | yes | yes |
-| `POST {id}/reservations` | Release or restore reservations of a ZK | yes | yes |
+| `POST {id}/reservations` | Release or restore reservations. A ZK with a reservation type is released whole by a status without reservation (as "Bez rezerwacji" in Subiekt), which drops the supplementary reservation too; a release of chosen lines of such a ZK is refused, because the save reserves them again. A ZK whose status reserves nothing is restored by `statusId`. Lines and stock counters are read before and, after a save, back; a released line still held answers 500 (`notReleased`). Scoped to the API key's branches (COD-5154) | yes | yes |
 | `POST {id}/line-product` | Move one FZ line to another product card; Nexo carries it to the PZ | yes | yes |
 | `POST {id}/associations` | "Dokumenty skojarzone", read back. Both documents checked against the API key's branches first (404, the dry run too) | yes | yes |
 | `POST {id}/associate` | Older form of `{id}/associations` with `apply: true`: a `Skojarzenie`, read back. Only `relationType: related`; realization and correction links are Nexo's own (400). It used to add to `DokumentyPowiazane` on an entity and answer success without saving | yes | no |

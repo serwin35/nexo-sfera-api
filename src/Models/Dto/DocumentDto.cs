@@ -736,9 +736,86 @@ public class ReservationChangeDto
     public bool NotFound { get; set; }
     public bool? CanSave { get; set; }
     public bool Saved { get; set; }
+
+    /// <summary>
+    /// <c>lines</c>: line by line (<c>ZwolnijRezerwacje</c>, <c>ZwiekszRezerwacjeDoMaksimum</c>); <c>status</c>: the
+    /// customer order's status, so Nexo changes its reservation type and every line with it.
+    /// </summary>
+    public string? Method { get; set; }
+
+    /// <summary>The document's status before, "id name".</summary>
+    public string? StatusBefore { get; set; }
+
+    /// <summary>
+    /// "id name": after a save, the status read back from the database; on a dry run of method <c>status</c>, the status
+    /// Nexo's copy took.
+    /// </summary>
+    public string? StatusAfter { get; set; }
+
+    /// <summary>Statuses the request may name in <c>statusId</c> when the bridge cannot pick one.</summary>
+    public List<string> StatusCandidates { get; set; } = new();
+
+    /// <summary>The lines changed (method <c>lines</c>) or the whole order (method <c>status</c>).</summary>
     public List<string> Lines { get; set; } = new();
+
+    /// <summary>What every line holds before, read from the database.</summary>
+    public List<ReservationLineDto> LinesBefore { get; set; } = new();
+
+    /// <summary>
+    /// What every line of Nexo's copy holds after the change, before a save (dry run too). The save can dispose lines
+    /// again (<see cref="LinesAfter"/> is what the database keeps).
+    /// </summary>
+    public List<ReservationLineDto> LinesOnCopy { get; set; } = new();
+
+    /// <summary>After a save: what every line holds, read back from the database.</summary>
+    public List<ReservationLineDto> LinesAfter { get; set; } = new();
+
+    /// <summary>Reserved quantity counters of the document's products before and, after a save, read back.</summary>
+    public List<ReservationCountersDto> CountersBefore { get; set; } = new();
+    public List<ReservationCountersDto> CountersAfter { get; set; } = new();
+
+    /// <summary>
+    /// After a release was saved: released lines that still hold a reservation, and products whose counters dropped by less
+    /// than those lines held (the release did not hold).
+    /// </summary>
+    public List<string> NotReleased { get; set; } = new();
+
+    /// <summary><c>Zapisz()</c> threw: the outcome is unknown, read the document before trying again.</summary>
+    public bool SaveFailed { get; set; }
+
     public List<string> Refusals { get; set; } = new();
     public List<string> Errors { get; set; } = new();
+}
+
+/// <summary>Open reserved quantities of one document line, in the stock unit.</summary>
+public class ReservationLineDto
+{
+    public int LineId { get; set; }
+    public int LineNumber { get; set; }
+    public int? ProductId { get; set; }
+    public string? ProductSymbol { get; set; }
+
+    /// <summary><c>Rezerwacja</c> with <c>Ilosciowa = 0</c>: a reservation of deliveries.</summary>
+    public decimal Delivery { get; set; }
+
+    /// <summary><c>Rezerwacja</c> with <c>Ilosciowa = 1</c>: a reservation of stock.</summary>
+    public decimal Stock { get; set; }
+
+    /// <summary><c>RezerwacjaDopelniajaca</c>: the quantity part of a partial reservation.</summary>
+    public decimal Supplementary { get; set; }
+}
+
+/// <summary>Reserved quantity counters of one product, summed over its warehouses (<c>StanyMagazynowe</c>).</summary>
+public class ReservationCountersDto
+{
+    public int ProductId { get; set; }
+    public string? ProductSymbol { get; set; }
+
+    /// <summary><c>IloscZarezerwowanaIlosciowo</c>.</summary>
+    public decimal ReservedByQuantity { get; set; }
+
+    /// <summary><c>IloscZarezerwowanaDostawowo</c>.</summary>
+    public decimal ReservedByDelivery { get; set; }
 }
 
 /// <summary>Outcome of POST /api/warehouse-documents/{id}/receipt-date.</summary>
