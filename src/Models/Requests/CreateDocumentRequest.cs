@@ -513,11 +513,22 @@ public class IssueStockRequest
 /// <summary>POST /api/documents/{id}/reservations: release or restore the reservations of a saved document.</summary>
 public class ReservationChangeRequest
 {
-    /// <summary>"release" (ZwolnijRezerwacje) or "restore" (ZwiekszRezerwacjeDoMaksimum).</summary>
+    /// <summary>
+    /// "release" or "restore". A customer order (ZK) with a reservation type is released whole by a status without
+    /// reservation (Nexo drops every line's reservation, the supplementary one too); a ZK whose status reserves nothing is
+    /// restored by <see cref="StatusId"/>. Any other document: line by line (ZwolnijRezerwacje,
+    /// ZwiekszRezerwacjeDoMaksimum).
+    /// </summary>
     public string Action { get; set; } = "";
 
-    /// <summary>Product symbols of the lines to change; empty = every line.</summary>
+    /// <summary>Product symbols of the lines to change; empty = every line. Refused where the status is changed.</summary>
     public List<string>? Symbols { get; set; }
+
+    /// <summary>
+    /// The status to set on a customer order: for "release" one without reservation (needed only when Nexo has more than
+    /// one), for "restore" a reserving one, e.g. the release's <c>statusBefore</c>.
+    /// </summary>
+    public int? StatusId { get; set; }
 
     /// <summary>False (default): a dry run, the change is discarded.</summary>
     public bool Apply { get; set; }
