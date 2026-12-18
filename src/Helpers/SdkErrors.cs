@@ -1,12 +1,16 @@
 using System.Reflection;
+using InsERT.Moria.ModelDanych;
+using InsERT.Mox.BusinessObjects;
+using InsERT.Mox.DataAccess;
 using InsERT.Mox.ObiektyBiznesowe;
 using InsERT.Mox.Validation;
 
 namespace NexoSferaApi.Helpers;
 
 /// <summary>
-/// Typed read of the validation errors of an SDK business object after a failed <c>Zapisz()</c> or <c>Usun()</c>:
-/// <c>IObiektBiznesowy.Bledy</c>, with the errors of each entity and of its members.
+/// Typed read of the validation entries of an SDK business object: its errors (<see cref="Of(IObiektBiznesowy)"/>,
+/// <c>IObiektBiznesowy.Bledy</c>, for a refusal or a failed <c>Zapisz()</c> or <c>Usun()</c>) and, when Nexo can save,
+/// its warnings and info for the client (<see cref="Notes"/>, read from the entities).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -20,6 +24,10 @@ namespace NexoSferaApi.Helpers;
 /// An entity with only warnings is not there, and <c>MoznaZapisac</c> is <c>!InvalidData.Any()</c>. So a non-empty list
 /// is Nexo's own "cannot save"; only a caller that drops some entries (ignored members) has to look at the severity of
 /// what is left (<see cref="BySeverity"/>).
+/// </para>
+/// <para>
+/// So <c>Bledy</c> is empty once Nexo can save, and Nexo's warnings and info for the client come from the entities
+/// themselves (<see cref="Notes"/>).
 /// </para>
 /// </remarks>
 public static class SdkErrors
@@ -71,6 +79,96 @@ public static class SdkErrors
         }
     }
 
+    /// <summary>
+    /// Nexo's warnings and info on what <paramref name="businessObject"/> is about to save, for the client
+    /// (<c>nexoMessages</c>): every entry on its entities that does not block by its type (<see cref="Blocks"/>).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The entities are walked as <c>BusinessObject.InvalidData</c> walks them, <c>DataDomain.TraverseData</c> from
+    /// <c>IBusinessObject.Data</c> (63.0.0.9652), without its filter on Error. The walk covers this business object and
+    /// every other one of its unit of work (<c>UnitOfWork.Participants</c>, the set <c>Zapisz()</c> saves):
+    /// <c>Rozlicz</c> settles a copy of the other settlement loaded there, and SDK 63 puts its KSeF collective-identifier
+    /// warnings (<c>RozliczeniaSpozaIdentyfikatoraZbiorczegoOstrzezenie</c> and the like) on that copy.
+    /// </para>
+    /// <para>
+    /// Nexo validates an entity when a related collection or reference changes (<c>AfterRelatedCollectionAddPrivate</c>),
+    /// so the entries are there after the change, before <c>Zapisz()</c>; <c>MoznaZapisac</c> adds the whole validation
+    /// of the business object (<c>ValidateEntireDomain</c>). Read them after the last change. An entry that blocks by
+    /// its type is left out: before a save it is Nexo's to refuse, and a member Nexo fills only on save (a compensation's
+    /// <c>WalutaWartosci</c>) is not a message. An installation that lowers an error type to a warning is not seen here,
+    /// so such a warning is left out too. Best effort: what cannot be read is skipped.
+    /// </para>
+    /// <para>
+    /// The unit of work belongs to the business object the request opened (<c>Zapisz()</c> refuses one that does not own
+    /// it), so it holds what that request opened and what Nexo loaded for it, never another request's objects. An entry
+    /// of a settlement (<c>Rozrachunek</c>) is prefixed with its source document (<c>DokumentZrodlowy</c>): a payment that
+    /// settles several invoices tells which one a warning is about.
+    /// </para>
+    /// </remarks>
+    public static List<string> Notes(IObiektBiznesowy businessObject)
+    {
+        var entries = new List<Entry>();
+        var visited = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        foreach (var participant in BusinessObjectsOf(businessObject))
+        {
+            try
+            {
+                if (participant is not IGetDataDomain { DataDomain: { } domain }
+                    || participant is not IBusinessObject { Data: { } data })
+                {
+                    continue;
+                }
+
+                domain.TraverseData(data, node =>
+                {
+                    try
+                    {
+                        if (node is ITypedDataErrorInfo { HasErrors: true } entity)
+                        {
+                            AddEntity(entries, entity, Array.Empty<string>(), SourceOf(node));
+                        }
+                    }
+                    catch
+                    {
+                        // An unreadable entity is skipped; the walk goes on.
+                    }
+
+                    return true;
+                }, visited);
+            }
+            catch
+            {
+                // Messages are informative only: an unreadable business object is skipped, the others are still read.
+            }
+        }
+
+        return entries.Where(e => !e.Blocks).Select(e => e.Text).ToList();
+    }
+
+    /// <summary>The prefix of an entity's messages: a settlement's source document ("FS 12/2026: "), else none.</summary>
+    private static string SourceOf(object entity) =>
+        entity is Rozrachunek { DokumentZrodlowy: { } source } && !string.IsNullOrWhiteSpace(source) ? $"{source.Trim()}: " : string.Empty;
+
+    /// <summary><paramref name="businessObject"/>, then the other business objects of its unit of work.</summary>
+    private static List<object> BusinessObjectsOf(IObiektBiznesowy businessObject)
+    {
+        var all = new List<object> { businessObject };
+        try
+        {
+            if (businessObject is IGetUnitOfWork { UnitOfWork: { } unitOfWork })
+            {
+                all.AddRange(unitOfWork.Participants.Where(p => p != null && !ReferenceEquals(p, businessObject)));
+            }
+        }
+        catch
+        {
+            // Without the unit of work only the business object itself is read.
+        }
+
+        return all;
+    }
+
     private static List<Entry> Entries(IObiektBiznesowy businessObject, IReadOnlyCollection<string> ignoredMembers)
     {
         var entries = new List<Entry>();
@@ -78,21 +176,7 @@ public static class SdkErrors
         {
             foreach (var entity in businessObject.Bledy ?? Enumerable.Empty<ITypedDataErrorInfo>())
             {
-                if (entity == null) continue;
-
-                foreach (var error in entity.Errors ?? Enumerable.Empty<IDataError>())
-                {
-                    Add(entries, error?.ToString(), error);
-                }
-
-                foreach (var memberError in entity.MemberErrors ?? Enumerable.Empty<IGrouping<IDataError, string>>())
-                {
-                    if (ignoredMembers.Count > 0 && BankSettlementRules.OnlyMembers(memberError, ignoredMembers)) continue;
-
-                    var members = string.Join(", ", memberError.Where(m => !string.IsNullOrWhiteSpace(m)));
-                    var text = memberError.Key?.ToString();
-                    Add(entries, string.IsNullOrEmpty(members) ? text : $"{members}: {text}", memberError.Key);
-                }
+                if (entity != null) AddEntity(entries, entity, ignoredMembers);
             }
         }
         catch
@@ -103,11 +187,29 @@ public static class SdkErrors
         return entries;
     }
 
-    private static void Add(List<Entry> entries, string? text, IDataError? error)
+    private static void AddEntity(
+        List<Entry> entries, ITypedDataErrorInfo entity, IReadOnlyCollection<string> ignoredMembers, string prefix = "")
+    {
+        foreach (var error in entity.Errors ?? Enumerable.Empty<IDataError>())
+        {
+            Add(entries, error?.ToString(), error, prefix);
+        }
+
+        foreach (var memberError in entity.MemberErrors ?? Enumerable.Empty<IGrouping<IDataError, string>>())
+        {
+            if (ignoredMembers.Count > 0 && BankSettlementRules.OnlyMembers(memberError, ignoredMembers)) continue;
+
+            var members = string.Join(", ", memberError.Where(m => !string.IsNullOrWhiteSpace(m)));
+            var text = memberError.Key?.ToString();
+            Add(entries, string.IsNullOrEmpty(members) ? text : $"{members}: {text}", memberError.Key, prefix);
+        }
+    }
+
+    private static void Add(List<Entry> entries, string? text, IDataError? error, string prefix)
     {
         if (string.IsNullOrWhiteSpace(text)) return;
 
-        var trimmed = text.Trim();
+        var trimmed = prefix + text.Trim();
         var blocks = Blocks(error);
         var existing = entries.FindIndex(e => e.Text == trimmed);
         if (existing < 0)

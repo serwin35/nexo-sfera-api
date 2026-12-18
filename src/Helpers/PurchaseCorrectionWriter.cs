@@ -368,6 +368,7 @@ public static class PurchaseCorrectionWriter
             errors.Add(branchError);
         }
 
+        // What Nexo holds before its whole validation; a refusal carries it as before.
         result.NexoMessages.AddRange(SdkErrors.Of(opened.BusinessObject));
         result.Number = SdkMember.Text(() => (opened.BusinessObject as IObiektNumerowany)?.ZrodloNumerowRezerwujace?.PodajPrzewidywanyNumer(header)?.ToString());
         result.NumberIsPreview = true;
@@ -384,6 +385,8 @@ public static class PurchaseCorrectionWriter
             return Refused($"Nexo reports errors on the {tag}; nothing was saved", pending, result);
         }
 
+        // Nexo's info and warnings, read from the entities: Bledy holds only entities with an error.
+        result.NexoMessages.AddRange(SdkErrors.Notes(opened.BusinessObject).Except(result.NexoMessages).ToList());
         return null;
     }
 

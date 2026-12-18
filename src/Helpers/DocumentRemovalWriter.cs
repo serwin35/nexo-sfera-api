@@ -500,25 +500,25 @@ public static class DocumentRemovalWriter
     {
         var done = Rules.Done(operation);
         var canSave = SdkMember.Read<bool?>(() => opened.BusinessObject.MoznaZapisac, null);
-        var messages = SdkErrors.Of(opened.BusinessObject);
         if (canSave == null)
         {
             var errors = new List<string>
             {
                 $"{name}: Nexo's MoznaZapisac could not be read, so it is not known whether Nexo accepts it; nothing was saved.",
             };
-            errors.AddRange(messages);
+            errors.AddRange(SdkErrors.Of(opened.BusinessObject));
             return Applied.Refusal(Refused($"{name} was not {done}", errors, result));
         }
 
         if (canSave == false)
         {
+            var messages = SdkErrors.Of(opened.BusinessObject);
             return Applied.Refusal(Refused($"{name} was not {done}",
                 messages.Count > 0 ? messages : new List<string> { $"{name}: Nexo says it cannot be saved without naming a reason." }, result));
         }
 
-        // MoznaZapisac: what is left are Nexo's info and warnings.
-        result.NexoMessages.AddRange(messages);
+        // Nexo's info and warnings, read from the entities: Bledy is empty now.
+        result.NexoMessages.AddRange(SdkErrors.Notes(opened.BusinessObject));
         if (request.ValidateOnly)
         {
             return Applied.Refusal(new Outcome

@@ -520,10 +520,17 @@ public class PaymentsController : ControllerBase
             {
                 return CreatedAtAction(nameof(GetBankOperation), new { id = operationId },
                     ApiResponse<PaymentDto>.Ok(
-                        new PaymentDto { Id = operationId, Type = income ? PaymentType.BP : PaymentType.BW, Amount = request.Amount },
+                        new PaymentDto
+                        {
+                            Id = operationId,
+                            Type = income ? PaymentType.BP : PaymentType.BW,
+                            Amount = request.Amount,
+                            NexoMessages = outcome.NexoMessages,
+                        },
                         $"{outcome.Message}; reading it back failed, see GET /api/payments/bank/{operationId}"));
             }
 
+            dto.NexoMessages = outcome.NexoMessages;
             return CreatedAtAction(nameof(GetBankOperation), new { id = operationId }, ApiResponse<PaymentDto>.Ok(dto, outcome.Message));
         }
         catch (Exception ex)
@@ -624,10 +631,11 @@ public class PaymentsController : ControllerBase
             if (dto == null)
             {
                 return Ok(ApiResponse<PaymentDto>.Ok(
-                    new PaymentDto { Id = id },
+                    new PaymentDto { Id = id, NexoMessages = outcome.NexoMessages },
                     $"{outcome.Message}; reading it back failed, see GET /api/payments/bank/{id}"));
             }
 
+            dto.NexoMessages = outcome.NexoMessages;
             return Ok(ApiResponse<PaymentDto>.Ok(dto, outcome.Message));
         }
         catch (Exception ex)

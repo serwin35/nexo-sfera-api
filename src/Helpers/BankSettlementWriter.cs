@@ -72,6 +72,13 @@ public static class BankSettlementWriter
         /// <summary>A dry run's settlements.</summary>
         public List<PlannedSettlement> Planned { get; } = new();
 
+        /// <summary>
+        /// Saved or a dry run: Nexo's warnings and info on the operation and its settlements, read before the save
+        /// (<see cref="SdkErrors.Notes"/>; SDK 63: the KSeF collective-identifier warnings). A dry run's
+        /// <see cref="Preview"/> carries them too.
+        /// </summary>
+        public List<string> NexoMessages { get; } = new();
+
         /// <summary>A dry run: the operation as Nexo held it before it was discarded (no id), with <see cref="Planned"/>.</summary>
         public PaymentDto? Preview { get; init; }
 
@@ -192,16 +199,20 @@ public static class BankSettlementWriter
                     s.Amount,
                     s.RemainingAfter))
                 .ToList();
+            var preview = Preview(dane, income, planned, Unsettled(own, dane));
+            preview.NexoMessages = SdkErrors.Notes(operacja);
             var checkedOnly = new Outcome
             {
                 DryRun = true,
                 Message = $"Dry run: the {tag} passes every check; nothing was saved",
-                Preview = Preview(dane, income, planned, Unsettled(own, dane)),
+                Preview = preview,
             };
             checkedOnly.Planned.AddRange(planned);
+            checkedOnly.NexoMessages.AddRange(preview.NexoMessages);
             return checkedOnly;
         }
 
+        var notes = SdkErrors.Notes(operacja);
         if (!operacja.Zapisz())
         {
             var refused = new Outcome { Message = $"Nexo refused the {tag}; nothing saved" };
@@ -216,7 +227,9 @@ public static class BankSettlementWriter
 
         logger.LogInformation("[{Tag}] Created bank operation {Id}, {Amount} settling {Count} document(s)",
             tag, dane.Id, request.Amount.ToString("0.00", CultureInfo.InvariantCulture), settled.Count);
-        return new Outcome { OperationId = dane.Id, Message = $"Bank operation {tag} created successfully" };
+        var created = new Outcome { OperationId = dane.Id, Message = $"Bank operation {tag} created successfully" };
+        created.NexoMessages.AddRange(notes);
+        return created;
     }
 
     /// <summary>
@@ -357,6 +370,9 @@ public static class BankSettlementWriter
                 }
             }
 
+            var notes = SdkErrors.Notes(operacja);
+            if (preview != null) preview.NexoMessages = notes;
+
             var checkedOnly = new Outcome
             {
                 DryRun = true,
@@ -364,9 +380,11 @@ public static class BankSettlementWriter
                 Preview = preview,
             };
             checkedOnly.Planned.AddRange(planned);
+            checkedOnly.NexoMessages.AddRange(notes);
             return checkedOnly;
         }
 
+        var saveNotes = SdkErrors.Notes(operacja);
         if (!operacja.Zapisz())
         {
             var refused = new Outcome { Message = $"Nexo refused the settlement of {tag} {operationId}; nothing saved" };
@@ -381,11 +399,13 @@ public static class BankSettlementWriter
 
         logger.LogInformation("[{Tag}] Settled bank operation {Id} with {Count} document(s), {Amount}",
             tag, operationId, settled.Count, settled.Sum(s => s.Amount).ToString("0.00", CultureInfo.InvariantCulture));
-        return new Outcome
+        var settledOutcome = new Outcome
         {
             OperationId = operationId,
             Message = $"Bank operation {tag} {operationId} settled with {settled.Count} document(s)",
         };
+        settledOutcome.NexoMessages.AddRange(saveNotes);
+        return settledOutcome;
     }
 
     /// <summary>

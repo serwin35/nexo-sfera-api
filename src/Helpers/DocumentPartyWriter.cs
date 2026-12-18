@@ -441,21 +441,21 @@ public static class DocumentPartyWriter
         if (errors.Count == 0)
         {
             var canSave = SdkMember.Read<bool?>(() => opened.BusinessObject.MoznaZapisac, null);
-            var messages = SdkErrors.Of(opened.BusinessObject);
             if (canSave == null)
             {
                 errors.Add($"{name}: Nexo's MoznaZapisac could not be read, so it is not known whether Nexo accepts the change; " +
                            "nothing was saved.");
-                errors.AddRange(messages);
+                errors.AddRange(SdkErrors.Of(opened.BusinessObject));
             }
             else if (canSave == false)
             {
+                var messages = SdkErrors.Of(opened.BusinessObject);
                 errors.AddRange(messages.Count > 0 ? messages : new List<string> { $"{name}: Nexo says it cannot be saved without naming a reason." });
             }
             else
             {
-                // MoznaZapisac: what is left are Nexo's info and warnings (e.g. the payer that followed the buyer).
-                result.NexoMessages.AddRange(messages);
+                // Nexo's info and warnings (e.g. the payer that followed the buyer), read from the entities: Bledy is empty now.
+                result.NexoMessages.AddRange(SdkErrors.Notes(opened.BusinessObject));
             }
         }
 

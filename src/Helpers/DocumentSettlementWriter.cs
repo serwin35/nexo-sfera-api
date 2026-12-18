@@ -401,15 +401,13 @@ public static class DocumentSettlementWriter
                 logger.LogWarning("[Compensation] WalutaWartosci is still empty for documents {Ids}; Nexo sets it on save", documentIds);
             }
 
-            var (pending, notes) = SdkErrors.BySeverity(kompensata, saveOnly);
+            var (pending, _) = SdkErrors.BySeverity(kompensata, saveOnly);
             if (pending.Count > 0)
             {
                 var refused = new Outcome { Message = "Nexo reports errors on the compensation at MoznaZapisac; nothing was saved" };
                 refused.Errors.AddRange(pending);
                 return refused;
             }
-
-            LogNotes(logger, "Compensation", documentIds, notes);
         }
 
         var result = new DocumentPairSettlementDto
@@ -426,6 +424,9 @@ public static class DocumentSettlementWriter
         {
             result.Documents.Add(Planned(position.Facts, position.Amount, position.Facts.Remaining - position.Amount));
         }
+
+        // Nexo's warnings and info, read before the save (a dry run: after MoznaZapisac); they do not stop it.
+        result.NexoMessages.AddRange(SdkErrors.Notes(kompensata));
 
         if (request.DryRun)
         {
@@ -523,6 +524,8 @@ public static class DocumentSettlementWriter
                 Planned(second, amount, correctionFirst ? otherRemaining : openedRemaining),
             },
         };
+        // The invoice's settlement is a copy in the correction's unit of work; SdkErrors.Notes reads it too.
+        result.NexoMessages.AddRange(SdkErrors.Notes(rozrachunek));
 
         if (request.DryRun)
         {
@@ -564,17 +567,6 @@ public static class DocumentSettlementWriter
         }
 
         return refused;
-    }
-
-    /// <summary>
-    /// Warnings and info left in a compensation dry run once its save-only errors are ignored
-    /// (<see cref="SdkErrors.BySeverity"/>): no refusal, logged.
-    /// </summary>
-    private static void LogNotes(ILogger logger, string tag, string documentIds, List<string> notes)
-    {
-        if (notes.Count == 0) return;
-        logger.LogInformation("[{Tag}] Nexo notes for documents {Ids} (warnings or info, no refusal): {Notes}",
-            tag, documentIds, string.Join(" | ", notes));
     }
 
     private static Outcome Refused(List<string> errors)

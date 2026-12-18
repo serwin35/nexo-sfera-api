@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-17) - Nexo's warnings reach the client (COD-5161)
+- `nexoMessages` of `PUT /api/documents/{id}/dates`, `PUT /api/documents/{id}/party`, `POST /api/documents/{id}/cancel`,
+  `DELETE /api/documents/{id}`, the purchase correction endpoints and `PUT /api/customers/{id}` (`validateOnly`) was
+  always empty once Nexo could save: it was read from `IObiektBiznesowy.Bledy`, which lists only entities with an
+  Error-severity entry (`BusinessObject.InvalidData`). `SdkErrors.Notes` reads the entries from the entities themselves,
+  walked as `InvalidData` walks them (`DataDomain.TraverseData` from `IBusinessObject.Data`), in the business object and in
+  every other one of its unit of work (`UnitOfWork.Participants`, what `Zapisz()` saves), and leaves out entries that
+  block by their type. A settlement's entry starts with its source document (`Rozrachunek.DokumentZrodlowy`,
+  "FS 12/2026: …"). Info and warnings only; refusals and their messages are unchanged.
+
+### Added (2026-12-17) - Nexo's messages on settlements (COD-5161)
+- `POST /api/payments/bank/bp|bw`, `POST /api/payments/bank/{id}/settlements` (`data.nexoMessages`, absent on a read)
+  and `POST /api/payments/settlements` (`data.nexoMessages`) return Nexo's warnings and info on the operation, the
+  compensation or the settlement, read before the save and in a dry run. SDK 63 adds the KSeF collective-identifier
+  warnings there (`RozliczeniaBezNumeruKSeFOstrzezenie`, `RozliczeniaSpozaIdentyfikatoraZbiorczegoOstrzezenie`,
+  `BrakIdentyfikatoraZbiorczegoOstrzezenie`, `BrakDanychIdentyfikatoraZbiorczegoOstrzezenie`,
+  `BrakIdentyfikatoraZbiorczegoTytulOstrzezenie`, `NiezgodnyIdentyfikatorZbiorczyTytulOstrzezenie`), on the settled
+  copy of the other settlement that `Rozlicz` loads into the unit of work. Nexo validates an entity when a related
+  collection changes (`AfterRelatedCollectionAddPrivate`) and re-checks the title warnings when `Tytul` changes
+  (`TytulOfOperacjaBankowaChanged`), so no extra `MoznaZapisac` runs on these paths and saving is unchanged. A
+  compensation dry run also runs Nexo's whole validation (`MoznaZapisac`, as before), so it can list a warning its
+  real save reads only in `Zapisz()`. It returns the messages instead of logging them.
 ### Fixed (2026-12-17) - supplementary reservations: release drops them, every read shows them (COD-5154)
 - **`POST /api/documents/{id}/reservations` `release` left the supplementary reservation in place and answered
   `saved: true`.** On 17.12 ZK 2026/07/3 [113724] was released, saved, and its counters did not move (28 of
