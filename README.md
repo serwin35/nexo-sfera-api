@@ -243,7 +243,9 @@ w oddziale IT:
 - Korekty (korekta faktury sprzedaży, zwrot do paragonu, korekta faktury zakupu, korekta PZ) nie przyjmują `branchSymbol`: Nexo
   zakłada je w oddziale korygowanego dokumentu. Most sprawdza to przed zapisem i odrzuca korektę, którą Nexo umieściłby
   gdzie indziej.
-- Jeszcze nieobsługiwane: MM, RW z zamówienia, realizacja ZK (dokument bierze oddział zamówienia), sprzedaż sklepu,
+- MM (`POST /api/warehouse-documents/mm`) przyjmuje `branchSymbol` jak WZ/PZ/RW/PW; most sprawdza oddział MMP i MMW
+  przed numerem i przed zapisem.
+- Jeszcze nieobsługiwane: RW z zamówienia, realizacja ZK (dokument bierze oddział zamówienia), sprzedaż sklepu,
   zamówienia do dostawców, oferty, montaż, KP/KW/BP/BW i import z KSeF.
 - Symbol centrali (`DMs` w przykładzie) nie jest potwierdzony na produkcji. Sprawdź go w `GET /api/organization/branches`
   przed wpisaniem do konfiguracji.
@@ -708,7 +710,24 @@ curl -X POST http://localhost:5000/api/warehouse-documents/pw \
   }'
 ```
 
-Dla MM dodaj `targetWarehouseSymbol`. Dla RW ceny mogą być ignorowane — system wycenia rozchód wg metody FIFO/LIFO/średniej ważonej skonfigurowanej w Nexo.
+Dla RW ceny mogą być ignorowane — system wycenia rozchód wg metody FIFO/LIFO/średniej ważonej skonfigurowanej w Nexo.
+
+### Przesunięcie międzymagazynowe (MM)
+
+`POST /api/warehouse-documents/mm` z `warehouseSymbol` (magazyn, z którego towar schodzi) i `targetWarehouseSymbol`
+(magazyn, na który trafia), opcjonalnie `branchSymbol`, `issueDate`, `notes`, `reserveNumber`. Most zakłada
+przesunięcie jednokrokowe: MMP i powiązane z nim MMW zapisuje jeden `Zapisz()` (oba dokumenty albo żaden), więc po
+jednym wywołaniu towar jest na magazynie docelowym, bez ręcznego MMP w Subiekcie.
+
+- Wszystko albo nic, `422` i `saved: false`: brak `targetWarehouseSymbol`, ten sam magazyn po obu stronach, nieznany
+  symbol magazynu (bez zastępowania magazynem z konfiguracji), uwagi dłuższe niż 4 000 znaków, każda pozycja, której Nexo
+  nie dodał (wszystkie z indeksem w `items`, żadna nie jest pomijana), odmowa `Zapisz()`.
+- `400` jak dotąd: walidacja modelu (brak `warehouseSymbol`, uwagi ponad 2 000 znaków modelu, brak pozycji), za mało
+  towaru na magazynie źródłowym, nieznany produkt albo jednostka, oddział spoza klucza.
+- `201`: `issue` (MMW) i `receipt` (MMP) z id, numerem, magazynami, oddziałem, datą, uwagami i pozycjami odczytanymi
+  z bazy po zapisie (ilość na symbol), `oneStep`, `requestedLines`. Most porównuje oba dokumenty z żądaniem (pozycje na
+  symbol, magazyny, uwagi, data, znacznik jednokrokowy). Różnica przed zapisem: `500` z `saved: false`; po zapisie:
+  `500` z `saved: true` i listą w `differences`. Wtedy zatrzymaj serię i przeczytaj oba dokumenty.
 
 ### Jednostki miary na pozycjach
 

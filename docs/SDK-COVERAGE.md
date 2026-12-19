@@ -158,7 +158,7 @@ Membership is `Podmiot.Grupy`, a many-to-many `ICollection<Grupa>`. `Podmiot.Gru
 | Capability | SDK | Bridge | Status | WolfFire |
 |---|---|---|---|---|
 | Create WZ / PZ / RW / PW | `IWydaniaZewnetrzne`, `IPrzyjeciaZewnetrzne`, `IRozchodyWewnetrzne`, `IPrzychodyWewnetrzne` | `POST /api/warehouse-documents/wz/pz/rw/pw`, `rw/from-order` | write (the PZ external date is dropped) | M: monthly RW/PW for shipping materials are typed by hand today |
-| Create MM | `IWydaniaMiedzymagazynowe` (`DaneDomyslne.WydanieMiedzymagazynowe`), `IPrzyjeciaMiedzymagazynowe.WypelnijNaPodstawieMMW` | `POST .../mm` | **broken: always 500** (`PrzesuniecieMiedzymagazynowe`) | M: WMS (write-free by design today) |
+| Create MM | `IPrzyjeciaMiedzymagazynowe.Utworz()` (one-step: `UtworzJakoPrzesuniecieJednokrokowe`, MMW in the same `UnitOfWork`) | `POST .../mm` | write, typed, all or nothing, read back (COD-5232) | M: WMS (write-free by design today) |
 | Read | `Dane`, `Pozycje` | `GET /api/warehouse-documents` | partial: only WZ/PZ are queried, no paging skip, empty dates and values. No `GET /{id}` (WolfFire uses `/api/documents/{id}`) | M |
 | Edit / delete / fill from ZK or ZD / corrections | `Znajdz` + `Zapisz`, `Usun()`, `WypelnijNaPodstawieZK/ZD`, `IKorekty*` | `PATCH` (header text fields of WZ, PZ, RW, PW, MMW, typed since 2026-12-09) | header only | L-M |
 
