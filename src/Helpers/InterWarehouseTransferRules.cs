@@ -87,12 +87,36 @@ public static class InterWarehouseTransferRules
             : $"{document} notes: requested {Quote(requested)}, saved {Quote(saved)}";
 
     /// <summary>
-    /// Null when no issue date was requested or the saved one falls on the requested day; otherwise the difference.
+    /// Null when no date was requested or the saved one falls on the requested day; otherwise the difference, naming the
+    /// document and the field.
     /// </summary>
-    public static string? DateDifference(DateTime? requested, DateTime? saved, string document) =>
+    public static string? DateDifference(DateTime? requested, DateTime? saved, string document, string field) =>
         requested == null || saved?.Date == requested.Value.Date
             ? null
-            : $"{document} issue date: requested {requested.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}, saved {(saved.HasValue ? saved.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : "(none)")}";
+            : $"{document} {field}: requested {requested.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}, saved {(saved.HasValue ? saved.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : "(none)")}";
+
+    /// <summary>
+    /// The requested <c>issueDate</c> against both dates of one document. <c>DataWprowadzenia</c> is the date Nexo issues,
+    /// numbers and books a document the user makes by (SDK 63 <c>InsERT.Moria.ModelDanych.XML</c>);
+    /// <c>DataWydaniaWystawienia</c> is the date of an outside original. The request sets both, so each is checked:
+    /// matching only the second would confirm a date Nexo does not number or book the document by. Empty when no date
+    /// was requested or both fall on the requested day.
+    /// </summary>
+    public static List<string> DateDifferences(DateTime? requested, DateTime? entryDate, DateTime? issueDate, string document)
+    {
+        var differences = new List<string>();
+        if (DateDifference(requested, entryDate, document, "entry date (DataWprowadzenia)") is { } entry)
+        {
+            differences.Add(entry);
+        }
+
+        if (DateDifference(requested, issueDate, document, "issue date (DataWydaniaWystawienia)") is { } issue)
+        {
+            differences.Add(issue);
+        }
+
+        return differences;
+    }
 
     /// <summary>
     /// Null when the receipt (MMP) and the issue (MMW) form one one-step transfer: the MMP has its MMW and is marked

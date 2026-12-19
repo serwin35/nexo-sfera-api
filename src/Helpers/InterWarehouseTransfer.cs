@@ -23,9 +23,9 @@ namespace NexoSferaApi.Helpers;
 /// participant, and a business object that does not own the <c>UnitOfWork</c> cannot save on its own.
 /// </para>
 /// <para>
-/// Before the save the pair is checked against the request (warehouses, lines per product, notes, the MMW present and the
-/// MMP one-step); after it both documents are read back from the database and checked again. A difference before the
-/// save saves nothing; one after it is answered as saved but not as requested.
+/// Before the save the pair is checked against the request (warehouses, lines per product, notes, both dates of both
+/// documents, the MMW present and the MMP one-step); after it both documents are read back from the database and checked
+/// again. A difference before the save saves nothing; one after it is answered as saved but not as requested.
 /// </para>
 /// </remarks>
 public static class InterWarehouseTransfer
@@ -80,7 +80,9 @@ public static class InterWarehouseTransfer
         }
 
         // A named branch: the MMP is created in it (its warehouse is the target one) and made one-step here, as Utworz()
-        // does; the MMW takes the MMP's branch when it is created.
+        // does; the MMW takes the MMP's branch when it is created. Utworz(konfiguracja, parametry) is not overridden by
+        // PrzyjeciaMiedzymagazynowe (SDK 63 IL), so it should return an MMP without an MMW; the guard keeps
+        // UtworzJakoPrzesuniecieJednokrokowe() from refusing one that already has it, and PairError still checks the pair.
         var inBranch = RequestBranch.Create(sfera, branch, targetSymbol, RequestBranch.Kind.InterWarehouseTransfer);
         if (inBranch.Refusal != null)
         {
@@ -92,7 +94,7 @@ public static class InterWarehouseTransfer
             : sfera.PrzyjeciaMiedzymagazynowe().Utworz();
         using (receipt)
         {
-            if (inBranch.Document != null)
+            if (inBranch.Document != null && receipt.Dane.DokumentMMW == null)
             {
                 receipt.UtworzJakoPrzesuniecieJednokrokowe();
             }
@@ -142,19 +144,15 @@ public static class InterWarehouseTransfer
             }
         }
 
-        // The coordinator copies the notes and the lines to the MMW, not the issue date
-        // (KoordynatorMMP.CzyIstotnaModyfikacjaNaglowkow), so the date goes on both documents.
+        // Both dates, on both documents, before the number, as WZ/PZ/RW/PW do. DataWprowadzenia is the date Nexo issues,
+        // numbers and books the MM by (SDK 63 InsERT.Moria.ModelDanych.XML); DataWydaniaWystawienia is the date of an
+        // outside original. KoordynatorMMP.UtworzMMWPowiazaneZMMP copies DataWprowadzenia to the MMW only when it creates
+        // it (the run day here), and neither date is on its list of header changes it copies later
+        // (CzyIstotnaModyfikacjaNaglowkow), so each document gets them here.
         if (request.IssueDate is { } issueDate)
         {
-            if (SdkMember.Read<DateTime?>(() => header.DataWydaniaWystawienia, null)?.Date != issueDate.Date)
-            {
-                header.DataWydaniaWystawienia = issueDate;
-            }
-
-            if (SdkMember.Read<DateTime?>(() => issue.DataWydaniaWystawienia, null)?.Date != issueDate.Date)
-            {
-                issue.DataWydaniaWystawienia = issueDate;
-            }
+            SetDates(header, issueDate);
+            SetDates(issue, issueDate);
         }
 
         if (request.ReserveNumber)
@@ -189,6 +187,8 @@ public static class InterWarehouseTransfer
         before.AddRange(Rules.LineDifferences(requested, Lines(issue), "requested", "MMW"));
         AddNotesDifference(before, request.Notes, header.Uwagi, "MMP");
         AddNotesDifference(before, request.Notes, issue.Uwagi, "MMW");
+        before.AddRange(DateDifferences(request.IssueDate, header, "MMP"));
+        before.AddRange(DateDifferences(request.IssueDate, issue, "MMW"));
         if (before.Count > 0)
         {
             logger.LogError("MM not saved, the pair differs from the request: {Differences}", string.Join("; ", before));
@@ -259,6 +259,7 @@ public static class InterWarehouseTransfer
                 d.Symbol,
                 Warehouse = d.Magazyn.Symbol,
                 Branch = d.MiejsceWprowadzenia.Symbol,
+                EntryDate = (DateTime?)d.DataWprowadzenia,
                 IssueDate = (DateTime?)d.DataWydaniaWystawienia,
                 d.Uwagi,
             })
@@ -287,6 +288,7 @@ public static class InterWarehouseTransfer
                     WarehouseSymbol = row.Warehouse,
                     TargetWarehouseSymbol = targetWarehouse,
                     BranchSymbol = row.Branch,
+                    EntryDate = row.EntryDate,
                     IssueDate = row.IssueDate,
                     Notes = row.Uwagi,
                     Lines = ToDto(lines.Where(l => l.DocumentId == row.Id).Select(l => new Rules.Line(l.Symbol ?? string.Empty, l.Ilosc))),
@@ -302,6 +304,7 @@ public static class InterWarehouseTransfer
             OneStep = pair?.PrzesuniecieJednokrokowe == true,
             WarehouseSymbol = issue?.WarehouseSymbol,
             TargetWarehouseSymbol = receipt?.WarehouseSymbol,
+            EntryDate = receipt?.EntryDate,
             IssueDate = receipt?.IssueDate,
             Notes = receipt?.Notes,
             RequestedLines = ToDto(requested),
@@ -324,13 +327,8 @@ public static class InterWarehouseTransfer
         differences.AddRange(Rules.LineDifferences(requested, FromDto(issue), "requested", "MMW"));
         AddNotesDifference(differences, request.Notes, receipt?.Notes, "MMP");
         AddNotesDifference(differences, request.Notes, issue?.Notes, "MMW");
-        foreach (var (document, name) in new[] { (receipt, "MMP"), (issue, "MMW") })
-        {
-            if (Rules.DateDifference(request.IssueDate, document?.IssueDate, name) is { } dateDifference)
-            {
-                differences.Add(dateDifference);
-            }
-        }
+        differences.AddRange(Rules.DateDifferences(request.IssueDate, receipt?.EntryDate, receipt?.IssueDate, "MMP"));
+        differences.AddRange(Rules.DateDifferences(request.IssueDate, issue?.EntryDate, issue?.IssueDate, "MMW"));
 
         data.Differences = differences;
 
@@ -352,6 +350,31 @@ public static class InterWarehouseTransfer
             .Where(m => m.Symbol == symbol)
             .AsEnumerable()
             .FirstOrDefault(m => string.Equals(m.Symbol, symbol, StringComparison.Ordinal));
+
+    /// <summary>
+    /// Puts the requested day in both dates of the document. A date already on that day keeps its time (the default is
+    /// the moment of creation), so a request for the run day changes nothing.
+    /// </summary>
+    private static void SetDates(Dokument document, DateTime issueDate)
+    {
+        if (SdkMember.Read<DateTime?>(() => document.DataWprowadzenia, null)?.Date != issueDate.Date)
+        {
+            document.DataWprowadzenia = issueDate;
+        }
+
+        if (SdkMember.Read<DateTime?>(() => document.DataWydaniaWystawienia, null)?.Date != issueDate.Date)
+        {
+            document.DataWydaniaWystawienia = issueDate;
+        }
+    }
+
+    /// <summary>Both dates of a document Nexo holds in memory, against the requested day.</summary>
+    private static List<string> DateDifferences(DateTime? requested, Dokument document, string name) =>
+        Rules.DateDifferences(
+            requested,
+            SdkMember.Read<DateTime?>(() => document.DataWprowadzenia, null),
+            SdkMember.Read<DateTime?>(() => document.DataWydaniaWystawienia, null),
+            name);
 
     private static List<Rules.Line> Lines(Dokument document) => document.Pozycje
         .Select(p => new Rules.Line(SdkMember.Text(() => p.AsortymentAktualny.Symbol) ?? string.Empty, p.Ilosc))

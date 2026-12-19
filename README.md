@@ -724,10 +724,14 @@ jednym wywołaniu towar jest na magazynie docelowym, bez ręcznego MMP w Subiekc
   nie dodał (wszystkie z indeksem w `items`, żadna nie jest pomijana), odmowa `Zapisz()`.
 - `400` jak dotąd: walidacja modelu (brak `warehouseSymbol`, uwagi ponad 2 000 znaków modelu, brak pozycji), za mało
   towaru na magazynie źródłowym, nieznany produkt albo jednostka, oddział spoza klucza.
-- `201`: `issue` (MMW) i `receipt` (MMP) z id, numerem, magazynami, oddziałem, datą, uwagami i pozycjami odczytanymi
-  z bazy po zapisie (ilość na symbol), `oneStep`, `requestedLines`. Most porównuje oba dokumenty z żądaniem (pozycje na
-  symbol, magazyny, uwagi, data, znacznik jednokrokowy). Różnica przed zapisem: `500` z `saved: false`; po zapisie:
-  `500` z `saved: true` i listą w `differences`. Wtedy zatrzymaj serię i przeczytaj oba dokumenty.
+- `issueDate` trafia na oba dokumenty w obie daty, przed numerem: `DataWprowadzenia` (data, według której nexo wystawia,
+  numeruje i księguje dokument) i `DataWydaniaWystawienia`. Bez `issueDate` obie daty to dzień wywołania.
+- `201`: `issue` (MMW) i `receipt` (MMP) z id, numerem, magazynami, oddziałem, `entryDate` (`DataWprowadzenia`),
+  `issueDate` (`DataWydaniaWystawienia`), uwagami i pozycjami odczytanymi z bazy po zapisie (ilość na symbol), `oneStep`,
+  `requestedLines`; na górze `entryDate` i `issueDate` z MMP. Z datą żądania porównuj `entryDate`. Most porównuje oba
+  dokumenty z żądaniem (pozycje na symbol, magazyny, uwagi, obie daty, znacznik jednokrokowy). Różnica przed zapisem:
+  `500` z `saved: false`; po zapisie: `500` z `saved: true` i listą w `differences`. Wtedy zatrzymaj serię i przeczytaj
+  oba dokumenty.
 
 ### Jednostki miary na pozycjach
 

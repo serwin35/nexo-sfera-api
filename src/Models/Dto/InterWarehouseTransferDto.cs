@@ -17,15 +17,24 @@ public sealed class InterWarehouseTransferDto
 
     public string? WarehouseSymbol { get; set; }
     public string? TargetWarehouseSymbol { get; set; }
+
+    /// <summary>
+    /// The MMP's <c>DataWprowadzenia</c>: the date Nexo issues, numbers and books the transfer by. Compare this one with
+    /// the requested <c>issueDate</c>.
+    /// </summary>
+    public DateTime? EntryDate { get; set; }
+
+    /// <summary>The MMP's <c>DataWydaniaWystawienia</c>, set to the same day as <see cref="EntryDate"/>.</summary>
     public DateTime? IssueDate { get; set; }
+
     public string? Notes { get; set; }
 
     /// <summary>The lines of the request, as quantity per product symbol (exact symbols, summed).</summary>
     public List<InterWarehouseTransferLineDto> RequestedLines { get; set; } = new();
 
     /// <summary>
-    /// With 500 after the save: how the saved pair differs from the request (lines, warehouses, notes). Stop the series
-    /// and read both documents before anything else.
+    /// With 500 after the save: how the saved pair differs from the request (lines, warehouses, notes, both dates). Stop
+    /// the series and read both documents before anything else.
     /// </summary>
     public List<string> Differences { get; set; } = new();
 
@@ -48,7 +57,13 @@ public sealed class InterWarehouseDocumentDto
     public string? TargetWarehouseSymbol { get; set; }
 
     public string? BranchSymbol { get; set; }
+
+    /// <summary><c>DataWprowadzenia</c>: the date Nexo issues, numbers and books the document by.</summary>
+    public DateTime? EntryDate { get; set; }
+
+    /// <summary><c>DataWydaniaWystawienia</c>.</summary>
     public DateTime? IssueDate { get; set; }
+
     public string? Notes { get; set; }
 
     /// <summary>The saved lines, as quantity per product symbol (exact symbols, summed over lines).</summary>

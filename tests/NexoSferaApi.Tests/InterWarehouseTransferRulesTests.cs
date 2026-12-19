@@ -146,15 +146,47 @@ public sealed class InterWarehouseTransferRulesTests
     }
 
     [Fact]
-    public void TheIssueDateIsComparedByDayAndOnlyWhenRequested()
+    public void ADateIsComparedByDayAndOnlyWhenRequested()
     {
         var requested = new DateTime(2026, 12, 17);
 
-        Assert.Null(Rules.DateDifference(null, new DateTime(2026, 12, 19, 10, 0, 0), "MMP"));
-        Assert.Null(Rules.DateDifference(requested, new DateTime(2026, 12, 17, 14, 5, 0), "MMP"));
-        Assert.Equal("MMW issue date: requested 2026-12-17, saved 2026-12-19",
-            Rules.DateDifference(requested, new DateTime(2026, 12, 19), "MMW"));
-        Assert.Equal("MMW issue date: requested 2026-12-17, saved (none)", Rules.DateDifference(requested, null, "MMW"));
+        Assert.Null(Rules.DateDifference(null, new DateTime(2026, 12, 19, 10, 0, 0), "MMP", "entry date"));
+        Assert.Null(Rules.DateDifference(requested, new DateTime(2026, 12, 17, 14, 5, 0), "MMP", "entry date"));
+        Assert.Equal("MMW entry date: requested 2026-12-17, saved 2026-12-19",
+            Rules.DateDifference(requested, new DateTime(2026, 12, 19), "MMW", "entry date"));
+        Assert.Equal("MMW entry date: requested 2026-12-17, saved (none)", Rules.DateDifference(requested, null, "MMW", "entry date"));
+    }
+
+    [Fact]
+    public void BothDatesOfADocumentMustFallOnTheRequestedDay()
+    {
+        var requested = new DateTime(2026, 12, 17);
+
+        Assert.Empty(Rules.DateDifferences(requested, new DateTime(2026, 12, 17, 9, 30, 0), new DateTime(2026, 12, 17), "MMP"));
+        Assert.Empty(Rules.DateDifferences(null, new DateTime(2026, 12, 22), new DateTime(2026, 12, 17), "MMP"));
+    }
+
+    [Fact]
+    public void AnEntryDateLeftOnTheRunDayIsADifferenceEvenWhenTheIssueDateMatches()
+    {
+        // The payload asks for 17.12 and runs on 22.12: Nexo numbers and books the MM by DataWprowadzenia, so a matching
+        // DataWydaniaWystawienia alone must not pass as "created as requested".
+        var differences = Rules.DateDifferences(
+            new DateTime(2026, 12, 17), new DateTime(2026, 12, 22, 8, 15, 0), new DateTime(2026, 12, 17), "MMW");
+
+        Assert.Equal(new[] { "MMW entry date (DataWprowadzenia): requested 2026-12-17, saved 2026-12-22" }, differences);
+    }
+
+    [Fact]
+    public void EachDateNotOnTheRequestedDayIsListedEntryDateFirst()
+    {
+        var differences = Rules.DateDifferences(new DateTime(2026, 12, 17), null, new DateTime(2026, 12, 18), "MMP");
+
+        Assert.Equal(new[]
+        {
+            "MMP entry date (DataWprowadzenia): requested 2026-12-17, saved (none)",
+            "MMP issue date (DataWydaniaWystawienia): requested 2026-12-17, saved 2026-12-18",
+        }, differences);
     }
 
     [Fact]

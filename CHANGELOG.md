@@ -17,11 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Refused with 422 and `saved: false`, nothing saved: a missing or equal warehouse, an unknown warehouse symbol (no
   fall-back to the default configuration's warehouse), notes over 4 000 characters, every line Nexo did not add (listed
   with its index; no line is skipped any more), Nexo's own refusal. `branchSymbol` is applied as on WZ/PZ/RW/PW, the
-  branch of both documents checked before the number and before `Zapisz()`. `issueDate` is set on both documents (the
-  coordinator does not copy it).
-- The response (`InterWarehouseTransferDto`) holds both documents read back from the database after the save, compared
-  with the request per product symbol, warehouse, notes, date and one-step flag; a difference is a 500 with `saved`
-  telling whether anything was saved. Other warehouse documents are unchanged.
+  branch of both documents checked before the number and before `Zapisz()`. `issueDate` is set before the number on
+  both documents in both dates, `DataWprowadzenia` (the date Nexo issues, numbers and books the document by) and
+  `DataWydaniaWystawienia`, as WZ/PZ/RW/PW do; the coordinator copies neither after it creates the MMW.
+- The response (`InterWarehouseTransferDto`) holds both documents read back from the database after the save, with
+  `entryDate` (`DataWprowadzenia`) next to `issueDate`, compared with the request per product symbol, warehouse, notes,
+  both dates and one-step flag, before the save and after it; a difference is a 500 with `saved` telling whether
+  anything was saved. Other warehouse documents are unchanged.
 
 ### Added (2026-12-18) - net price or value of a saved PW line
 - `POST /api/warehouse-documents/{id}/line-price` with `lineId`, `expectedProductSymbol`, `expectedQuantity`,
