@@ -58,7 +58,8 @@ public static class RequestBranch
         "/api/warehouse-documents/wz",
         "/api/warehouse-documents/pz",
         "/api/warehouse-documents/rw",
-        "/api/warehouse-documents/pw"
+        "/api/warehouse-documents/pw",
+        "/api/warehouse-documents/mm"
     };
 
     /// <summary>Error for an endpoint that does not apply <see cref="Field"/>.</summary>
@@ -229,7 +230,14 @@ public static class RequestBranch
         InternalIssue,
 
         /// <summary>Internal receipt (PW), <c>DaneDomyslne.PrzychodWewnetrzny</c>, as <c>PrzychodyWewnetrzne().Utworz()</c>.</summary>
-        InternalReceipt
+        InternalReceipt,
+
+        /// <summary>
+        /// Inter-warehouse transfer (MM): its receipt (MMP), <c>DaneDomyslne.PrzyjecieMiedzymagazynowe</c>, as
+        /// <c>PrzyjeciaMiedzymagazynowe().Utworz()</c> before it makes the MMP one-step; the caller does that
+        /// (<c>Helpers.InterWarehouseTransfer.Create</c>), and the MMW takes the MMP's branch.
+        /// </summary>
+        InterWarehouseTransfer
     }
 
     /// <summary>The document's name in refusals and logs.</summary>
@@ -246,6 +254,7 @@ public static class RequestBranch
         Kind.ExternalReceipt => "PZ",
         Kind.InternalIssue => "RW",
         Kind.InternalReceipt => "PW",
+        Kind.InterWarehouseTransfer => "MM",
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null)
     };
 
@@ -284,6 +293,7 @@ public static class RequestBranch
             Kind.ExternalReceipt => defaults.PrzyjecieZewnetrzne,
             Kind.InternalIssue => defaults.RozchodWewnetrzny,
             Kind.InternalReceipt => defaults.PrzychodWewnetrzny,
+            Kind.InterWarehouseTransfer => defaults.PrzyjecieMiedzymagazynowe,
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null)
         };
         if (configuration == null)
@@ -301,6 +311,7 @@ public static class RequestBranch
             Kind.ExternalReceipt => sfera.PrzyjeciaZewnetrzne().Utworz(configuration, parameters),
             Kind.InternalIssue => sfera.RozchodyWewnetrzne().Utworz(configuration, parameters),
             Kind.InternalReceipt => sfera.PrzychodyWewnetrzne().Utworz(configuration, parameters),
+            Kind.InterWarehouseTransfer => sfera.PrzyjeciaMiedzymagazynowe().Utworz(configuration, parameters),
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null)
         };
         return (document, null);

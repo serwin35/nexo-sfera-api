@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-19) - MM in one step, all or nothing (COD-5232)
+- `POST /api/warehouse-documents/mm` never worked (always 500: `DaneDomyslne.PrzesuniecieMiedzymagazynowe` does not
+  exist) and would have made only the MMW, so the goods would leave the source warehouse and reach the target one only
+  after an MMP made by hand. It now makes a one-step transfer: `PrzyjeciaMiedzymagazynowe().Utworz()`, which the SDK 63
+  IL shows is `Utworz(DaneDomyslne.PrzyjecieMiedzymagazynowe)` plus `UtworzJakoPrzesuniecieJednokrokowe()`; the MMW is
+  created in the MMP's `UnitOfWork`, follows its header and lines (`KoordynatorMMP.ZaktualizujPowiazaneMMW`), takes the
+  source warehouse as its `Magazyn`, and one `Zapisz()` (one `UnitOfWork.SaveChanges()`) saves both or neither.
+- Refused with 422 and `saved: false`, nothing saved: a missing or equal warehouse, an unknown warehouse symbol (no
+  fall-back to the default configuration's warehouse), notes over 4 000 characters, every line Nexo did not add (listed
+  with its index; no line is skipped any more), Nexo's own refusal. `branchSymbol` is applied as on WZ/PZ/RW/PW, the
+  branch of both documents checked before the number and before `Zapisz()`. `issueDate` is set before the number on
+  both documents in both dates, `DataWprowadzenia` (the date Nexo issues, numbers and books the document by) and
+  `DataWydaniaWystawienia`, as WZ/PZ/RW/PW do; the coordinator copies neither after it creates the MMW.
+- The response (`InterWarehouseTransferDto`) holds both documents read back from the database after the save, with
+  `entryDate` (`DataWprowadzenia`) next to `issueDate`, compared with the request per product symbol, warehouse, notes,
+  both dates and one-step flag, before the save and after it; a difference is a 500 with `saved` telling whether
+  anything was saved. Other warehouse documents are unchanged.
+
 ### Added (2026-12-18) - receipts with the buyer's NIP that need an invoice (COD-5163)
 - `GET /api/documents/receipts-to-invoice?dateFrom=yyyy-MM-dd[&dateTo=yyyy-MM-dd][&includeInvoiced=false]`: receipts
   (PA) that need a sales invoice "do paragonu" from 1 January 2027, by Subiekt 63's rule `_WymagaFakturowania` of the
