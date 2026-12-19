@@ -1830,7 +1830,9 @@ każdej karty magazynu stan na **koniec** dnia `date`, policzony z ruchu magazyn
   wydane, ilości się różnią, daty nie pozwalają, chodzi o rezerwację albo inną kartę.
 - `POST /api/inventory/cost-correction` `{ "warehouse": "MG", "dateFrom": "2026-09-18", "dateTo": "2026-09-18",
   "apply": false }`: dokument Nexo „korekta kosztów magazynowych” (`IKorektyKosztow.UtworzKorekteKosztowMagazynowych`,
-  `Przelicz`) dla magazynu i zakresu dat; zwraca dokumenty, którym zmienił się koszt. Zapis tylko z `apply`.
+  `Przelicz`) dla magazynu i zakresu dat; zwraca dokumenty, którym zmienił się koszt: `documentId`, `documentNumber`
+  i `correction` z częściami `WartoscKosztu` w PLN (`goodsIssued`, `goodsReceived`, `packagingIssued`,
+  `packagingReceived`, `services`, `additional`, `toRecognize`; plus podnosi koszt dokumentu). Zapis tylko z `apply`.
 - Zapis (`apply: true`) wszystkich trzech: tylko z `Inventory:LotSwapEnabled=true` i tylko na bazach z listy
   `Inventory:LotSwapDatabases` (domyślnie pusta, czyli wszędzie tylko symulacja; najpierw kopia bazy). Każdy zapis
   w logu mostu (`LOT SWAP`, `RETURNED REISSUE`, `COST CORRECTION`).
