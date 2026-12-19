@@ -1482,6 +1482,14 @@ zapisuje.
   `costCorrection` podaje magazyn i zakres dat do `POST /api/inventory/cost-correction` (najpierw bez `apply`).
   Endpoint sam korekty kosztów nie robi.
 
+### Paragony z NIP-em do zafakturowania (`receipts-to-invoice`)
+
+`GET /api/documents/receipts-to-invoice?dateFrom=2027-01-01&dateTo=2027-01-31` zwraca PA z NIP-em nabywcy, do których
+trzeba wystawić FS „do paragonu” (od 1.01.2027). Reguła jest ta sama co w kolumnie „Wymaga fakturowania” listy
+„Paragony i faktury uproszczone” Subiekta 63. Odczyt działa na bazie nexo 62 i 63. `includeInvoiced=true` dokłada PA
+już zafakturowane. `GET /api/documents/{id}` paragonu ma pola `receiptInvoicing` i `invoiceForReceipt`. Kontrakt
+i reguła: [docs/receipts-to-invoice.md](docs/receipts-to-invoice.md).
+
 ### Odbiór faktur z KSeF (bufor) i import do Subiekta
 
 ```bash
@@ -1853,7 +1861,9 @@ każdej karty magazynu stan na **koniec** dnia `date`, policzony z ruchu magazyn
   wydane, ilości się różnią, daty nie pozwalają, chodzi o rezerwację albo inną kartę.
 - `POST /api/inventory/cost-correction` `{ "warehouse": "MG", "dateFrom": "2026-09-18", "dateTo": "2026-09-18",
   "apply": false }`: dokument Nexo „korekta kosztów magazynowych” (`IKorektyKosztow.UtworzKorekteKosztowMagazynowych`,
-  `Przelicz`) dla magazynu i zakresu dat; zwraca dokumenty, którym zmienił się koszt. Zapis tylko z `apply`.
+  `Przelicz`) dla magazynu i zakresu dat; zwraca dokumenty, którym zmienił się koszt: `documentId`, `documentNumber`
+  i `correction` z częściami `WartoscKosztu` w PLN (`goodsIssued`, `goodsReceived`, `packagingIssued`,
+  `packagingReceived`, `services`, `additional`, `toRecognize`; plus podnosi koszt dokumentu). Zapis tylko z `apply`.
 - Zapis (`apply: true`) wszystkich trzech: tylko z `Inventory:LotSwapEnabled=true` i tylko na bazach z listy
   `Inventory:LotSwapDatabases` (domyślnie pusta, czyli wszędzie tylko symulacja; najpierw kopia bazy). Każdy zapis
   w logu mostu (`LOT SWAP`, `RETURNED REISSUE`, `COST CORRECTION`).

@@ -835,7 +835,10 @@ public class DocumentsController : ControllerBase
     /// and <c>PATCH /api/warehouse-documents/{id}</c> write, all or nothing (any other field is refused); a bridge without
     /// them saves what it can and logs the rest. <c>numberLookup</c> lists the <c>by-number</c> endpoints that match the
     /// full number exactly and answer 409 for a number several documents carry; a bridge without it may return a document
-    /// whose number only contains the one asked for.
+    /// whose number only contains the one asked for. <c>receiptInvoicing</c> true: <c>GET receipts-to-invoice</c> lists the
+    /// receipts with the buyer's NIP that need a sales invoice "do paragonu", and <c>GET {id}</c> of a receipt carries
+    /// <c>receiptInvoicing</c> and <c>invoiceForReceipt</c>; a bridge without it has no list (the path reaches
+    /// <c>GET {id}</c>, which refuses it).
     /// </remarks>
     [HttpGet("capabilities")]
     public ActionResult<ApiResponse<DocumentCapabilitiesDto>> GetCapabilities()
@@ -874,7 +877,8 @@ public class DocumentsController : ControllerBase
             PurchaseCorrectionFields = PurchaseCorrectionRules.SupportedFields,
             DocumentUpdateFields = DocumentHeaderRules.DocumentFields,
             WarehouseDocumentUpdateFields = DocumentHeaderRules.WarehouseFields,
-            NumberLookup = DocumentByNumber.SupportedEndpoints
+            NumberLookup = DocumentByNumber.SupportedEndpoints,
+            ReceiptInvoicing = true
         }));
     }
 
@@ -943,12 +947,49 @@ public class DocumentsController : ControllerBase
             if (result.Dto == null)
                 return NotFound(ApiResponse<DocumentDto>.Error(RequestBranch.NotAccessible("Document", id)));
 
-            return Ok(ApiResponse<DocumentDto>.Ok(result.Dto, result.Message));
+            var message = result.Message;
+            if (ReceiptInvoicingRules.AppliesTo(result.Dto.Symbol)
+                && !await FillReceiptInvoicing(result.Dto, grantedBranches, HttpContext.RequestAborted))
+            {
+                message = string.Join(" ", new[] { message, ReceiptInvoicingUnread }.Where(m => m != null));
+            }
+
+            return Ok(ApiResponse<DocumentDto>.Ok(result.Dto, message));
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting document {Id}", id);
             return StatusCode(500, ApiResponse<DocumentDto>.Error("Error retrieving document", new List<string> { ex.Message }));
+        }
+    }
+
+    /// <summary>The response message of a receipt whose <c>receiptInvoicing</c> could not be read (both fields null).</summary>
+    private const string ReceiptInvoicingUnread =
+        "receiptInvoicing could not be read; the bridge log has the details.";
+
+    /// <summary>
+    /// <c>receiptInvoicing</c> and <c>invoiceForReceipt</c> of a receipt (<see cref="ReceiptInvoicingRules"/>), one SQL
+    /// query off the SDK thread. False when they could not be read: both stay null and the document is still answered.
+    /// </summary>
+    private async Task<bool> FillReceiptInvoicing(DocumentDto dto, IReadOnlyCollection<string> grantedBranches,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var connectionString = _sferaService.GetConnectionString();
+            if (string.IsNullOrEmpty(connectionString))
+            {
+                return false;
+            }
+
+            ReceiptInvoicingRules.Fill(dto,
+                await ReceiptInvoicingReader.ReadOneAsync(connectionString, dto.Id, cancellationToken), grantedBranches);
+            return true;
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogError(ex, "Error reading receiptInvoicing of document {Id}", dto.Id);
+            return false;
         }
     }
 
