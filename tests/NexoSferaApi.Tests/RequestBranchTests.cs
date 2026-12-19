@@ -251,10 +251,10 @@ public sealed class RequestBranchTests
     [Fact]
     public void TheRefusalListsTheEndpointsThatApplyIt()
     {
-        Assert.Equal(10, RequestBranch.SupportedEndpoints.Count);
+        Assert.Equal(11, RequestBranch.SupportedEndpoints.Count);
         Assert.StartsWith("branchSymbol is supported only by POST /api/documents/sales-invoice, POST /api/documents/receipt,",
             RequestBranch.Unsupported);
-        Assert.EndsWith("POST /api/warehouse-documents/pw; a correction or a return takes the branch of the document it corrects",
+        Assert.EndsWith("POST /api/warehouse-documents/mm; a correction or a return takes the branch of the document it corrects",
             RequestBranch.Unsupported);
     }
 

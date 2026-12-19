@@ -1678,176 +1678,170 @@ public class WarehouseDocumentsController : ControllerBase
     }
 
     /// <summary>
-    /// Create inter-warehouse transfer (MM - Przesunięcie międzymagazynowe)
+    /// Create an inter-warehouse transfer (MM) in one step: the issue (MMW) from <c>warehouseSymbol</c> and the receipt (MMP)
+    /// into <c>targetWarehouseSymbol</c>, saved together by one <c>Zapisz()</c>, so the goods reach the target warehouse with
+    /// this call (<see cref="InterWarehouseTransfer"/>).
     /// </summary>
     /// <remarks>
-    /// IMPORTANT: This endpoint requires WindowsFormsSynchronizationContext on the SDK thread.
-    /// The document creation pattern is:
-    /// 1. Set source warehouse on Dokument.Magazyn
-    /// 2. Set target warehouse on Dokument.MagazynDocelowy
-    /// 3. Call ZarezerwujNumer() to reserve document number
-    /// 4. Add items using Pozycje.Dodaj(towarId)
-    /// 5. Call Zapisz() to save
+    /// All or nothing. 422, nothing saved: a missing, unknown or equal warehouse symbol (no fall-back to the default
+    /// configuration's warehouse), notes over 4 000 characters, any line Nexo would not add (every such line listed with its
+    /// index, never skipped), or Nexo's own refusal. 400 as before: <c>branchSymbol</c> not granted or another branch, too
+    /// little stock in the source warehouse, an unknown product or unit. 500 with <c>saved: false</c>: the pair Nexo built
+    /// is not the one requested; with <c>saved: true</c>: saved, but the pair read back from the database differs (lines per
+    /// product, warehouses, notes, issue date, one-step flag); stop and read both documents. 201: both documents as read
+    /// back from the database. A request model validation refuses (a missing <c>warehouseSymbol</c>, notes over the
+    /// model's 2 000 characters, no items) is a 400 with <c>saved: false</c> (<see cref="StatesSavedAttribute"/>). Only an
+    /// unexpected 500 has no <c>saved</c>: check with a GET.
     /// </remarks>
     [HttpPost("mm")]
-    public async Task<ActionResult<ApiResponse<WarehouseDocumentDto>>> CreateMM([FromBody] CreateWarehouseDocumentRequest request)
+    [AppliesRequestBranch]
+    [StatesSaved]
+    [ProducesResponseType(typeof(ApiResponse<InterWarehouseTransferDto>), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ApiResponse<InterWarehouseTransferDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<InterWarehouseTransferDto>), StatusCodes.Status422UnprocessableEntity)]
+    [ProducesResponseType(typeof(ApiResponse<InterWarehouseTransferDto>), StatusCodes.Status500InternalServerError)]
+    public async Task<ActionResult<ApiResponse<InterWarehouseTransferDto>>> CreateMM([FromBody] CreateWarehouseDocumentRequest request)
     {
+        var requestErrors = InterWarehouseTransferRules.RequestErrors(request.WarehouseSymbol, request.TargetWarehouseSymbol, request.Notes);
+        if (requestErrors.Count > 0)
+        {
+            return UnprocessableEntity(Unsaved("Invalid MM; nothing was saved", requestErrors));
+        }
+
+        // The branch to create the MM in: branchSymbol when the API key may name it (RequestBranch).
+        var branch = RequestBranch.Apply(HttpContext, request.BranchSymbol);
+        if (branch.Refusal != null)
+        {
+            return BadRequest(Unsaved(branch.Refusal, new List<string> { branch.Refusal }));
+        }
+
         try
         {
-            if (string.IsNullOrEmpty(request.TargetWarehouseSymbol))
-            {
-                return BadRequest(ApiResponse<WarehouseDocumentDto>.Error("Target warehouse symbol is required for MM"));
-            }
-
-            // Validate stock availability in SOURCE warehouse for outgoing transfer
-            if (request.Items != null && request.Items.Any() && !string.IsNullOrEmpty(request.WarehouseSymbol))
-            {
-                var stockValidation = _stockHelper.ValidateStock(
-                    request.Items,
-                    request.WarehouseSymbol, // Source warehouse
-                    item => item.ProductId,
-                    item => item.ProductSymbol,
-                    item => item.ProductEan,
-                    item => item.Quantity);
-
-                if (!stockValidation.AllItemsAvailable)
-                {
-                    _logger.LogWarning("MM creation failed - insufficient stock in source warehouse: {Errors}", string.Join("; ", stockValidation.Errors));
-                    return BadRequest(ApiResponse<WarehouseDocumentDto>.Error($"Insufficient stock in source warehouse '{request.WarehouseSymbol}' for MM", stockValidation.Errors));
-                }
-            }
-
             // Use thread-safe execution - EF6 is NOT thread-safe
-            var result = await _sferaService.ExecuteWithLockAsync<(bool Success, WarehouseDocumentDto? Data, string Message, List<string> Errors)>(() =>
+            var result = await _sferaService.ExecuteWithLockAsync<(int Status, string Message, List<string> Errors, InterWarehouseTransfer.Result? Transfer)>(() =>
             {
-                var wydania = _sferaService.GetManager("WydaniaMiedzymagazynowe");
-                var konfiguracje = _sferaService.GetManager("Konfiguracje");
-                if (wydania == null || konfiguracje == null)
+                var items = request.Items ?? new List<CreateWarehouseDocumentItemRequest>();
+
+                // An unknown warehouse first: the stock check below would read it as no stock.
+                var unknownWarehouses = InterWarehouseTransfer.UnknownWarehouses(_sferaService.GetSfera(), request.WarehouseSymbol, request.TargetWarehouseSymbol!);
+                if (unknownWarehouses.Count > 0)
                 {
-                    return (false, null, "Failed to get required managers", new List<string>());
+                    return (StatusCodes.Status422UnprocessableEntity, "Unknown warehouse; nothing was saved", unknownWarehouses, null);
                 }
 
-                var konfiguracja = konfiguracje.DaneDomyslne.PrzesuniecieMiedzymagazynowe;
-
-                using (var mm = wydania.Utworz(konfiguracja))
+                // Validate stock availability in SOURCE warehouse for outgoing transfer
+                if (items.Count > 0)
                 {
-                    // CRITICAL: Set warehouses on Dokument (not Dane!) - required for document numbering
-                    var magazynyManager = _sferaService.GetManager("Magazyny");
-                    if (magazynyManager != null)
-                    {
-                        dynamic? magazynZrodlowy = null;
-                        dynamic? magazynDocelowy = null;
-                        foreach (var m in DynamicPropertyHelper.SafeGetAll((object)magazynyManager))
-                        {
-                            var symbol = DynamicPropertyHelper.GetString(m, "Symbol");
-                            if (symbol == request.WarehouseSymbol)
-                            {
-                                magazynZrodlowy = m;
-                            }
-                            if (symbol == request.TargetWarehouseSymbol)
-                            {
-                                magazynDocelowy = m;
-                            }
-                            if (magazynZrodlowy != null && magazynDocelowy != null)
-                                break;
-                        }
+                    var stockValidation = _stockHelper.ValidateStock(
+                        items,
+                        request.WarehouseSymbol, // Source warehouse
+                        item => item.ProductId,
+                        item => item.ProductSymbol,
+                        item => item.ProductEan,
+                        item => item.Quantity);
 
-                        if (magazynZrodlowy != null)
-                        {
-                            // Set on Dokument for proper numbering
-                            mm.Dokument.Magazyn = magazynZrodlowy;
-                        }
-                        if (magazynDocelowy != null)
-                        {
-                            mm.Dokument.MagazynDocelowy = magazynDocelowy;
-                        }
-                    }
-
-                    // Reserve number - only if ReserveNumber flag is true
-                    // Otherwise number is auto-assigned during Zapisz()
-                    if (request.ReserveNumber)
+                    if (!stockValidation.AllItemsAvailable)
                     {
-                        mm.ZarezerwujNumer();
-                        _logger.LogInformation("Reserved MM number: {Number}", (string?)mm.PodajPodgladNumeru()?.ToString() ?? "");
-                    }
-                    else
-                    {
-                        _logger.LogInformation("MM number will be auto-assigned during save (preview: {Number})", (string?)mm.PodajPodgladNumeru()?.ToString() ?? "Auto");
-                    }
-
-                    // Set dates - MM may use different property names
-                    if (request.IssueDate.HasValue)
-                    {
-                        if (!DynamicPropertyHelper.TrySetProperty(mm.Dane, "DataWystawienia", request.IssueDate.Value))
-                        {
-                            DynamicPropertyHelper.TrySetProperty(mm.Dane, "Data", request.IssueDate.Value);
-                        }
-                    }
-
-                    if (!string.IsNullOrEmpty(request.Notes))
-                    {
-                        DynamicPropertyHelper.TrySetProperty(mm.Dane, "Uwagi", request.Notes);
-                    }
-
-                    // CRITICAL: Validate ALL products exist before adding any items
-                    if (request.Items != null && request.Items.Any())
-                    {
-                        var missingProducts = ValidateProductsExist(request.Items);
-                        if (missingProducts.Any())
-                        {
-                            _logger.LogWarning("MM creation failed - {Count} product(s) not found: {Products}",
-                                (object)missingProducts.Count, (object)string.Join(", ", missingProducts));
-                            var errorList = new List<string>
-                            {
-                                $"Cannot create document - the following products were not found: {string.Join(", ", missingProducts)}"
-                            };
-                            return (false, null, "Products not found - document not created", errorList);
-                        }
-                        var unitErrors = ValidateRequestedUnits(request.Items);
-                        if (unitErrors.Any())
-                        {
-                            _logger.LogWarning("Document creation failed - unknown units: {Errors}", (object)string.Join("; ", unitErrors));
-                            return (false, null, "Unknown unit of measure - document not created", unitErrors);
-                        }
-                    }
-
-                    // Add items using product ID (all validated to exist)
-                    AddWarehouseDocumentItemsById(mm, request.Items);
-
-                    if ((bool)mm.Zapisz())
-                    {
-                        string docNumber = mm.PodajPodgladNumeru()?.ToString() ?? "";
-                        int docId = (int)mm.Dokument.Id;
-                        _logger.LogInformation("Created MM {Number}, Id={Id}", docNumber, docId);
-
-                        return (true, MapMMToDto(mm.Dane), "MM created successfully", new List<string>());
-                    }
-                    else
-                    {
-                        var errors = GetBusinessObjectErrors(mm);
-                        return (false, null, "Failed to create MM", errors);
+                        _logger.LogWarning("MM creation failed - insufficient stock in source warehouse: {Errors}", string.Join("; ", stockValidation.Errors));
+                        return (StatusCodes.Status400BadRequest, $"Insufficient stock in source warehouse '{request.WarehouseSymbol}' for MM", stockValidation.Errors, null);
                     }
                 }
+
+                if (items.Count > 0)
+                {
+                    var missingProducts = ValidateProductsExist(items);
+                    if (missingProducts.Any())
+                    {
+                        _logger.LogWarning("MM creation failed - {Count} product(s) not found: {Products}",
+                            (object)missingProducts.Count, (object)string.Join(", ", missingProducts));
+                        return (StatusCodes.Status400BadRequest, "Products not found - document not created", new List<string>
+                        {
+                            $"Cannot create document - the following products were not found: {string.Join(", ", missingProducts)}"
+                        }, null);
+                    }
+                    var unitErrors = ValidateRequestedUnits(items);
+                    if (unitErrors.Any())
+                    {
+                        _logger.LogWarning("Document creation failed - unknown units: {Errors}", (object)string.Join("; ", unitErrors));
+                        return (StatusCodes.Status400BadRequest, "Unknown unit of measure - document not created", unitErrors, null);
+                    }
+                }
+
+                var created = InterWarehouseTransfer.Create(
+                    _sferaService.GetSfera(),
+                    request,
+                    branch,
+                    RequestedTransferLines(items),
+                    receipt =>
+                    {
+                        var failures = new List<InterWarehouseTransferRules.ItemFailure>();
+                        AddWarehouseDocumentItemsById(receipt, items, failures);
+                        return failures;
+                    },
+                    _logger);
+                return (0, created.Message, created.Errors, created);
             });
 
-            if (result.Success)
+            if (result.Transfer == null)
             {
-                return CreatedAtAction(nameof(GetWarehouseDocuments), ApiResponse<WarehouseDocumentDto>.Ok(result.Data!, result.Message));
+                return StatusCode(result.Status, Unsaved(result.Message, result.Errors));
             }
-            else if (result.Errors.Any())
+
+            var transfer = result.Transfer;
+            var response = new ApiResponse<InterWarehouseTransferDto>
             {
-                return BadRequest(ApiResponse<WarehouseDocumentDto>.Error(result.Message, result.Errors));
-            }
-            else
+                Success = transfer.Outcome == InterWarehouseTransfer.Outcome.Created,
+                Data = transfer.Data,
+                Message = transfer.Message,
+                Errors = transfer.Errors.Count > 0 ? transfer.Errors : null,
+                Saved = transfer.Saved,
+            };
+            return transfer.Outcome switch
             {
-                return StatusCode(500, ApiResponse<WarehouseDocumentDto>.Error(result.Message));
-            }
+                InterWarehouseTransfer.Outcome.Created => CreatedAtAction(nameof(GetWarehouseDocuments), response),
+                InterWarehouseTransfer.Outcome.Refused => UnprocessableEntity(response),
+                _ => StatusCode(StatusCodes.Status500InternalServerError, response),
+            };
         }
         catch (Exception ex)
         {
+            // Whether Nexo saved is unknown here: no saved flag, read the documents with a GET.
             _logger.LogError(ex, "Error creating MM");
-            return StatusCode(500, ApiResponse<WarehouseDocumentDto>.Error("Error creating MM", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<InterWarehouseTransferDto>.Error(
+                "Error creating MM; the bridge log has the details. Check with a GET whether an MMP or MMW was saved",
+                new List<string>()));
         }
+    }
+
+    /// <summary>A refusal that saved nothing (<c>saved: false</c>).</summary>
+    private static ApiResponse<InterWarehouseTransferDto> Unsaved(string message, List<string> errors)
+    {
+        var response = ApiResponse<InterWarehouseTransferDto>.Error(message, errors);
+        response.Saved = false;
+        return response;
+    }
+
+    /// <summary>
+    /// The request's MM lines by the exact symbol of the product each names (by id, else symbol, else EAN, as
+    /// <see cref="FindAsortyment"/>), for the comparison with what Nexo holds.
+    /// </summary>
+    private List<InterWarehouseTransferRules.Line> RequestedTransferLines(List<CreateWarehouseDocumentItemRequest> items)
+    {
+        var lines = new List<InterWarehouseTransferRules.Line>();
+        if (items.Count == 0) return lines;
+
+        var asortymentyManager = _sferaService.GetManager("Asortymenty");
+        foreach (var item in items)
+        {
+            string? symbol = !item.ProductId.HasValue && !string.IsNullOrEmpty(item.ProductSymbol)
+                ? item.ProductSymbol
+                : asortymentyManager == null
+                    ? null
+                    : DynamicPropertyHelper.GetString(FindAsortyment(asortymentyManager, item.ProductId, item.ProductSymbol, item.ProductEan), "Symbol");
+            lines.Add(new InterWarehouseTransferRules.Line(symbol ?? $"(product {item.ProductId?.ToString() ?? item.ProductEan ?? "?"})", item.Quantity));
+        }
+
+        return lines;
     }
 
     /// <summary>
@@ -2257,7 +2251,13 @@ public class WarehouseDocumentsController : ControllerBase
         return missingProducts;
     }
 
-    private void AddWarehouseDocumentItemsById(dynamic dokument, List<CreateWarehouseDocumentItemRequest>? items)
+    /// <param name="failures">
+    /// MM only (<see cref="CreateMM"/>): every line Nexo did not add is recorded here, with its index, instead of being
+    /// skipped or stopping at the first, so the caller refuses the whole document. Without it (WZ, PZ, RW, PW) the lines
+    /// are handled as before.
+    /// </param>
+    private void AddWarehouseDocumentItemsById(dynamic dokument, List<CreateWarehouseDocumentItemRequest>? items,
+        List<InterWarehouseTransferRules.ItemFailure>? failures = null)
     {
         if (items == null || !items.Any())
         {
@@ -2275,8 +2275,10 @@ public class WarehouseDocumentsController : ControllerBase
         int addedCount = 0;
         int skippedCount = 0;
 
+        int index = -1;
         foreach (var item in items)
         {
+            index++;
             string searchKey = item.ProductSymbol ?? item.ProductId?.ToString() ?? item.ProductEan ?? "unknown";
             _logger.LogInformation("[WH-SDK] Adding item: Symbol={Symbol}, ProductId={Id}, Qty={Qty}",
                 (object)(item.ProductSymbol ?? "(null)"), (object)(item.ProductId?.ToString() ?? "(null)"), item.Quantity);
@@ -2291,6 +2293,11 @@ public class WarehouseDocumentsController : ControllerBase
                 if (asortymentForUnit == null || requestedUnit == null)
                 {
                     // ValidateRequestedUnits() should have rejected this earlier - never silently fall back to the base unit
+                    if (failures != null)
+                    {
+                        failures.Add(new InterWarehouseTransferRules.ItemFailure(index, searchKey, $"the product has no unit of measure '{item.Unit}'"));
+                        continue;
+                    }
                     throw new InvalidOperationException($"Product {searchKey} has no unit of measure '{item.Unit}'");
                 }
                 try
@@ -2301,6 +2308,12 @@ public class WarehouseDocumentsController : ControllerBase
                 catch (Exception exU)
                 {
                     _logger.LogWarning("[WH-SDK] Dodaj(asortyment, qty, unit) failed for {Key}: {Msg}", (object)searchKey, (object)exU.Message);
+                    if (failures != null)
+                    {
+                        failures.Add(new InterWarehouseTransferRules.ItemFailure(index, searchKey,
+                            $"Nexo did not add the line in unit '{item.Unit}'; the bridge log has its message"));
+                        continue;
+                    }
                     throw new InvalidOperationException($"Cannot add {searchKey} in unit '{item.Unit}': {exU.Message}", exU);
                 }
             }
@@ -2330,6 +2343,7 @@ public class WarehouseDocumentsController : ControllerBase
                 if (asortyment == null)
                 {
                     _logger.LogError("[WH-SDK] Product NOT FOUND: {Search} - this should have been caught by validation!", (object)searchKey);
+                    failures?.Add(new InterWarehouseTransferRules.ItemFailure(index, searchKey, "product not found"));
                     skippedCount++;
                     continue;
                 }
@@ -2357,6 +2371,7 @@ public class WarehouseDocumentsController : ControllerBase
             if (pozycja == null)
             {
                 _logger.LogWarning("[WH-SDK] All Dodaj patterns failed for: {SearchKey}", searchKey);
+                failures?.Add(new InterWarehouseTransferRules.ItemFailure(index, searchKey, "Nexo did not add the line; the bridge log has its message"));
                 skippedCount++;
                 continue;
             }
