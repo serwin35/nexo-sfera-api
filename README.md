@@ -1459,6 +1459,14 @@ zapisuje.
   `costCorrection` podaje magazyn i zakres dat do `POST /api/inventory/cost-correction` (najpierw bez `apply`).
   Endpoint sam korekty kosztów nie robi.
 
+### Paragony z NIP-em do zafakturowania (`receipts-to-invoice`)
+
+`GET /api/documents/receipts-to-invoice?dateFrom=2027-01-01&dateTo=2027-01-31` zwraca PA z NIP-em nabywcy, do których
+trzeba wystawić FS „do paragonu” (od 1.01.2027). Reguła jest ta sama co w kolumnie „Wymaga fakturowania” listy
+„Paragony i faktury uproszczone” Subiekta 63. Odczyt działa na bazie nexo 62 i 63. `includeInvoiced=true` dokłada PA
+już zafakturowane. `GET /api/documents/{id}` paragonu ma pola `receiptInvoicing` i `invoiceForReceipt`. Kontrakt
+i reguła: [docs/receipts-to-invoice.md](docs/receipts-to-invoice.md).
+
 ### Odbiór faktur z KSeF (bufor) i import do Subiekta
 
 ```bash
