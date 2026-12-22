@@ -278,6 +278,8 @@ public class KsefStatusDto
     /// <c>NiePodlegaWysylce</c>, <c>PrzyjetoWKsef</c>.
     /// </summary>
     public string? Status { get; set; }
+
+    /// <summary>The number KSeF gave the invoice (<see cref="Helpers.DocumentKsefNumber"/>), sales and purchase; null without one.</summary>
     public string? KsefNumber { get; set; }
     public DateTime? SendDate { get; set; }
     public DateTime? AcceptanceDate { get; set; }

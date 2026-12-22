@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-22) - KSeF number of a document (COD-5267)
+- `GET /api/documents/{id}` (and `by-number`, `PATCH {id}`, the read-back of `purchase-invoice/from-receipts`) returns the
+  KSeF number in `ksefStatus.ksefNumber`. It was always null: the mapper read `Dokument.NumerKSeF`, which does not exist in
+  the SDK. That mapper is gone; none of the members it read exist, so no other field of `ksefStatus` changes.
+- The number comes from where SDK 63.0.0.9652 takes it itself: the linked e-document (`DokumentyElektroniczne`), the one
+  linked by hand, the number typed on a purchase document (`NumerKSeFDokumentu`, never set on an FS), and last the data of
+  a deleted e-document. One SQL query per document. Without a number it stays null, and without a number and a status
+  `ksefStatus` stays null.
 ### Added (2026-12-22) - VAT amount of a split payment on BP and BW (COD-5473)
 - `POST /api/payments/bank/bp|bw` take `vatAmount`, greater than 0 and less than `amount`, and store it in
   `OperacjaBankowa.KwotaVAT`. Nexo makes the operation a split payment when that is the contractor's default kind of
