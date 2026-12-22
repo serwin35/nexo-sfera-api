@@ -127,6 +127,7 @@ number *contained* the one asked for (`FS 2024/07/7` could answer `FS 2024/07/77
 | `POST /api/ksef/generate/{documentId}`, `generate/batch`, `send/{electronicDocumentId}`, `send/batch` | e-invoices to KSeF | mixed |
 | `POST /api/ksef/status/check`, `status/check/batch`, `upo/download`, `receive`, `receive/{ksefNumber}` | KSeF status, UPO, receiving | mixed |
 | `POST /api/ksef/inbox/{id}/import`, `inbox/import-pending` | FZ/KFZ from received e-invoices | mixed |
+| `POST /api/ksef/inbox/{id}/link` | Links a received e-invoice to the FZ/KFZ that already holds it (Nexo's manual link, `Powiaz`), behind `Ksef:InboxLinkEnabled`; dry run, `validateOnly`, `apply` | yes |
 
 ### 1.7 Infrastructure
 
