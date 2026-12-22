@@ -241,7 +241,7 @@ builder.Services.Configure<ApiKeySettings>(builder.Configuration.GetSection("Api
 builder.Services.AddAuthentication(ApiKeyAuthenticationDefaults.AuthenticationScheme)
     .AddApiKeyAuthentication();
 
-builder.Services.AddAuthorization();
+builder.Services.AddAuthorization(AdminKeyPolicy.Add);
 
 builder.Services.AddRateLimiter(options =>
 {

@@ -16,6 +16,9 @@ public sealed class NexoApiFactory : WebApplicationFactory<Program>
     /// <summary>A key with <c>DefaultBranch</c> DMs that may also name IT (<c>AllowedBranches</c>).</summary>
     public const string BranchesApiKey = "test-api-key-with-branches";
 
+    /// <summary>A bridge-admin key (<c>IsAdmin</c>): the only kind that may change the configuration.</summary>
+    public const string AdminApiKey = "test-api-key-admin";
+
     private readonly bool _diagnosticsEnabled;
     private readonly bool _diagnosticWritesEnabled;
     private readonly bool _swaggerEnabled;
@@ -72,6 +75,10 @@ public sealed class NexoApiFactory : WebApplicationFactory<Program>
                 ["ApiKeys:Keys:1:DefaultBranch"] = "DMs",
                 ["ApiKeys:Keys:1:AllowedBranches:0"] = "DMs",
                 ["ApiKeys:Keys:1:AllowedBranches:1"] = "IT",
+                ["ApiKeys:Keys:2:Key"] = AdminApiKey,
+                ["ApiKeys:Keys:2:Name"] = "Contract test admin",
+                ["ApiKeys:Keys:2:IsActive"] = "true",
+                ["ApiKeys:Keys:2:IsAdmin"] = "true",
                 ["Diagnostics:Enabled"] = _diagnosticsEnabled.ToString(),
                 ["Diagnostics:WriteEnabled"] = _diagnosticWritesEnabled.ToString(),
                 ["Settings:ConnectionWriteEnabled"] = _connectionWritesEnabled.ToString(),

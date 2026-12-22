@@ -56,9 +56,15 @@ Konfiguracja ma trzy warstwy; każda następna nadpisuje poprzednie:
 
 | Warstwa | Co trzyma | Gdzie żyje |
 |---------|-----------|------------|
-| `src/appsettings.json` | Wszystko, co nie jest sekretem: logowanie, port (`Kestrel`), przełączniki endpointów (`Diagnostics`, `Settings`, `Swagger`, `DocumentRemoval`, `Ksef`, `Inventory`). Stan w repo = stan produkcji. | Repo; jest w każdym buildzie i każdej paczce. Zmiana = PR. |
+| `src/appsettings.json` | Wszystko, co nie jest sekretem: logowanie, port (`Kestrel`), przełączniki endpointów (`Diagnostics`, `Settings`, `Swagger`, `DocumentRemoval`, `Ksef`, `Inventory`). Stan w repo = stan produkcji, z wyjątkiem przełączników ryzyka (niżej). | Repo; jest w każdym buildzie i każdej paczce. Zmiana = PR. |
 | `appsettings.Secrets.json` | Tylko sekcje `Sfera` (połączenie, operator Nexo, ustawienia SDK) i `ApiKeys`. Kształt: `src/appsettings.Secrets.template.json`. | Tylko na hoście, obok `appsettings.json` (folder usługi). Ignorowany przez git, nigdy w paczce, deploy go nie nadpisuje. |
 | zmienne środowiskowe, wiersz poleceń | Nadpisują wszystko: `SFERA_*`, `API_KEY`, `API_PORT`, `Sekcja__Klucz`. | Usługa (NSSM `AppEnvironmentExtra`) albo sesja. |
+
+**Przełączniki ryzyka są w repo wyłączone**: `Settings:ConnectionWriteEnabled`, `Swagger:Enabled`,
+`DocumentRemoval:Enabled` (i `Diagnostics:*`). Każdy z nich otwiera coś dla każdego ważnego klucza API, więc właściciel
+włącza go świadomie na hoście, zmienną środowiskową usługi (`Settings__ConnectionWriteEnabled=true`, `Swagger__Enabled=true`,
+`DocumentRemoval__Enabled=true` w NSSM `AppEnvironmentExtra`); `GET /api/settings/info` pokazuje skuteczny stan. Zapis
+połączenia wymaga dodatkowo klucza administratora (`"IsAdmin": true` przy kluczu w `ApiKeys:Keys`; domyślnie `false`).
 
 `appsettings.Development.json` (wyłącza wszystkie przełączniki) jest tylko do lokalnego developmentu
 (`ASPNETCORE_ENVIRONMENT=Development`), nie trafia do publish ani paczki. Produkcja działa jako `Production`, więc
@@ -134,8 +140,8 @@ dotnet run --project src\NexoSferaApi.csproj  # build + start
 ```
 
 - API: `http://localhost:5000` (port: env `API_PORT` albo `Kestrel:Endpoints:Http:Url`)
-- Swagger UI i specyfikacja OpenAPI działają tylko przy `Swagger:Enabled=true` (w repo: `true`, stan produkcji;
-  `appsettings.Development.json` wyłącza); żądania nadal wymagają klucza API.
+- Swagger UI i specyfikacja OpenAPI działają tylko przy `Swagger:Enabled=true` (w repo wyłączone; na hoście zmienna
+  `Swagger__Enabled=true`); żądania nadal wymagają klucza API.
 
 ### Release / publish
 
@@ -191,6 +197,9 @@ $cfg.PSObject.Properties.Name | Where-Object { $_ -notin 'Logging','AllowedHosts
 
 # 3. Środowisko Production dla usługi. AppEnvironmentExtra zastępuje całą listę: jeśli krok 0 pokazał inne
 #    zmienne niż ASPNETCORE_ENVIRONMENT, podaj je w tym samym poleceniu (NAZWA=wartość, oddzielone spacją).
+#    Przełączniki ryzyka są w repo wyłączone; dziś na hoście są włączone. Każdy, który ma zostać włączony
+#    (decyzja właściciela), dopisz tutaj, np. `Swagger__Enabled=true Settings__ConnectionWriteEnabled=true
+#    DocumentRemoval__Enabled=true`. Zapis połączenia działa wtedy tylko kluczem z "IsAdmin": true w sekrecie.
 nssm set $svc AppEnvironmentExtra ASPNETCORE_ENVIRONMENT=Production
 
 # 4. Plik Development tylko dla lokalnego developmentu: z hosta usuń
@@ -206,7 +215,8 @@ nssm start $svc
    - log startu: `Configuration: {"Environment":"Production","Files":["appsettings.json","appsettings.Secrets.json"],…}`
      i brak ostrzeżenia o `appsettings.Production.json`;
    - `Invoke-RestMethod http://localhost:5000/api/settings/info -Headers @{ Authorization = "Bearer <klucz>" } | ConvertTo-Json -Depth 6`:
-     `configuration.environment = Production`, `secretsFileFound = true`, `flags` jak w `src/appsettings.json`,
+     `configuration.environment = Production`, `secretsFileFound = true`, `flags` jak w `src/appsettings.json` plus
+     przełączniki włączone w kroku 3,
      `lists."Inventory:LotSwapDatabases" = ["Nexo_DMservice"]`, `logLevels`;
    - `GET /api/health/sfera` połączona, WolfFire synchronizuje.
 7. Kopię z kroku 1 usuń po kilku dniach poprawnej pracy (zawiera sekrety).
@@ -236,7 +246,7 @@ Sekrety **nie są potrzebne do builda** — `appsettings.Secrets.json` jest wył
 
 ## 🔐 Autentykacja
 
-Każde żądanie API wymaga klucza API poza anonimowym `GET /api/health`. Swagger i przekierowanie `/` są ukryte, dopóki `Swagger:Enabled` nie jest `true`; po włączeniu również wymagają klucza API. Przełącznik bez wartości oznacza „wyłączone”; stan produkcji jest w `src/appsettings.json` (pokazuje go `GET /api/settings/info`). Diagnostyka jest domyślnie wyłączona przez `Diagnostics:Enabled`; endpointy diagnostyczne zmieniające stan wymagają dodatkowo `Diagnostics:WriteEnabled`. Zapis konfiguracji połączenia (`PUT /api/settings/connection`) wymaga `Settings:ConnectionWriteEnabled`; zapisuje sekcję `Sfera` w `appsettings.Secrets.json` (nigdy w `appsettings.json`), działa po restarcie usługi. Unieważnianie i usuwanie dokumentów (`POST /api/documents/{id}/cancel`, `DELETE /api/documents/{id}`) wymaga `DocumentRemoval:Enabled`; dziennik audytu tych operacji trafia do `DocumentRemoval:AuditLog` (domyślnie `%ProgramData%\NexoSferaApi\audit\document-removal.jsonl`).
+Każde żądanie API wymaga klucza API poza anonimowym `GET /api/health`. Swagger i przekierowanie `/` są ukryte, dopóki `Swagger:Enabled` nie jest `true`; po włączeniu również wymagają klucza API. Przełącznik bez wartości oznacza „wyłączone”; repo wyłącza przełączniki ryzyka, host włącza je zmienną usługi, a skuteczny stan pokazuje `GET /api/settings/info`. Diagnostyka jest domyślnie wyłączona przez `Diagnostics:Enabled`; endpointy diagnostyczne zmieniające stan wymagają dodatkowo `Diagnostics:WriteEnabled`. Zapis konfiguracji połączenia (`PUT /api/settings/connection`) wymaga `Settings:ConnectionWriteEnabled` (inaczej 404) i klucza administratora, `"IsAdmin": true` przy kluczu w `ApiKeys:Keys` (inaczej 403); przy `useWindowsAuth: false` wymaga `sqlLogin` i `sqlPassword`. Zapisuje sekcję `Sfera` w `appsettings.Secrets.json` (nigdy w `appsettings.json`), działa po restarcie usługi. Unieważnianie i usuwanie dokumentów (`POST /api/documents/{id}/cancel`, `DELETE /api/documents/{id}`) wymaga `DocumentRemoval:Enabled`; dziennik audytu tych operacji trafia do `DocumentRemoval:AuditLog` (domyślnie `%ProgramData%\NexoSferaApi\audit\document-removal.jsonl`).
 
 Obsługiwane formy klucza API (w kolejności preferencji):
 
@@ -1368,8 +1378,8 @@ Zawsze jeden dokument: dokument powiązany z czymkolwiek (FS↔WZ, FZ↔PZ, doku
 skojarzenia) jest odrzucany, nic nie jest unieważniane ani usuwane „przy okazji”.
 
 **Domyślnie wyłączone.** Oba endpointy odpowiadają `404`, a `capabilities` ich nie wymienia, dopóki w ustawieniach mostu
-nie ma `"DocumentRemoval": { "Enabled": true }` (jak `Diagnostics:WriteEnabled`; to nie jest sekret). Stan produkcji:
-`src/appsettings.json`; protokół pierwszego użycia w `docs/BRIDGE-EDIT-CAPABILITIES.md` (3.4).
+nie ma `"DocumentRemoval": { "Enabled": true }` (jak `Diagnostics:WriteEnabled`; to nie jest sekret). W repo wyłączone;
+host włącza zmienną `DocumentRemoval__Enabled=true`; protokół pierwszego użycia w `docs/BRIDGE-EDIT-CAPABILITIES.md` (3.4).
 
 | Dokument | `cancel` | `DELETE` |
 |---|---|---|

@@ -159,11 +159,14 @@ public class SettingsController : ControllerBase
     /// <summary>
     /// Update connection settings: writes the Sfera section of appsettings.Secrets.json in the bridge's folder (the
     /// host-only secrets file), keeping its other keys and the API keys. Applies after a restart of the service.
+    /// Needs <c>Settings:ConnectionWriteEnabled</c> (404 otherwise) and a bridge-admin API key (403 otherwise).
     /// </summary>
     [HttpPut("connection")]
     [ConfigurationFlag("Settings:ConnectionWriteEnabled")]
+    [AdminKey]
     [ProducesResponseType(typeof(ApiResponse<UpdateSettingsResultDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status403Forbidden)]
     public ActionResult<ApiResponse<UpdateSettingsResultDto>> UpdateConnectionSettings(
         [FromBody] UpdateConnectionSettingsRequest request)
     {
@@ -181,6 +184,10 @@ public class SettingsController : ControllerBase
         if (!request.UseWindowsAuth && string.IsNullOrWhiteSpace(request.SqlLogin))
         {
             return BadRequest(ApiResponse<object>.Error("SQL Login is required when not using Windows auth"));
+        }
+        if (!request.UseWindowsAuth && string.IsNullOrWhiteSpace(request.SqlPassword))
+        {
+            return BadRequest(ApiResponse<object>.Error("SQL Password is required when not using Windows auth"));
         }
 
         // Never appsettings.json: it is tracked in the repository and every deploy replaces it.

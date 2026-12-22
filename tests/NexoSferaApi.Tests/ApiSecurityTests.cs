@@ -257,8 +257,8 @@ public sealed class ApiSecurityTests(NexoApiFactory factory) : IClassFixture<Nex
 
     /// <summary>
     /// A publish output (CI: NEXO_PUBLISH_DIR) carries the repository's appsettings.json and the secrets template, never
-    /// the host's secrets file or the local-development file. The source files are checked by the portable
-    /// HostSettingsTests.
+    /// the host's secrets file or the local-development file, and ships every switch that opens endpoints off. The
+    /// source files are checked by the portable HostSettingsTests.
     /// </summary>
     [Fact]
     public void ThePublishOutputCarriesNoSecretsAndNoDevelopmentSettings()
@@ -279,6 +279,9 @@ public sealed class ApiSecurityTests(NexoApiFactory factory) : IClassFixture<Nex
             using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(Path.GetFullPath(publishDirectory!), file!)));
             AssertFlagDisabled(document.RootElement, "Diagnostics", "Enabled");
             AssertFlagDisabled(document.RootElement, "Diagnostics", "WriteEnabled");
+            AssertFlagDisabled(document.RootElement, "Settings", "ConnectionWriteEnabled");
+            AssertFlagDisabled(document.RootElement, "Swagger", "Enabled");
+            AssertFlagDisabled(document.RootElement, "DocumentRemoval", "Enabled");
             if (file != HostSettings.SecretsTemplateFileName)
             {
                 Assert.False(document.RootElement.TryGetProperty("Sfera", out _), $"{file} holds Sfera");
@@ -313,6 +316,7 @@ public sealed class ApiSecurityTests(NexoApiFactory factory) : IClassFixture<Nex
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.DoesNotContain(NexoApiFactory.ApiKey, json);
         Assert.DoesNotContain(NexoApiFactory.BranchesApiKey, json);
+        Assert.DoesNotContain(NexoApiFactory.AdminApiKey, json);
         using var document = JsonDocument.Parse(json);
         var configuration = document.RootElement.GetProperty("data").GetProperty("configuration");
         Assert.Equal("Testing", configuration.GetProperty("environment").GetString());
@@ -355,10 +359,47 @@ public sealed class ApiSecurityTests(NexoApiFactory factory) : IClassFixture<Nex
             attribute is ConfigurationFlagAttribute flag && flag.ConfigurationKey == "Settings:ConnectionWriteEnabled");
     }
 
-    private static HttpClient CreateAuthenticatedClient(NexoApiFactory factory)
+    [Fact]
+    public void ConnectionSettingsWriteEndpointRequiresAnAdminKey()
+    {
+        var endpoint = Assert.Single(GetControllerEndpoints().Where(candidate =>
+            GetNormalizedPath(candidate) == "/api/settings/connection"
+            && candidate.Metadata.GetMetadata<Microsoft.AspNetCore.Routing.IHttpMethodMetadata>()?.HttpMethods.Contains("PUT") == true));
+        var action = Assert.IsType<ControllerActionDescriptor>(endpoint.Metadata.GetMetadata<ControllerActionDescriptor>());
+
+        Assert.Contains(action.MethodInfo.GetCustomAttributes(true), attribute => attribute is AdminKeyAttribute);
+    }
+
+    /// <summary>
+    /// With the switch on, an integration key gets 403 and an admin key reaches the request checks. The bodies fail
+    /// validation, so nothing is written to the source folder's secrets file.
+    /// </summary>
+    [Fact]
+    public async Task ConnectionWritesNeedAnAdminKeyAndASqlPassword()
+    {
+        using var connectionWritesFactory = new NexoApiFactory(connectionWritesEnabled: true);
+        var integrationClient = CreateAuthenticatedClient(connectionWritesFactory);
+        var adminClient = CreateAuthenticatedClient(connectionWritesFactory, NexoApiFactory.AdminApiKey);
+        static StringContent Body(string json) => new(json, System.Text.Encoding.UTF8, "application/json");
+
+        var integration = await integrationClient.PutAsync("/api/settings/connection", Body("""{"server":"","database":"d"}"""));
+        var admin = await adminClient.PutAsync("/api/settings/connection", Body("""{"server":"","database":"d"}"""));
+        var noPassword = await adminClient.PutAsync("/api/settings/connection",
+            Body("""{"server":"s","database":"d","useWindowsAuth":false,"sqlLogin":"l"}"""));
+
+        Assert.Equal(HttpStatusCode.Forbidden, integration.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, admin.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, noPassword.StatusCode);
+        Assert.Contains("SQL Password is required", await noPassword.Content.ReadAsStringAsync());
+        Assert.False(File.Exists(Path.Combine(
+            connectionWritesFactory.Services.GetRequiredService<IWebHostEnvironment>().ContentRootPath,
+            HostSettings.SecretsFileName + ".tmp")));
+    }
+
+    private static HttpClient CreateAuthenticatedClient(NexoApiFactory factory, string apiKey = NexoApiFactory.ApiKey)
     {
         var client = factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
-        client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", NexoApiFactory.ApiKey);
+        client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey);
         return client;
     }
 

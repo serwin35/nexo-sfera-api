@@ -277,8 +277,10 @@ public sealed class HostSettingsTests : IDisposable
     // ---- The configuration files of the repository ----
 
     /// <summary>
-    /// The production state the owner reviewed. A switch that opens endpoints changes here and in
-    /// src/appsettings.json in the same pull request, so the change is visible in review.
+    /// The state the repository ships. A switch that opens endpoints changes here and in src/appsettings.json in the
+    /// same pull request, so the change is visible in review. The switches that let any API key change the bridge
+    /// (connection write, Swagger, document removal, diagnostics) ship off; the owner turns one on deliberately on the
+    /// host (environment variable of the service), and GET /api/settings/info shows it.
     /// </summary>
     [Fact]
     public void TheTrackedAppSettingsHoldTheReviewedProductionState()
@@ -293,9 +295,9 @@ public sealed class HostSettingsTests : IDisposable
         {
             ["Diagnostics:Enabled"] = false,
             ["Diagnostics:WriteEnabled"] = false,
-            ["Settings:ConnectionWriteEnabled"] = true,
-            ["Swagger:Enabled"] = true,
-            ["DocumentRemoval:Enabled"] = true,
+            ["Settings:ConnectionWriteEnabled"] = false,
+            ["Swagger:Enabled"] = false,
+            ["DocumentRemoval:Enabled"] = false,
             ["Ksef:InboxLinkEnabled"] = true,
             ["Inventory:LotSwapEnabled"] = true,
         }, summary.Flags);
@@ -357,6 +359,7 @@ public sealed class HostSettingsTests : IDisposable
         {
             Assert.Equal(string.Empty, key!["Key"]!.GetValue<string>());
             Assert.False(key["IsActive"]!.GetValue<bool>());
+            Assert.False(key["IsAdmin"]!.GetValue<bool>());
             Assert.True(string.IsNullOrEmpty(key["NexoPassword"]?.GetValue<string>()));
         }
     }
