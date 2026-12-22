@@ -595,6 +595,12 @@ public class DocumentCapabilitiesDto
     public IReadOnlyList<string> DocumentPaymentTerms { get; set; } = Array.Empty<string>();
 
     /// <summary>
+    /// Document symbols the same endpoint gives one immediate payment (<c>paymentDate</c>). A bridge without the entry
+    /// refuses the field.
+    /// </summary>
+    public IReadOnlyList<string> DocumentImmediatePayment { get; set; } = Array.Empty<string>();
+
+    /// <summary>
     /// Endpoints (relative to <c>/api/documents</c>) that add the payment the request asks for (form, kind, due date or
     /// term) instead of Nexo's default, and refuse one Nexo does not allow: <c>sales-invoice</c>, <c>receipt</c>.
     /// </summary>

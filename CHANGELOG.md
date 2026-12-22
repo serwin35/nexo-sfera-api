@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-22) - immediate payment on a saved invoice
+- `PUT /api/documents/{id}/payment-terms` takes `paymentDate`: an unpaid deferred payment of an FS or FZ becomes one
+  immediate payment (e.g. Gotówka) and Nexo creates the KP/KW or bank operation on that date. `dryRun` shows it as
+  `createdFinanceDocument`; `remainingAmount` says what is left. Refused, in Polish: a settled or partly settled document, a
+  correction or a corrected invoice, one booked, sent to the accounting office or in KSeF (FS), a locked period, a date
+  within a cash report. A form such as PayNow posts a BP/BW on the bank account (`warnings`). Not tried on a live Nexo yet.
+
 ### Security (2026-12-22) - no exception text in responses (COD-3133)
 - A technical error no longer sends the text of its exception (SQL, paths, connection details) or its stack trace to the
   client. `errors` of a 500 is `["Internal bridge error; see the bridge log, traceId: <id>"]`; the status and the shape of
