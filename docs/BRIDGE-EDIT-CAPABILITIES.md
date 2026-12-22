@@ -492,7 +492,9 @@ content guard of 3.2 keeps quantities and prices. That `Zapisz()` of a PZ whose 
 again is [unverified at runtime]; the IL was not read for this change. So for every PZ party change (both kinds) the
 bridge reads, in SQL and in the shapes `GET {id}/line-links` uses: the lots of its lines (`Przyjecie.Partie`), the
 receipts into them (`Partia.Przychody`), and every `Rozchod` taken from them (`Przychod.Rozchody`, `Partia.Rozchody`),
-with the document that issued it and its cost (`stockBefore`). After the save it reads them again (`stockAfter`); any
+with the document that issued it and its cost (`stockBefore`; an issuing document in a branch the API key was not
+granted is shown without its id, number and cost, `documentAccessible: false`, as `line-links` does, and the `notKept`
+texts name it the same way; the comparison takes the records whole). After the save it reads them again (`stockAfter`); any
 record gone, new, or changed (quantity, date, warehouse, lot, receipt, issuing document, cost) is 500 `notKept`. On PZ
 MG/2026/12/79 that is lot 117985, receipt 118114 (6 units) and issues 145740 (2) and 145741 (4) of WZ MG/2026/12/28
 [bridge, `lot-trace`]: those issues stay valid only if they still take the same quantities from the same receipt.

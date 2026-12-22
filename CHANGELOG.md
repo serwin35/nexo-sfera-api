@@ -19,7 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   supplier, a buyer or recipient that would move; a PZ that does not print the own company's NIP, or printed data Nexo
   would not take from the target. The printed NIP is read back after the save (500 `notKept`).
 - Every PZ party change (both rules) reads the lots of its lines, their receipts and every issue or reservation taken
-  from them before (`stockBefore`) and after the save (`stockAfter`); a lot, receipt or issue gone, new or changed is
+  from them before (`stockBefore`) and after the save (`stockAfter`); an issuing document in a branch the API key was
+  not granted is shown without its id, number and cost (`documentAccessible: false`), there and in `notKept`, as
+  `line-links` does. A lot, receipt or issue gone, new or changed is
   500 `notKept`, and stock that cannot be read refuses before the save.
 - Not included: PW (no supplier role, no purchase invoice realizes it) and the net price of a PZ line (follow-up).
 

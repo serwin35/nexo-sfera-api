@@ -1279,6 +1279,8 @@ curl -X PUT http://localhost:5000/api/documents/120001/party \
   - `changeKind`: `same-taxpayer` albo `supplier-from-own-company`;
   - `followedRoles`, `settlements` (kontrahent i rachunek spłaty rozrachunku przed i po), `nexoMessages`, `warnings`;
   - `stockBefore`/`stockAfter` (tylko PZ): partie, przychody, rozchody i rezerwacje z partii PZ, z dokumentem, który wydał;
+    dokument wydania z oddziału, którego klucz nie ma, jest bez id, numeru i kosztu (`documentAccessible: false`), jak
+    w `line-links`; tak samo w tekstach `notKept`;
   - `remainingReferences`: pola dokumentu, które nadal wskazują starą kartotekę. Przenieś je, zanim usuniesz duplikat.
 - Po zapisie role, dane kontrahenta, sumy, numer rachunku bankowego kontrahenta, kontrahent i rachunek spłaty
   rozrachunku są odczytane z bazy. Coś niezgodne

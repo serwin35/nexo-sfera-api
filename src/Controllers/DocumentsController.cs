@@ -7447,7 +7447,8 @@ public class DocumentsController : ControllerBase
     /// that does not print the own company's NIP, and printed data Nexo would not take from the target card. Every other
     /// refusal above still applies: an FZ linked to the PZ, a KPZ, the period lock, <c>MoznaZapisac</c>. A PZ's lots, their
     /// receipts and every issue taken from them (<c>stockBefore</c>) are read again after the save (<c>stockAfter</c>);
-    /// any difference is 500 <c>notKept</c>.
+    /// any difference is 500 <c>notKept</c>. An issuing document in a branch the API key was not granted shows without
+    /// its id, number and cost (<c>documentAccessible: false</c>), there and in <c>notKept</c>, as in <c>line-links</c>.
     /// </para>
     /// </remarks>
     [HttpPut("{id}/party")]

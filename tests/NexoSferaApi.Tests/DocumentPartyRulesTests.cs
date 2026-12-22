@@ -1190,8 +1190,10 @@ public sealed class DocumentPartyRulesTests
     {
         new(Rules.StockLot, 7001, 159001, 7001, null, 6m, null, null, null, null, null),
         new(Rules.StockReceipt, 8001, 159001, 7001, 8001, 6m, new DateTime(2026, 12, 11), "MG", null, null, null),
-        new(Rules.StockIssue, 9001, 159001, 7001, 8001, 2m, new DateTime(2026, 12, 11), "MG", 130028, "WZ MG/2026/12/28", 40m),
-        new(Rules.StockIssue, 9002, 159001, 7001, 8001, 4m, new DateTime(2026, 12, 11), "MG", 130028, "WZ MG/2026/12/28", 80m),
+        new(Rules.StockIssue, 9001, 159001, 7001, 8001, 2m, new DateTime(2026, 12, 11), "MG", 130028, "WZ MG/2026/12/28", 40m)
+            { IssuingUnit = DocumentUnit.In("DMs") },
+        new(Rules.StockIssue, 9002, 159001, 7001, 8001, 4m, new DateTime(2026, 12, 11), "MG", 130028, "WZ MG/2026/12/28", 80m)
+            { IssuingUnit = DocumentUnit.In("DMs") },
     };
 
     [Fact]
@@ -1203,24 +1205,84 @@ public sealed class DocumentPartyRulesTests
 
         // Same records, other order, decimals written differently: unchanged.
         var same = Stock().AsEnumerable().Reverse().Select(r => r with { Quantity = r.Quantity * 1.000m }).ToList();
-        Assert.Empty(Rules.StockChanges(Stock(), same));
+        Assert.Empty(Rules.StockChanges(Stock(), same, NoBranches));
 
         var less = Stock();
         less[2] = less[2] with { Quantity = 1m };
         Assert.Contains("stock: (issue 9001 of line 159001, lot 7001, receipt 8001, quantity 2, 2026-12-11, warehouse MG, by WZ MG/2026/12/28 (id 130028), cost 40.00) is now (issue 9001 of line 159001, lot 7001, receipt 8001, quantity 1,",
-            Assert.Single(Rules.StockChanges(Stock(), less)));
+            Assert.Single(Rules.StockChanges(Stock(), less, NoBranches)));
 
         var reposted = Stock();
         reposted[1] = reposted[1] with { Id = 8002, ReceiptId = 8002 };
         reposted[2] = reposted[2] with { ReceiptId = 8002 };
         reposted[3] = reposted[3] with { ReceiptId = 8002 };
-        var changes = Rules.StockChanges(Stock(), reposted);
+        var changes = Rules.StockChanges(Stock(), reposted, NoBranches);
         Assert.Equal(4, changes.Count);
         Assert.Contains(changes, c => c.StartsWith("stock: (receipt 8001 of line 159001", StringComparison.Ordinal) && c.EndsWith("is gone.", StringComparison.Ordinal));
         Assert.Contains(changes, c => c.StartsWith("stock: (receipt 8002 of line 159001", StringComparison.Ordinal) && c.EndsWith("is new.", StringComparison.Ordinal));
         Assert.Equal(2, changes.Count(c => c.Contains("receipt 8001", StringComparison.Ordinal) && c.Contains("is now", StringComparison.Ordinal)));
 
-        Assert.Contains("stock: (issue 9002 of line 159001", Assert.Single(Rules.StockChanges(Stock(), Stock().Take(3).ToList())));
+        Assert.Contains("stock: (issue 9002 of line 159001", Assert.Single(Rules.StockChanges(Stock(), Stock().Take(3).ToList(), NoBranches)));
+    }
+
+    [Fact]
+    public void AnIssuingDocumentOfAnotherBranchIsWithheld()
+    {
+        // As GET {id}/line-links: a key limited to IT does not learn the id, number or cost of a WZ entered in DMs.
+        var itOnly = new[] { "IT" };
+        var issue = Stock()[2];
+        Assert.True(Rules.IssuerReadable(issue, NoBranches));
+        Assert.True(Rules.IssuerReadable(issue, new[] { "DMs" }));
+        Assert.False(Rules.IssuerReadable(issue, itOnly));
+        Assert.Same(issue, Rules.RedactStock(issue, new[] { "DMs" }));
+
+        var hidden = Rules.RedactStock(issue, itOnly);
+        Assert.Null(hidden.DocumentId);
+        Assert.Null(hidden.DocumentNumber);
+        Assert.Null(hidden.Cost);
+        Assert.True(hidden.Withheld);
+        Assert.Equal(issue.Quantity, hidden.Quantity);
+        Assert.Equal(issue.ReceiptId, hidden.ReceiptId);
+
+        // A document without a unit belongs to no branch; an issuing document whose unit was not read is hidden.
+        Assert.True(Rules.IssuerReadable(issue with { IssuingUnit = DocumentUnit.None }, itOnly));
+        Assert.False(Rules.IssuerReadable(issue with { IssuingUnit = null }, itOnly));
+
+        // A lot, a receipt and a reservation have no issuing document to hide.
+        Assert.All(Stock().Take(2), r => Assert.Same(r, Rules.RedactStock(r, itOnly)));
+
+        // The comparison takes the records whole; the messages name nothing of the other branch.
+        var less = Stock();
+        less[2] = less[2] with { Quantity = 1m };
+        var message = Assert.Single(Rules.StockChanges(Stock(), less, itOnly));
+        Assert.Contains("quantity 2, 2026-12-11, warehouse MG, by a document in a branch this API key was not granted) is now", message);
+        foreach (var secret in new[] { "130028", "WZ MG/2026/12/28", "40.00", "cost" })
+        {
+            Assert.DoesNotContain(secret, message);
+        }
+
+        var costOnly = Stock();
+        costOnly[2] = costOnly[2] with { Cost = 41m };
+        var costMessage = Assert.Single(Rules.StockChanges(Stock(), costOnly, itOnly));
+        Assert.EndsWith("changed in a field of a document in a branch this API key was not granted.", costMessage);
+        Assert.DoesNotContain("41", costMessage);
+        Assert.Contains("is now", Assert.Single(Rules.StockChanges(Stock(), costOnly, NoBranches)));
+
+        // Only the issuing document's unit changed: a key without a branch limit is not told of another branch.
+        var moved = Stock();
+        moved[2] = moved[2] with { IssuingUnit = DocumentUnit.In("IT") };
+        Assert.EndsWith("changed the unit of the document that issued it.", Assert.Single(Rules.StockChanges(Stock(), moved, NoBranches)));
+        Assert.Contains("is now", Assert.Single(Rules.StockChanges(Stock(), moved, new[] { "DMs" })));
+
+        Assert.DoesNotContain("WZ MG/2026/12/28", string.Join("|", Rules.StockChanges(Stock(), Stock().Take(3).ToList(), itOnly)));
+
+        // The writer answers and describes the records redacted, and compares them whole.
+        var code = File.ReadAllText(System.IO.Path.Combine(SourceRoot(), "Helpers", "DocumentPartyWriter.cs"));
+        Assert.Contains("MapStock(stockBefore, grantedBranches)", code);
+        Assert.Contains("MapStock(stockAfter, change.GrantedBranches)", code);
+        Assert.Contains("Rules.StockChanges(change.StockBefore, stockAfter, change.GrantedBranches)", code);
+        Assert.Contains("records.Select(record => Rules.RedactStock(record, grantedBranches))", code);
+        Assert.Contains("Dokument.MiejsceWprowadzeniaId != null", code);
     }
 
     // ---- The writer ----

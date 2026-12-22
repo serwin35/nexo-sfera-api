@@ -243,7 +243,7 @@ public static class DocumentPartyWriter
             }
             else
             {
-                result.StockBefore = MapStock(stockBefore);
+                result.StockBefore = MapStock(stockBefore, grantedBranches);
             }
         }
 
@@ -252,7 +252,8 @@ public static class DocumentPartyWriter
             return Refused($"{name} was not changed", errors, result);
         }
 
-        var change = new ChangeContext(kind, previousCard, targetCard!, ownCompany == null ? Array.Empty<string>() : Rules.OwnCompanyNips(ownCompany), stockBefore);
+        var change = new ChangeContext(kind, previousCard, targetCard!, ownCompany == null ? Array.Empty<string>() : Rules.OwnCompanyNips(ownCompany),
+            stockBefore, grantedBranches);
         if (kind == Rules.SupplierFromOwnCompany)
         {
             result.Warnings.Add($"{name}: its supplier moves from the own company's card {Rules.Label(previousCard!)} (a placeholder) " +
@@ -621,8 +622,8 @@ public static class DocumentPartyWriter
             {
                 var stockAfter = ReadStock(sfera, id, logger)
                                  ?? throw new InvalidOperationException("its lots, receipts and issues could not be read back");
-                result.StockAfter = MapStock(stockAfter);
-                result.NotKept.AddRange(Rules.StockChanges(change.StockBefore, stockAfter));
+                result.StockAfter = MapStock(stockAfter, change.GrantedBranches);
+                result.NotKept.AddRange(Rules.StockChanges(change.StockBefore, stockAfter, change.GrantedBranches));
             }
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -1114,6 +1115,8 @@ public static class DocumentPartyWriter
                     Cost = x.KosztMagazynowy,
                     DocumentId = (int?)x.Wydanie.PozycjaDokumentu.Dokument.Id,
                     DocumentNumber = x.Wydanie.PozycjaDokumentu.Dokument.NumerWewnetrzny.PelnaSygnatura,
+                    DocumentBranch = x.Wydanie.PozycjaDokumentu.Dokument.MiejsceWprowadzenia.Symbol,
+                    DocumentHasUnit = x.Wydanie.PozycjaDokumentu.Dokument.MiejsceWprowadzeniaId != null,
                     Issued = x.Wydanie != null,
                 }))))
                 .ToList();
@@ -1130,6 +1133,8 @@ public static class DocumentPartyWriter
                     Cost = x.KosztMagazynowy,
                     DocumentId = (int?)x.Wydanie.PozycjaDokumentu.Dokument.Id,
                     DocumentNumber = x.Wydanie.PozycjaDokumentu.Dokument.NumerWewnetrzny.PelnaSygnatura,
+                    DocumentBranch = x.Wydanie.PozycjaDokumentu.Dokument.MiejsceWprowadzenia.Symbol,
+                    DocumentHasUnit = x.Wydanie.PozycjaDokumentu.Dokument.MiejsceWprowadzeniaId != null,
                     Issued = x.Wydanie != null,
                 })))
                 .ToList();
@@ -1137,7 +1142,10 @@ public static class DocumentPartyWriter
                 .GroupBy(x => x.Id)
                 .Select(g => g.First())
                 .Select(x => new Rules.StockRecord(x.Issued ? Rules.StockIssue : Rules.StockReservation, x.Id, x.LineId, x.LotId, x.ReceiptId,
-                    x.Quantity, x.Date, x.Warehouse, x.Issued ? x.DocumentId : null, x.Issued ? x.DocumentNumber : null, x.Cost));
+                    x.Quantity, x.Date, x.Warehouse, x.Issued ? x.DocumentId : null, x.Issued ? x.DocumentNumber : null, x.Cost)
+                {
+                    IssuingUnit = x.Issued && x.DocumentId != null ? DocumentUnit.Of(x.DocumentHasUnit, x.DocumentBranch) : null,
+                });
             return lots.Concat(receipts).Concat(taken)
                 .OrderBy(r => r.LineId)
                 .ThenBy(r => r.Kind, StringComparer.Ordinal)
@@ -1151,8 +1159,12 @@ public static class DocumentPartyWriter
         }
     }
 
-    private static List<DocumentPartyStockDto> MapStock(IEnumerable<Rules.StockRecord> records) =>
-        records.Select(r => new DocumentPartyStockDto
+    /// <summary>
+    /// The stock records as answered to the API key: an issuing document in a branch it was not granted loses its id,
+    /// number and the issue's cost (<see cref="Rules.RedactStock"/>), as in <c>GET {id}/line-links</c>.
+    /// </summary>
+    private static List<DocumentPartyStockDto> MapStock(IEnumerable<Rules.StockRecord> records, IReadOnlyCollection<string> grantedBranches) =>
+        records.Select(record => Rules.RedactStock(record, grantedBranches)).Select(r => new DocumentPartyStockDto
             {
                 Kind = r.Kind,
                 Id = r.Id,
@@ -1165,6 +1177,7 @@ public static class DocumentPartyWriter
                 DocumentId = r.DocumentId,
                 DocumentNumber = r.DocumentNumber,
                 Cost = r.Cost,
+                DocumentAccessible = r.Withheld ? false : r.DocumentId != null ? true : null,
             })
             .ToList();
 
@@ -1504,7 +1517,8 @@ public static class DocumentPartyWriter
         Rules.Contractor? Previous,
         Rules.Contractor Target,
         IReadOnlyList<string> OwnCompanyNips,
-        IReadOnlyList<Rules.StockRecord>? StockBefore);
+        IReadOnlyList<Rules.StockRecord>? StockBefore,
+        IReadOnlyCollection<string> GrantedBranches);
 
     private sealed class StockTakenRow
     {
@@ -1519,6 +1533,8 @@ public static class DocumentPartyWriter
         public bool Issued { get; set; }
         public int? DocumentId { get; set; }
         public string? DocumentNumber { get; set; }
+        public string? DocumentBranch { get; set; }
+        public bool DocumentHasUnit { get; set; }
     }
 
     private sealed class PartyRow

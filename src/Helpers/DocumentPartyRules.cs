@@ -331,7 +331,39 @@ public static class DocumentPartyRules
         string? Warehouse,
         int? DocumentId,
         string? DocumentNumber,
-        decimal? Cost);
+        decimal? Cost)
+    {
+        /// <summary>
+        /// The unit the issuing document was entered in (<see cref="DocumentReadScope.Readable"/>); null when it was not
+        /// read, which hides the document from a key with branches (fail closed).
+        /// </summary>
+        public DocumentUnit? IssuingUnit { get; init; }
+
+        /// <summary>
+        /// The issuing document's id, number and the issue's cost were withheld (<see cref="RedactStock"/>): the document
+        /// is in a branch the API key was not granted.
+        /// </summary>
+        public bool Withheld { get; init; }
+    }
+
+    /// <summary>
+    /// Whether a key granted <paramref name="grantedBranches"/> (empty: no limit) may see the document that issued
+    /// <paramref name="record"/>, as <c>GET {id}/line-links</c> decides it (<see cref="DocumentReadScope.Readable"/>). A
+    /// record without an issuing document has nothing to hide; an issuing document whose unit was not read is hidden.
+    /// </summary>
+    public static bool IssuerReadable(StockRecord record, IReadOnlyCollection<string> grantedBranches) =>
+        record.DocumentId == null
+        || (record.IssuingUnit is DocumentUnit unit && DocumentReadScope.Readable(grantedBranches, unit));
+
+    /// <summary>
+    /// The record as answered to a key granted <paramref name="grantedBranches"/>: whole when <see cref="IssuerReadable"/>,
+    /// else without the issuing document's id and number and without the issue's cost (<see cref="StockRecord.Withheld"/>).
+    /// The comparison before and after the save takes the records whole; only what is answered is redacted.
+    /// </summary>
+    public static StockRecord RedactStock(StockRecord record, IReadOnlyCollection<string> grantedBranches) =>
+        IssuerReadable(record, grantedBranches)
+            ? record
+            : record with { DocumentId = null, DocumentNumber = null, Cost = null, Withheld = true };
 
     /// <summary>
     /// True when a party change of <paramref name="symbol"/> reads the stock of its receiving lines before and after the
@@ -861,28 +893,45 @@ public static class DocumentPartyRules
     /// The stock of the document's receiving lines after the save against before it, one message per difference: a lot,
     /// receipt or issue that is gone, new, or changed in any field (quantity, date, warehouse, the lot or receipt it
     /// belongs to, the document that issued it, its cost). Empty: a party change left the stock as it was, and every issue
-    /// taken from the document's lots still takes the same quantity from the same receipt.
+    /// taken from the document's lots still takes the same quantity from the same receipt. The records are compared whole;
+    /// the messages describe them as answered to a key granted <paramref name="grantedBranches"/> (<see cref="RedactStock"/>).
     /// </summary>
-    public static List<string> StockChanges(IReadOnlyList<StockRecord> before, IReadOnlyList<StockRecord> after)
+    public static List<string> StockChanges(
+        IReadOnlyList<StockRecord> before,
+        IReadOnlyList<StockRecord> after,
+        IReadOnlyCollection<string> grantedBranches)
     {
         var changes = new List<string>();
         var was = before.GroupBy(r => (r.Kind, r.Id)).ToDictionary(g => g.Key, g => g.First());
         var now = after.GroupBy(r => (r.Kind, r.Id)).ToDictionary(g => g.Key, g => g.First());
+        string Shown(StockRecord record) => Describe(RedactStock(record, grantedBranches));
         foreach (var (key, record) in was.OrderBy(p => p.Key.Kind, StringComparer.Ordinal).ThenBy(p => p.Key.Id))
         {
             if (!now.TryGetValue(key, out var saved))
             {
-                changes.Add($"stock: {Describe(record)} is gone.");
+                changes.Add($"stock: {Shown(record)} is gone.");
             }
             else if (saved != record)
             {
-                changes.Add($"stock: {Describe(record)} is now {Describe(saved)}.");
+                var (from, to) = (Shown(record), Shown(saved));
+                if (from != to)
+                {
+                    changes.Add($"stock: {from} is now {to}.");
+                }
+                else if (!IssuerReadable(record, grantedBranches) || !IssuerReadable(saved, grantedBranches))
+                {
+                    changes.Add($"stock: {from} changed in a field of a document in a branch this API key was not granted.");
+                }
+                else
+                {
+                    changes.Add($"stock: {from} changed the unit of the document that issued it.");
+                }
             }
         }
 
         foreach (var (_, record) in now.Where(p => !was.ContainsKey(p.Key)).OrderBy(p => p.Key.Kind, StringComparer.Ordinal).ThenBy(p => p.Key.Id))
         {
-            changes.Add($"stock: {Describe(record)} is new.");
+            changes.Add($"stock: {Shown(record)} is new.");
         }
 
         return changes;
@@ -1516,6 +1565,7 @@ public static class DocumentPartyRules
         if (r.Date is DateTime date) parts.Add(DocumentDatesRules.Day(date));
         if (r.Warehouse != null) parts.Add($"warehouse {r.Warehouse}");
         if (r.DocumentId is int document) parts.Add($"by {r.DocumentNumber ?? "document"} (id {document})");
+        if (r.Withheld) parts.Add("by a document in a branch this API key was not granted");
         if (r.Cost is decimal cost) parts.Add($"cost {Money(cost)}");
         return $"({string.Join(", ", parts)})";
     }

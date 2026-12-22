@@ -143,13 +143,22 @@ public class DocumentPartyStockDto
     public DateTime? Date { get; set; }
     public string? WarehouseSymbol { get; set; }
 
-    /// <summary>The document that issued it (an issue only).</summary>
+    /// <summary>
+    /// The document that issued it (an issue only); null with <see cref="DocumentAccessible"/> false when that document is
+    /// in a branch the API key was not granted.
+    /// </summary>
     public int? DocumentId { get; set; }
 
     public string? DocumentNumber { get; set; }
 
-    /// <summary>The issue's stock cost (<c>Rozchod.KosztMagazynowy</c>).</summary>
+    /// <summary>The issue's stock cost (<c>Rozchod.KosztMagazynowy</c>); withheld with the issuing document.</summary>
     public decimal? Cost { get; set; }
+
+    /// <summary>
+    /// true: the issuing document is shown; false: it is in a branch the API key was not granted, so its id, number and
+    /// the issue's cost are withheld; null: no issuing document (a lot, a receipt, a reservation).
+    /// </summary>
+    public bool? DocumentAccessible { get; set; }
 }
 
 /// <summary>A settlement (<c>Rozrachunek</c>) of the document, its contractor and its repayment bank account.</summary>
