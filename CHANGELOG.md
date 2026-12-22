@@ -25,6 +25,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   warehouse documents) is now only in the log; it becomes a 4xx with its text in COD-1462.
 - New project `tests/NexoSferaApi.PortableTests` (net8.0, no SDK, any OS) with a guard that reads all of `src`.
 
+### Added (2026-12-22) - link a received e-invoice to an existing FZ/KFZ
+- `POST /api/ksef/inbox/{id}/link` with `{ documentId, expectedDocumentNumber, expectedKsefNumber, apply, validateOnly }`
+  links an e-invoice received from KSeF (the buffer's `DokumentElektroniczny`) to the FZ, or for a correction the KFZ,
+  that already holds it, as Subiekt's "Powiąż ręcznie" does, instead of importing it as a second document. Off unless
+  `Ksef:InboxLinkEnabled` is true (404). Typed (`KsefInboxLinkWriter`, `KsefInboxLinkRules`): SDK 63.0.0.9652
+  `IDokumentImportowanyEFaktury.Powiaz(DokumentElektroniczny, out string komunikat) : bool` on the document's business
+  object (`DokumentyZakupu()` / `KorektyDokumentowZakupu()` → `Znajdz` → `ObslugaImportuEFaktur`), `MoznaZapisac`, one
+  `Zapisz()` that saves the document and the e-invoice (status ToProcessInSubiekt → ProcessedManually) together.
+- Dry run by default (reads, opens nothing); `validateOnly` lets Nexo link in memory and reports its messages;
+  `apply` saves and reads back in SQL that the document names the e-invoice (`ReczniePowiazanyDokumentElektronicznyId`),
+  the e-invoice's status, the document's number, gross and KSeF invoice form (500 `notKept` otherwise).
+- Refused with 400, every reason at once, nothing saved: an e-invoice not in the buffer (or another branch), not
+  received, without XML, to be processed in accounting, undefined, rejected, processed into or linked to another
+  document, from outside the production KSeF; a correction to an FZ or the reverse; a document that is not an FZ/KFZ,
+  cancelled, or with another e-invoice (by hand, made from one, associated) or another typed KSeF number; another seller
+  NIP (separators and "PL" ignored), invoice number (case and spaces ignored), currency, or gross more than 0.01 apart
+  (KFZ: the VAT table's gross change against P_15); Nexo's own refusal. 409 when `expectedDocumentNumber` or
+  `expectedKsefNumber` does not match; 200 `alreadyLinked` when the e-invoice already names the document; 404 for a
+  document outside the API key's branches.
+### Fixed (2026-12-22) - KSeF number of a document (COD-5267)
+- `GET /api/documents/{id}` (and `by-number`, `PATCH {id}`, the read-back of `purchase-invoice/from-receipts`) returns the
+  KSeF number in `ksefStatus.ksefNumber`. It was always null: the mapper read `Dokument.NumerKSeF`, which does not exist in
+  the SDK. That mapper is gone; none of the members it read exist, so no other field of `ksefStatus` changes.
+- The number comes from where SDK 63.0.0.9652 takes it itself: the linked e-document (`DokumentyElektroniczne`), the one
+  linked by hand, the number typed on a purchase document (`NumerKSeFDokumentu`, never set on an FS), and last the data of
+  a deleted e-document. One SQL query per document. Without a number it stays null, and without a number and a status
+  `ksefStatus` stays null.
+### Added (2026-12-22) - VAT amount of a split payment on BP and BW (COD-5473)
+- `POST /api/payments/bank/bp|bw` take `vatAmount`, greater than 0 and less than `amount`, and store it in
+  `OperacjaBankowa.KwotaVAT`. Nexo makes the operation a split payment when that is the contractor's default kind of
+  receipt or disbursement, and refused every such BP and BW ("Kwota VAT musi być większa od zera"), as the bridge could
+  not send the amount. `vatAmount` on any other operation, on a KP or on a KW is a 400.
+- A split payment without `vatAmount` is a 400 with `code: "vat_amount_required"` (new `ApiResponse.code`, absent when
+  there is none), in a dry run and in a save. The bridge decides by the operation's kind (`JestPodzielonaPlatnoscia`), the
+  condition of Nexo's own check (`OperacjaBankowaBO.WalidujKwoteVAT`), not by Nexo's message.
+- **Changed for one case:** a BW that is a split payment, sent without `vatAmount` while the VAT account has a positive
+  balance, was saved with a VAT amount Nexo made up, min(amount, that balance) (`AktualizujKwoteVAT`). It is now refused
+  with the same code. Every other request without `vatAmount` works and answers as before.
+- `vatAmount` in the answer of a save and of a dry run, in `GET /api/payments/bank` and `/bank/{id}`; absent when Nexo
+  holds none. `GET /api/documents/capabilities` → `bankSettlementOptions` lists it.
+- Nexo adds two linked transfers for the VAT amount when it saves a split payment, unless the company's bank parameters
+  turn them off (`TworzOperacjeBankowaNaWartoscVATDlaPP`), as in Subiekt. The bridge neither stops nor reports them.
+### Security (2026-12-22) - cost corrections and lot swaps only for a key of the whole company (COD-5329)
+- `POST /api/inventory/cost-correction` never looked at the API key's branches: a key limited to some of them read the
+  numbers and amounts of every branch's documents (`documentNumber` since #138) and, with `apply`, changed their
+  warehouse cost. The dry run and the save now need a key without branches or one granted every unit Nexo lists
+  (`RequestBranch.CoversCompany`, as `POST /api/payments/bank/{id}/settlements`). Another key gets 403 naming the
+  branches it lacks, before the request is checked and before anything is calculated. When the units cannot be read, a
+  key with branches gets 403 too, without the exception's text.
+- `POST /api/inventory/lot-swap` and `POST /api/inventory/lot-swap/returned-reissue` follow the same rule: they move the
+  issue of any branch's document to any branch's delivery and take KK corrections out, and answer with the return's
+  document number, KK numbers and document ids.
+- A key without branches works as before, with no extra query. A branch added in Nexo and not granted makes a key
+  limited: add it to the key's `AllowedBranches`.
 ### Fixed (2026-12-22) - stock, reserved and available counted once (COD-5215)
 **Contract change** in `GET /api/warehouses/stock/{symbol}`, `GET /api/inventory/stock` (and `stock/low`),
 `GET /api/inventory/stock/product/{id}`, `GET /api/inventory/summary` and `GET /api/inventory/valuation`.

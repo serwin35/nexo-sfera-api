@@ -122,6 +122,24 @@ public static class RequestBranch
     }
 
     /// <summary>
+    /// Null when a key granted <paramref name="granted"/> acts for the whole company (<see cref="CoversCompany"/>);
+    /// otherwise the refusal (403): <paramref name="why"/> only such a key may do it, the branches the key has, and the
+    /// ones it lacks or that the company's could not be read (<paramref name="companyUnits"/> null or empty).
+    /// </summary>
+    public static string? CompanyWideRefusal(
+        string why,
+        IReadOnlyCollection<string> granted,
+        IReadOnlyCollection<string?>? companyUnits)
+    {
+        if (CoversCompany(granted, companyUnits, out var missing)) return null;
+
+        var reason = missing.Count > 0
+            ? $"it is not granted {string.Join(", ", missing)}"
+            : "the company's branches could not be read";
+        return $"{why}; this API key is limited to {string.Join(", ", granted)} and {reason}.";
+    }
+
+    /// <summary>
     /// The branches a key may name: its <paramref name="defaultBranch"/>, then <paramref name="configured"/>
     /// (<c>AllowedBranches</c>) in order, blanks and repeats left out. Exact symbols, as Nexo looks them up.
     /// </summary>

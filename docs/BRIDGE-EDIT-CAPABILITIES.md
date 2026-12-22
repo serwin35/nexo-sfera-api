@@ -116,7 +116,7 @@ number *contained* the one asked for (`FS 2024/07/7` could answer `FS 2024/07/77
 | `POST /api/orders/supplier`, `POST /api/orders/offers` | ZD, commercial offer | dynamic |
 | `POST /api/offers`, `POST {id}/accept`, `POST {id}/close` | Offers (OE) | dynamic |
 | `POST /api/assembly/assemble` (alias `montaz`), `disassemble` (alias `demontaz`), `from-order-line`, `realize`, `DELETE {id}` | ZPM/ZPR | mixed |
-| `POST /api/inventory/lot-swap`, `lot-swap/returned-reissue`, `cost-correction` | Delivery swaps and KK, behind `Inventory:LotSwapEnabled` | yes |
+| `POST /api/inventory/lot-swap`, `lot-swap/returned-reissue`, `cost-correction` | Delivery swaps and KK, behind `Inventory:LotSwapEnabled`; only for a key of the whole company (403 otherwise, dry run included) | yes |
 
 ### 1.6 Payments and KSeF
 
@@ -127,6 +127,7 @@ number *contained* the one asked for (`FS 2024/07/7` could answer `FS 2024/07/77
 | `POST /api/ksef/generate/{documentId}`, `generate/batch`, `send/{electronicDocumentId}`, `send/batch` | e-invoices to KSeF | mixed |
 | `POST /api/ksef/status/check`, `status/check/batch`, `upo/download`, `receive`, `receive/{ksefNumber}` | KSeF status, UPO, receiving | mixed |
 | `POST /api/ksef/inbox/{id}/import`, `inbox/import-pending` | FZ/KFZ from received e-invoices | mixed |
+| `POST /api/ksef/inbox/{id}/link` | Links a received e-invoice to the FZ/KFZ that already holds it (Nexo's manual link, `Powiaz`), behind `Ksef:InboxLinkEnabled`; dry run, `validateOnly`, `apply` | yes |
 
 ### 1.7 Infrastructure
 

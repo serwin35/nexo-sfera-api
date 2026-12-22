@@ -8,7 +8,7 @@ namespace NexoSferaApi.Filters;
 /// <summary>
 /// Marks a write action whose every answer states <c>saved</c> (<see cref="ApiResponse{T}.Saved"/>): <c>POST</c> and
 /// <c>PUT /api/customers</c>, <c>PUT /api/documents/{id}/party</c>, <c>POST /api/documents/{id}/cancel</c>,
-/// <c>DELETE /api/documents/{id}</c> and <c>POST /api/warehouse-documents/mm</c>. A request ASP.NET refuses before the action runs (a DataAnnotations limit, a JSON value of
+/// <c>DELETE /api/documents/{id}</c>, <c>POST /api/warehouse-documents/mm</c> and <c>POST /api/ksef/inbox/{id}/link</c>. A request ASP.NET refuses before the action runs (a DataAnnotations limit, a JSON value of
 /// the wrong type, an unreadable body) is answered by <see cref="InvalidModelResponse"/> as the action's own 400:
 /// <see cref="ApiResponse{T}"/> with <c>saved: false</c> and one message per problem, not the framework's
 /// <c>ValidationProblemDetails</c> without <c>saved</c>.
