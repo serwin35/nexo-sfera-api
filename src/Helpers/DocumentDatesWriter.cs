@@ -176,7 +176,8 @@ public static class DocumentDatesWriter
         {
             // Znajdz locks the document; another user editing it refuses here.
             logger.LogWarning(ex, "[DocumentDates] Nexo did not open document {Id} for editing", id);
-            return Refused($"{name} was not changed", new List<string> { $"{name}: Nexo did not open it for editing: {ex.Message}" }, result);
+            return Refused($"{name} was not changed", new List<string> { $"{name}: Nexo did not open it for editing: " +
+                SdkRejection.Text(ex, logger, $"[DocumentDates] Opening document {id} for editing") }, result);
         }
 
         if (document == null)
@@ -220,7 +221,7 @@ public static class DocumentDatesWriter
                 // Dates first: Nexo moves the invoice to another counter (or not) as they change. A stated number is
                 // reserved only once the invoice is already in another counter, so ZarezerwujNumer can only release Nexo's
                 // new reservation, never the saved number.
-                ApplyDates(document, request, errors);
+                ApplyDates(document, request, errors, logger);
                 if (request.Number is int stated && errors.Count == 0)
                 {
                     if (Rules.CheckBeforeReserve(request, numberingDate, before, Read(document)) is { } notReserved)
@@ -229,11 +230,11 @@ public static class DocumentDatesWriter
                     }
                     else
                     {
-                        Reserve(numbered, stated, errors);
+                        Reserve(numbered, stated, errors, logger);
                     }
                 }
 
-                ApplyDueDate(document, request, errors);
+                ApplyDueDate(document, request, errors, logger);
 
                 planned = Read(document);
                 if (planned.DueDate?.Date != before.DueDate?.Date)
@@ -311,14 +312,14 @@ public static class DocumentDatesWriter
                 {
                     // Not retried and the number not given back: a fiscal write whose outcome is unknown.
                     saveThrew = true;
-                    logger.LogError(ex, "[DocumentDates] Zapisz() threw for document {Id} ({Before} -> {After})", id, before.Number, planned.Number);
                     var failed = new Outcome
                     {
                         Status = Status.SaveFailed,
                         Message = $"Saving {name} failed; read GET /api/documents/{id} before trying again",
                         Result = result,
                     };
-                    failed.Errors.Add("Zapisz() threw; the details are in the bridge log.");
+                    failed.Errors.Add("Zapisz() threw: " +
+                        ServerError.Logged(logger, ex, $"[DocumentDates] Zapisz() threw for document {id} ({before.Number} -> {planned.Number})"));
                     return failed;
                 }
 
@@ -350,16 +351,16 @@ public static class DocumentDatesWriter
     /// Sets the requested dates on the business object's copy, receipt date first (Nexo renumbers on it). A value Nexo
     /// rejects is a refusal in <paramref name="errors"/>.
     /// </summary>
-    private static void ApplyDates(IDokumentZakupu document, DocumentDatesRequest request, List<string> errors)
+    private static void ApplyDates(IDokumentZakupu document, DocumentDatesRequest request, List<string> errors, ILogger logger)
     {
         var data = document.Dane;
-        Set(errors, Rules.EntryField, request.EntryDate, () => data.DataWprowadzenia, d => data.DataWprowadzenia = d);
-        Set(errors, Rules.IssueField, request.IssueDate, () => data.DataWydaniaWystawienia, d => data.DataWydaniaWystawienia = d);
-        Set(errors, Rules.SaleField, request.SaleDate, () => data.DataSprzedazy, d => data.DataSprzedazy = d);
+        Set(errors, Rules.EntryField, request.EntryDate, () => data.DataWprowadzenia, d => data.DataWprowadzenia = d, logger);
+        Set(errors, Rules.IssueField, request.IssueDate, () => data.DataWydaniaWystawienia, d => data.DataWydaniaWystawienia = d, logger);
+        Set(errors, Rules.SaleField, request.SaleDate, () => data.DataSprzedazy, d => data.DataSprzedazy = d, logger);
     }
 
     /// <summary>The due date of the single payment, set after the dates: Nexo may move a due date that follows them.</summary>
-    private static void ApplyDueDate(IDokumentZakupu document, DocumentDatesRequest request, List<string> errors)
+    private static void ApplyDueDate(IDokumentZakupu document, DocumentDatesRequest request, List<string> errors, ILogger logger)
     {
         var data = document.Dane;
         if (request.DueDate is DateTime due && errors.Count == 0)
@@ -371,11 +372,12 @@ public static class DocumentDatesWriter
                 return;
             }
 
-            Set(errors, Rules.DueField, due, () => payments[0].Termin, d => payments[0].Termin = d);
+            Set(errors, Rules.DueField, due, () => payments[0].Termin, d => payments[0].Termin = d, logger);
         }
     }
 
-    private static void Set(List<string> errors, string field, DateTime? requested, Func<DateTime?> read, Action<DateTime> write)
+    private static void Set(
+        List<string> errors, string field, DateTime? requested, Func<DateTime?> read, Action<DateTime> write, ILogger logger)
     {
         if (requested is not DateTime value || read()?.Date == value.Date)
         {
@@ -389,7 +391,8 @@ public static class DocumentDatesWriter
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             // A rule refusing the value throws from the setter (e.g. "Pole jest tylko do odczytu").
-            errors.Add($"{field}: Nexo rejected {Rules.Day(value)} ({ex.Message}); nothing was saved.");
+            errors.Add($"{field}: Nexo rejected {Rules.Day(value)} (" +
+                SdkRejection.Text(ex, logger, $"[DocumentDates] Setting {field}") + "); nothing was saved.");
         }
     }
 
@@ -397,7 +400,7 @@ public static class DocumentDatesWriter
     /// Reserves <paramref name="number"/> in the series the corrected date gave the invoice. The series must allow manual
     /// numbers, the reservation must not throw or warn; the result is checked by <see cref="Rules.CheckPlanned"/>.
     /// </summary>
-    private static void Reserve(IObiektNumerowany numbered, int number, List<string> errors)
+    private static void Reserve(IObiektNumerowany numbered, int number, List<string> errors, ILogger logger)
     {
         bool manual;
         try
@@ -406,7 +409,8 @@ public static class DocumentDatesWriter
         }
         catch (Exception ex)
         {
-            errors.Add($"number {number}: the numbering of the series could not be read ({ex.Message}); nothing was saved.");
+            errors.Add($"number {number}: the numbering of the series could not be read (" +
+                ServerError.Logged(logger, ex, "[DocumentDates] Reading the numbering of the series") + "); nothing was saved.");
             return;
         }
 
@@ -424,12 +428,13 @@ public static class DocumentDatesWriter
         catch (NumeracjaException ex)
         {
             // A numbering refusal from Nexo (for example a taken number); its message is for the user.
-            errors.Add($"number {number}: Nexo refused the number: {ex.Message}");
+            errors.Add($"number {number}: Nexo refused the number: {SdkRejection.Text(ex)}");
             return;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            errors.Add($"number {number}: the number could not be reserved ({ex.Message}); nothing was saved.");
+            errors.Add($"number {number}: the number could not be reserved (" +
+                SdkRejection.Text(ex, logger, $"[DocumentDates] Reserving number {number}") + "); nothing was saved.");
             return;
         }
 
@@ -504,9 +509,8 @@ public static class DocumentDatesWriter
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "[DocumentDates] Could not read back document {Id} after the save", id);
             var unread = new Outcome { Status = Status.NotKept, Message = $"{name}: saved; reading it back failed", Result = result };
-            unread.Errors.Add(Rules.ReadBackFailed(id, ex.Message));
+            unread.Errors.Add(Rules.ReadBackFailed(id, ServerError.Logged(logger, ex, $"[DocumentDates] Reading back document {id} after the save")));
             result.NotKept.AddRange(unread.Errors);
             return unread;
         }

@@ -114,7 +114,8 @@ public static class DocumentReservations
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             logger.LogWarning(ex, "[reservations] Nexo did not open {Name} for editing", name);
-            result.Refusals.Add($"{name}: Nexo did not open it for editing: {ex.Message}");
+            result.Refusals.Add($"{name}: Nexo did not open it for editing: " +
+                SdkRejection.Text(ex, logger, $"[reservations] Opening {name} for editing"));
             return result;
         }
 
@@ -133,7 +134,7 @@ public static class DocumentReservations
         }
         else
         {
-            ChangeLines(businessObject, copy, wanted, release, name, result, changedLineIds);
+            ChangeLines(businessObject, copy, wanted, release, name, result, changedLineIds, logger);
         }
 
         if (result.Lines.Count == 0 && result.Refusals.Count == 0)
@@ -166,7 +167,7 @@ public static class DocumentReservations
             // The outcome is unknown: the caller gets statusBefore and linesBefore to read the document and to restore it.
             logger.LogError(ex, "[reservations] {Name}: Zapisz() threw", name);
             result.SaveFailed = true;
-            result.Errors.Add($"Zapisz() threw: {ex.Message}");
+            result.Errors.Add($"Zapisz() threw: {SdkRejection.Text(ex, logger, $"[reservations] Saving {name}")}");
             return result;
         }
 
@@ -214,7 +215,8 @@ public static class DocumentReservations
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             logger.LogWarning(ex, "[reservations] Nexo refused status {Status} for {Name}", target.Id, name);
-            result.Refusals.Add($"{name}: Nexo refused status {target.Id} {target.Name}: {ex.Message}");
+            result.Refusals.Add($"{name}: Nexo refused status {target.Id} {target.Name}: " +
+                SdkRejection.Text(ex, logger, $"[reservations] Setting status {target.Id} on {name}"));
             result.Refusals.AddRange(SdkErrors.Of(businessObject));
             return;
         }
@@ -237,7 +239,7 @@ public static class DocumentReservations
     /// <summary>Releases or restores the chosen lines one by one; refusals go to <paramref name="result"/>.</summary>
     private static void ChangeLines(
         object businessObject, Dokument copy, IReadOnlySet<string> wanted, bool release, string name,
-        ReservationChangeDto result, List<int> changedLineIds)
+        ReservationChangeDto result, List<int> changedLineIds, ILogger logger)
     {
         if (businessObject is not IDokumentRezerwujacy reserving)
         {
@@ -270,7 +272,8 @@ public static class DocumentReservations
             }
             catch (Exception ex)
             {
-                result.Refusals.Add($"LP {position.LP} {symbol}: {ex.Message}");
+                result.Refusals.Add($"LP {position.LP} {symbol}: " +
+                    SdkRejection.Text(ex, logger, $"[reservations] {name}: changing line {position.LP}"));
             }
         }
 

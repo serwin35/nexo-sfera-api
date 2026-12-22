@@ -6,7 +6,7 @@ using NexoSferaApi.Services;
 namespace NexoSferaApi.Mcp.Tools;
 
 [McpServerToolType]
-public class InventoryTools(ISferaService sferaService, ILogger<InventoryTools> logger)
+public class InventoryTools(ISferaService sferaService, ILogger<InventoryTools> logger, IHttpContextAccessor httpContextAccessor)
 {
     [McpServerTool, Description("Get stock levels across warehouses with optional filters. Shows quantity, reserved, and available amounts per product.")]
     public async Task<string> GetStockLevels(
@@ -76,8 +76,7 @@ public class InventoryTools(ISferaService sferaService, ILogger<InventoryTools> 
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "MCP GetStockLevels error");
-            return McpToolHelper.Error("Failed to get stock levels", ex.Message);
+            return ServerError.Mcp(httpContextAccessor, logger, ex, "Failed to get stock levels");
         }
     }
 
@@ -156,8 +155,7 @@ public class InventoryTools(ISferaService sferaService, ILogger<InventoryTools> 
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "MCP GetWarehouseDocuments error");
-            return McpToolHelper.Error("Failed to get warehouse documents", ex.Message);
+            return ServerError.Mcp(httpContextAccessor, logger, ex, "Failed to get warehouse documents");
         }
     }
 }

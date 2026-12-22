@@ -225,8 +225,8 @@ public static class NexoSdkSynchronizer
         catch (Exception ex)
         {
             result.Status = SdkSyncStatus.Failed;
-            result.Message = $"SDK sync failed: {ex.Message}";
-            result.Errors.Add(ex.ToString());
+            result.Message = "SDK sync failed; see the bridge log";
+            result.Errors.Add(ex.GetType().Name);
             logger?.LogError(ex, "[SDK Sync] Unexpected error during SDK synchronization");
         }
 
@@ -546,7 +546,7 @@ public static class NexoSdkSynchronizer
         }
         catch (Exception ex)
         {
-            result.Errors.Add($"Fallback download failed: {ex.Message}");
+            result.Errors.Add($"Fallback download failed: {ex.GetType().Name}");
             logger?.LogError(ex, "[SDK Sync] Failed to download SDK package from fallback URL");
             return false;
         }
@@ -695,13 +695,13 @@ public static class NexoSdkSynchronizer
             catch (IOException ex) when (ex.Message.Contains("being used by another process", StringComparison.OrdinalIgnoreCase))
             {
                 result.FilesFailed++;
-                result.Errors.Add($"Locked: {fileName} - {ex.Message}");
+                result.Errors.Add($"Locked: {fileName}");
                 logger?.LogWarning("[SDK Sync] Skipping locked file: {File}", fileName);
             }
             catch (Exception ex)
             {
                 result.FilesFailed++;
-                result.Errors.Add($"Failed: {fileName} - {ex.Message}");
+                result.Errors.Add($"Failed: {fileName} - {ex.GetType().Name}");
                 logger?.LogWarning(ex, "[SDK Sync] Failed to copy: {File}", fileName);
             }
         }
@@ -809,7 +809,7 @@ public static class NexoSdkSynchronizer
     /// <summary>
     /// Performs a live version check comparing current SDK DLLs with the deployment.
     /// </summary>
-    public static SdkSyncResult CheckVersions(string? configuredInstallPath, string runtimeDir)
+    public static SdkSyncResult CheckVersions(string? configuredInstallPath, string runtimeDir, ILogger? logger = null)
     {
         var result = new SdkSyncResult();
 
@@ -867,8 +867,9 @@ public static class NexoSdkSynchronizer
         catch (Exception ex)
         {
             result.Status = SdkSyncStatus.Failed;
-            result.Message = $"Version check failed: {ex.Message}";
-            result.Errors.Add(ex.ToString());
+            result.Message = "Version check failed; see the bridge log";
+            result.Errors.Add(ex.GetType().Name);
+            logger?.LogError(ex, "[SDK Sync] Version check failed");
         }
 
         return result;

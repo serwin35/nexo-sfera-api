@@ -30,7 +30,7 @@ public static class ReceiptLineProduct
     public sealed record LineState(int Id, string? Symbol, decimal Quantity, decimal PriceNet, decimal ValueNet, decimal ValueGross);
 
     /// <summary>A line of an external receipt (PZ).</summary>
-    public static ReceiptLineProductDto Replace(Uchwyt sfera, int id, ReceiptLineProductRequest request)
+    public static ReceiptLineProductDto Replace(Uchwyt sfera, int id, ReceiptLineProductRequest request, ILogger logger)
     {
         var result = NewResult(id, request);
         if (result.Refusals.Count > 0)
@@ -52,7 +52,7 @@ public static class ReceiptLineProduct
         }
         catch (Exception ex)
         {
-            result.Refusals.Add($"Nexo will not open the receipt for editing: {ex.Message} " +
+            result.Refusals.Add($"Nexo will not open the receipt for editing: {SdkRejection.Text(ex, logger, $"Opening receipt {id} for editing")} " +
                 "A PZ linked to a purchase invoice is corrected on that invoice (POST /api/documents/{id}/line-product).");
             return result;
         }
@@ -64,7 +64,8 @@ public static class ReceiptLineProduct
     }
 
     /// <summary>A line of a purchase invoice (FZ); Nexo carries the change to its linked PZ.</summary>
-    public static ReceiptLineProductDto ReplaceOnPurchaseInvoice(Uchwyt sfera, int id, ReceiptLineProductRequest request)
+    public static ReceiptLineProductDto ReplaceOnPurchaseInvoice(
+        Uchwyt sfera, int id, ReceiptLineProductRequest request, ILogger logger)
     {
         var result = NewResult(id, request);
         if (result.Refusals.Count > 0)
@@ -86,7 +87,8 @@ public static class ReceiptLineProduct
         }
         catch (Exception ex)
         {
-            result.Refusals.Add($"Nexo will not open the purchase invoice for editing: {ex.Message}");
+            result.Refusals.Add($"Nexo will not open the purchase invoice for editing: " +
+                SdkRejection.Text(ex, logger, $"Opening purchase invoice {id} for editing"));
             return result;
         }
 

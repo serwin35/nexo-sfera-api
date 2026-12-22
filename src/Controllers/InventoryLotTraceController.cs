@@ -706,7 +706,7 @@ public class InventoryLotSwapController : ControllerBase
                         }
                     }
 
-                    throw new InvalidOperationException($"Step '{step}' failed, nothing saved: {ex.Message}", ex);
+                    throw new InvalidOperationException($"Step '{step}' failed, nothing saved", ex);
                 }
 
                 _logger.LogWarning("RETURNED REISSUE saved: returned issues {Returned} now take receipt {Shared}, reissue {Reissue} takes return receipt {NewReturn}",

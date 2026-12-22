@@ -219,7 +219,8 @@ public static class DocumentRemovalWriter
         {
             // Znajdz locks the document; another user editing it, or Nexo's own edit rules, refuse here.
             logger.LogWarning(ex, "[DocumentRemoval] Nexo did not open document {Id}", id);
-            return Refused($"{name} was not {done}", new List<string> { $"{name}: Nexo did not open it: {ex.Message}" }, result);
+            return Refused($"{name} was not {done}", new List<string> { $"{name}: Nexo did not open it: " +
+                SdkRejection.Text(ex, logger, $"[DocumentRemoval] Opening document {id}") }, result);
         }
 
         if (opened == null)
@@ -273,7 +274,7 @@ public static class DocumentRemovalWriter
         ILogger logger)
     {
         var data = opened.Data;
-        var errors = PartyWriter.CopyLinks(data, name);
+        var errors = PartyWriter.CopyLinks(data, name, logger);
         errors.AddRange(CheckOpenedCopy(data, facts));
         errors.AddRange(changed);
 
@@ -305,7 +306,8 @@ public static class DocumentRemovalWriter
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             logger.LogWarning(ex, "[DocumentRemoval] Nexo refused cancel status {Status} for document {Id}", chosen.Id, facts.Id);
-            var refusal = new List<string> { $"{name}: Nexo refused the cancel status: {ex.Message}" };
+            var refusal = new List<string> { $"{name}: Nexo refused the cancel status: " +
+                SdkRejection.Text(ex, logger, $"[DocumentRemoval] Setting the cancel status of document {facts.Id}") };
             refusal.AddRange(SdkErrors.Of(opened.BusinessObject));
             return Applied.Refusal(Refused($"{name} was not cancelled", refusal, result));
         }
@@ -342,7 +344,8 @@ public static class DocumentRemovalWriter
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             notesBefore = null;
-            errors.Add($"{name}: its notes (Uwagi) could not be read on Nexo's copy ({ex.Message}); nothing was saved.");
+            errors.Add($"{name}: its notes (Uwagi) could not be read on Nexo's copy (" +
+                ServerError.Logged(logger, ex, $"[DocumentRemoval] Reading the notes of document {facts.Id}") + "); nothing was saved.");
         }
 
         if (Rules.CheckNotes(name, notesBefore, note) is { } notesError)
@@ -362,7 +365,8 @@ public static class DocumentRemovalWriter
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            var refusal = new List<string> { $"{name}: Nexo refused the cancel note in its notes (Uwagi): {ex.Message}" };
+            var refusal = new List<string> { $"{name}: Nexo refused the cancel note in its notes (Uwagi): " +
+                SdkRejection.Text(ex, logger, $"[DocumentRemoval] Writing the cancel note of document {facts.Id}") };
             refusal.AddRange(SdkErrors.Of(opened.BusinessObject));
             return Applied.Refusal(Refused($"{name} was not cancelled", refusal, result));
         }
@@ -383,7 +387,7 @@ public static class DocumentRemovalWriter
         DocumentRemovalAudit.Context audit,
         ILogger logger)
     {
-        var errors = PartyWriter.CopyLinks(opened.Data, name);
+        var errors = PartyWriter.CopyLinks(opened.Data, name, logger);
         errors.AddRange(CheckOpenedCopy(opened.Data, facts));
         errors.AddRange(changed);
         if (errors.Count > 0)
@@ -401,12 +405,12 @@ public static class DocumentRemovalWriter
         catch (InsERT.Mox.BusinessObjects.CannotDeleteEntityException ex)
         {
             canDelete = false;
-            reason = ex.Message;
+            reason = SdkRejection.Text(ex);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             canDelete = null;
-            reason = ex.Message;
+            reason = SdkRejection.Text(ex, logger, $"[DocumentRemoval] Asking whether document {facts.Id} can be deleted");
         }
 
         if (canDelete != true)
@@ -433,12 +437,14 @@ public static class DocumentRemovalWriter
         }
         catch (InsERT.Mox.BusinessObjects.CannotDeleteEntityException ex)
         {
-            return Applied.Refusal(Refused($"{name} was not deleted", new List<string> { $"{name}: Nexo does not delete it: {ex.Message}" }, result));
+            return Applied.Refusal(Refused($"{name} was not deleted", new List<string> { $"{name}: Nexo does not delete it: " +
+                SdkRejection.Text(ex) }, result));
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             logger.LogWarning(ex, "[DocumentRemoval] Delete() on the copy of document {Id} failed", facts.Id);
-            return Applied.Refusal(Refused($"{name} was not deleted", new List<string> { $"{name}: Nexo did not delete it: {ex.Message}" }, result));
+            return Applied.Refusal(Refused($"{name} was not deleted", new List<string> { $"{name}: Nexo did not delete it: " +
+                SdkRejection.Text(ex, logger, $"[DocumentRemoval] Deleting document {facts.Id}") }, result));
         }
 
         return Finish(opened, request, facts, result, name, Rules.Delete, null, null, audit, logger);
@@ -556,7 +562,6 @@ public static class DocumentRemovalWriter
         catch (Exception ex)
         {
             // Not retried: a fiscal write whose outcome is unknown.
-            logger.LogError(ex, "[DocumentRemoval] Zapisz() threw for document {Id} ({Operation})", facts.Id, operation);
             result.Saved = null;
             var failed = new Outcome
             {
@@ -564,7 +569,8 @@ public static class DocumentRemovalWriter
                 Message = $"Saving {name} failed; read GET /api/documents/{facts.Id} before trying again",
                 Result = result,
             };
-            failed.Errors.Add("Zapisz() threw; the details are in the bridge log.");
+            failed.Errors.Add("Zapisz() threw: " +
+                ServerError.Logged(logger, ex, $"[DocumentRemoval] Zapisz() threw for document {facts.Id} ({operation})"));
             AuditAfter(audit, DocumentRemovalAudit.SaveFailed, operation, facts, statusId, request, ex.Message, result, logger);
             return Applied.Refusal(failed);
         }
@@ -711,9 +717,8 @@ public static class DocumentRemovalWriter
 
     private static Outcome ReadBackFailed(int id, string name, Exception ex, DocumentRemovalDto result, ILogger logger)
     {
-        logger.LogError(ex, "[DocumentRemoval] Reading document {Id} back failed", id);
         var failed = new Outcome { Status = Status.NotKept, Message = $"{name} was saved, but reading it back failed", Result = result };
-        failed.Errors.Add(DocumentDatesRules.ReadBackFailed(id, ex.Message));
+        failed.Errors.Add(DocumentDatesRules.ReadBackFailed(id, ServerError.Logged(logger, ex, $"[DocumentRemoval] Reading document {id} back")));
         return failed;
     }
 

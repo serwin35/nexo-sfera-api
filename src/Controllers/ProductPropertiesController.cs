@@ -41,7 +41,7 @@ public class ProductPropertiesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error reading product properties");
-            return StatusCode(500, ApiResponse<object>.Error("Error reading product properties", ExceptionErrors(ex)));
+            return StatusCode(500, ApiResponse<object>.Error("Error reading product properties", ServerError.Details(HttpContext)));
         }
     }
 
@@ -78,7 +78,7 @@ public class ProductPropertiesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error adding a value to property {Id}", id);
-            return StatusCode(500, ApiResponse<object>.Error("Error adding the value", ExceptionErrors(ex)));
+            return StatusCode(500, ApiResponse<object>.Error("Error adding the value", ServerError.Details(HttpContext)));
         }
     }
 
@@ -118,7 +118,7 @@ public class ProductPropertiesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error setting {Property} on product {Id}", property, id);
-            return StatusCode(500, ApiResponse<object>.Error("Error setting the property", ExceptionErrors(ex)));
+            return StatusCode(500, ApiResponse<object>.Error("Error setting the property", ServerError.Details(HttpContext)));
         }
     }
 
@@ -173,7 +173,7 @@ public class ProductPropertiesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating variants from product {Id}", id);
-            return StatusCode(500, ApiResponse<object>.Error("Error creating the variants", ExceptionErrors(ex)));
+            return StatusCode(500, ApiResponse<object>.Error("Error creating the variants", ServerError.Details(HttpContext)));
         }
     }
 
@@ -193,7 +193,7 @@ public class ProductPropertiesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error reading product models");
-            return StatusCode(500, ApiResponse<object>.Error("Error reading product models", ExceptionErrors(ex)));
+            return StatusCode(500, ApiResponse<object>.Error("Error reading product models", ServerError.Details(HttpContext)));
         }
     }
 
@@ -215,7 +215,7 @@ public class ProductPropertiesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error reading product model {Id}", id);
-            return StatusCode(500, ApiResponse<object>.Error("Error reading the product model", ExceptionErrors(ex)));
+            return StatusCode(500, ApiResponse<object>.Error("Error reading the product model", ServerError.Details(HttpContext)));
         }
     }
 
@@ -262,16 +262,7 @@ public class ProductPropertiesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error moving product {Id} to model {Model}", id, request.ModelId);
-            return StatusCode(500, ApiResponse<object>.Error("Error moving the product", ExceptionErrors(ex)));
+            return StatusCode(500, ApiResponse<object>.Error("Error moving the product", ServerError.Details(HttpContext)));
         }
-    }
-
-    /// <summary>The exception and its root cause (EF wraps SDK errors), as the other controllers report a 500.</summary>
-    private static List<string> ExceptionErrors(Exception ex)
-    {
-        var errors = new List<string> { $"{ex.GetType().Name}: {ex.Message}" };
-        var root = ex.GetBaseException();
-        if (!ReferenceEquals(root, ex)) errors.Add($"{root.GetType().Name}: {root.Message}");
-        return errors;
     }
 }

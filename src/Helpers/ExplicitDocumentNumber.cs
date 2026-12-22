@@ -160,7 +160,7 @@ public sealed class ExplicitDocumentNumber : IDisposable
             // A numbering refusal from Nexo (for example a taken number); its message is for the user.
             _logger.LogWarning(ex, "[{Tag}] Nexo refused number {Number}", _tag, requested);
             TryRelease(numbered, number);
-            return $"{Field} {requested}: Nexo refused the number: {ex.Message}";
+            return $"{Field} {requested}: Nexo refused the number: {SdkRejection.Text(ex)}";
         }
         catch (Exception ex)
         {

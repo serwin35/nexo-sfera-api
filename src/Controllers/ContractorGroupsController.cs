@@ -869,7 +869,7 @@ public class ContractorGroupsController : ControllerBase
                     {
                         _logger.LogWarning(ex, "Adding contractor {ContractorId} to group {GroupId} failed", contractorId, id);
                         var failed = new ContractorGroupMembers.Change { ContractorId = contractorId, Status = ContractorGroupMembers.SaveFailed };
-                        failed.Errors.Add(ex.Message);
+                        failed.Errors.Add(SdkRejection.Text(ex, _logger, $"Adding contractor {contractorId} to group {id}"));
                         results.Add(failed);
                     }
                 }

@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using NexoSferaApi.Helpers;
 
 namespace NexoSferaApi.Services;
 
@@ -151,8 +152,7 @@ public class ProductSymbolService
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error analyzing sequence for prefix {Prefix}", prefix);
-            result.Error = ex.Message;
+            result.Error = ServerError.Logged(_logger, ex, $"Error analyzing sequence for prefix {prefix}");
         }
 
         return result;

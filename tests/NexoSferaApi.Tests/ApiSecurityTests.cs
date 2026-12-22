@@ -152,8 +152,7 @@ public sealed class ApiSecurityTests(NexoApiFactory factory) : IClassFixture<Nex
     {
         var middleware = new ErrorHandlingMiddleware(
             _ => throw new Exception("private SDK connection details"),
-            factory.Services.GetRequiredService<ILogger<ErrorHandlingMiddleware>>(),
-            factory.Services.GetRequiredService<IWebHostEnvironment>());
+            factory.Services.GetRequiredService<ILogger<ErrorHandlingMiddleware>>());
         var context = new DefaultHttpContext();
         context.Request.Path = "/api/diagnostics/services";
         context.Response.Body = new MemoryStream();

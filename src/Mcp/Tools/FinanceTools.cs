@@ -6,7 +6,7 @@ using NexoSferaApi.Services;
 namespace NexoSferaApi.Mcp.Tools;
 
 [McpServerToolType]
-public class FinanceTools(ISferaService sferaService, ILogger<FinanceTools> logger)
+public class FinanceTools(ISferaService sferaService, ILogger<FinanceTools> logger, IHttpContextAccessor httpContextAccessor)
 {
     [McpServerTool, Description("Get unpaid or overdue invoices. Shows remaining amounts and due dates.")]
     public async Task<string> GetUnpaidDocuments(
@@ -102,8 +102,7 @@ public class FinanceTools(ISferaService sferaService, ILogger<FinanceTools> logg
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "MCP GetUnpaidDocuments error");
-            return McpToolHelper.Error("Failed to get unpaid documents", ex.Message);
+            return ServerError.Mcp(httpContextAccessor, logger, ex, "Failed to get unpaid documents");
         }
     }
 
@@ -174,8 +173,7 @@ public class FinanceTools(ISferaService sferaService, ILogger<FinanceTools> logg
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "MCP GetSettlements error");
-            return McpToolHelper.Error("Failed to get settlements", ex.Message);
+            return ServerError.Mcp(httpContextAccessor, logger, ex, "Failed to get settlements");
         }
     }
 
@@ -256,8 +254,7 @@ public class FinanceTools(ISferaService sferaService, ILogger<FinanceTools> logg
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "MCP GetFinanceSummary error");
-            return McpToolHelper.Error("Failed to get financial summary", ex.Message);
+            return ServerError.Mcp(httpContextAccessor, logger, ex, "Failed to get financial summary");
         }
     }
 }

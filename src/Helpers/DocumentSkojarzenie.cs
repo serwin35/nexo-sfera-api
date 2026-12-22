@@ -23,7 +23,7 @@ namespace NexoSferaApi.Helpers;
 /// </remarks>
 public static class DocumentSkojarzenie
 {
-    public static SkojarzenieResultDto Associate(Uchwyt sfera, int mainId, SkojarzenieRequest request)
+    public static SkojarzenieResultDto Associate(Uchwyt sfera, int mainId, SkojarzenieRequest request, ILogger logger)
     {
         var result = new SkojarzenieResultDto { MainDocumentId = mainId, AssociatedDocumentId = request.DocumentId };
         var main = sfera.Dokumenty().Dane.Wszystkie().FirstOrDefault(d => d.Id == mainId);
@@ -60,7 +60,7 @@ public static class DocumentSkojarzenie
             }
             catch (Exception ex)
             {
-                result.Errors.Add($"Zapisz() threw: {ex.Message}");
+                result.Errors.Add($"Zapisz() threw: {SdkRejection.Text(ex, logger, $"[Skojarzenie] Saving {mainId} -> {request.DocumentId}")}");
             }
 
             if (!saved)
@@ -124,14 +124,15 @@ public static class DocumentSkojarzenie
     /// outside them), then <see cref="Associate"/> with <c>apply</c>, which saves a <c>Skojarzenie</c> and reads it back.
     /// Must run on the SDK thread.
     /// </summary>
-    public static LegacyAssociation AssociateLegacy(Uchwyt sfera, int id, int targetId, IReadOnlyCollection<string> grantedBranches)
+    public static LegacyAssociation AssociateLegacy(
+        Uchwyt sfera, int id, int targetId, IReadOnlyCollection<string> grantedBranches, ILogger logger)
     {
         if (Inaccessible(sfera, grantedBranches, id, targetId) is { } notFound)
         {
             return new LegacyAssociation(notFound, null, string.Empty, string.Empty);
         }
 
-        var outcome = Associate(sfera, id, new SkojarzenieRequest { DocumentId = targetId, Apply = true });
+        var outcome = Associate(sfera, id, new SkojarzenieRequest { DocumentId = targetId, Apply = true }, logger);
         return new LegacyAssociation(null, outcome, BareNumber(sfera, id), BareNumber(sfera, targetId));
     }
 
@@ -201,7 +202,7 @@ public static class DocumentSkojarzenie
     /// A link Nexo keeps itself (<c>DokumentyPowiazane</c>, <c>DokumentyRealizujace</c>) is refused: it is part of how the
     /// documents were created, not something the bridge removes. Must run on the SDK thread.
     /// </summary>
-    public static Removal Remove(Uchwyt sfera, int id, int targetId, IReadOnlyCollection<string> grantedBranches)
+    public static Removal Remove(Uchwyt sfera, int id, int targetId, IReadOnlyCollection<string> grantedBranches, ILogger logger)
     {
         if (Inaccessible(sfera, grantedBranches, id, targetId) is { } notFound)
         {
@@ -235,7 +236,8 @@ public static class DocumentSkojarzenie
             }
             catch (Exception ex)
             {
-                errors.Add($"Association {association.Id}: Usun() threw: {ex.Message}");
+                errors.Add($"Association {association.Id}: Usun() threw: " +
+                    SdkRejection.Text(ex, logger, $"[Skojarzenie] Deleting association {association.Id}"));
             }
 
             if (!deleted)

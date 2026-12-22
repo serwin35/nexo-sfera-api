@@ -172,7 +172,7 @@ public static class VariantCreator
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or NotSupportedException)
             {
                 result.Status = Failed;
-                result.Errors.Add($"Nexo rejected the variant ({ex.Message}).");
+                result.Errors.Add($"Nexo rejected the variant ({SdkRejection.Text(ex)}).");
                 break;
             }
         }

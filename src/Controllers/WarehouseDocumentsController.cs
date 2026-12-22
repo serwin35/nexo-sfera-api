@@ -323,7 +323,7 @@ public class WarehouseDocumentsController : ControllerBase
         try
         {
             result = await _sferaService.ExecuteWithLockAsync(() =>
-                ReceiptLineProduct.Replace(_sferaService.GetSfera(), id, request));
+                ReceiptLineProduct.Replace(_sferaService.GetSfera(), id, request, _logger));
         }
         catch (Exception ex)
         {
@@ -381,7 +381,7 @@ public class WarehouseDocumentsController : ControllerBase
         try
         {
             result = await _sferaService.ExecuteWithLockAsync(() =>
-                ReceiptLinePrice.Change(_sferaService.GetSfera(), id, request, grantedBranches));
+                ReceiptLinePrice.Change(_sferaService.GetSfera(), id, request, grantedBranches, _logger));
         }
         catch (Exception ex)
         {
@@ -721,7 +721,7 @@ public class WarehouseDocumentsController : ControllerBase
                             "PZ creation failed due to EF6 TransakcjaVAT error. " +
                             "This is caused by SDK/database version mismatch (column WystepowanieFakturKsef). " +
                             "Ensure SDK v59 DLLs are deployed and application was restarted.",
-                            new List<string> { createEx.Message });
+                            new List<string> { ServerError.Logged(_logger, createEx, "[PZ] Creating the document") });
                     }
 
                     // If configuration-based creation fails with different error, try standard method
@@ -746,7 +746,7 @@ public class WarehouseDocumentsController : ControllerBase
                                 "PZ creation failed due to EF6 TransakcjaVAT error. " +
                                 "This is caused by SDK/database version mismatch. " +
                                 "Ensure SDK v59 DLLs are deployed and application was restarted.",
-                                new List<string> { fallbackEx.Message });
+                                new List<string> { ServerError.Logged(_logger, fallbackEx, "[PZ] Creating the document the standard way") });
                         }
 
                         throw; // Re-throw for outer handler
@@ -1876,7 +1876,7 @@ public class WarehouseDocumentsController : ControllerBase
         try
         {
             var result = await _sferaService.ExecuteWithLockAsync(() =>
-                DocumentSkojarzenie.AssociateLegacy(_sferaService.GetSfera(), id, targetDocumentId, grantedBranches));
+                DocumentSkojarzenie.AssociateLegacy(_sferaService.GetSfera(), id, targetDocumentId, grantedBranches, _logger));
             return DocumentSkojarzenie.LegacyAnswer(id, targetDocumentId, result, _logger);
         }
         catch (Exception ex)
@@ -1943,7 +1943,8 @@ public class WarehouseDocumentsController : ControllerBase
             {
                 // Nexo's refusal (e.g. NieUdaloSieUstawicPodmiotuException for an inactive or blocked card) refuses the
                 // document; the bridge no longer assigns Dane.Podmiot past it.
-                var refused = CustomerNipRules.RefusedOnDocumentMessage("contractorNIP", contractor.Id, ex.Message);
+                var refused = CustomerNipRules.RefusedOnDocumentMessage("contractorNIP", contractor.Id,
+                    SdkRejection.Text(ex, _logger, $"[WZ] Setting contractor {contractor.Id}"));
                 _logger.LogWarning(ex, "[WZ] {Refusal}", refused);
                 return refused;
             }
@@ -2059,7 +2060,8 @@ public class WarehouseDocumentsController : ControllerBase
             {
                 // Nexo's refusal (e.g. NieUdaloSieUstawicPodmiotuException for an inactive or blocked card) refuses the
                 // document; the bridge no longer assigns Dane.Podmiot past it.
-                var refused = CustomerNipRules.RefusedOnDocumentMessage("contractorNIP", contractor.Id, ex.Message);
+                var refused = CustomerNipRules.RefusedOnDocumentMessage("contractorNIP", contractor.Id,
+                    SdkRejection.Text(ex, _logger, $"[PZ] Setting contractor {contractor.Id}"));
                 _logger.LogWarning(ex, "[PZ] {Refusal}", refused);
                 return refused;
             }
@@ -2314,7 +2316,7 @@ public class WarehouseDocumentsController : ControllerBase
                             $"Nexo did not add the line in unit '{item.Unit}'; the bridge log has its message"));
                         continue;
                     }
-                    throw new InvalidOperationException($"Cannot add {searchKey} in unit '{item.Unit}': {exU.Message}", exU);
+                    throw new InvalidOperationException($"Cannot add {searchKey} in unit '{item.Unit}'", exU);
                 }
             }
             // Pattern 0 (SDK Pattern): Dodaj(symbol) - simplest SDK pattern from examples
@@ -3183,8 +3185,7 @@ public class WarehouseDocumentsController : ControllerBase
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Could not retrieve error details");
-            errors.Add($"Could not retrieve error details: {ex.Message}");
+            errors.Add($"Could not retrieve error details: {ServerError.Logged(_logger, ex, "Reading the errors of the business object")}");
         }
         return errors;
     }

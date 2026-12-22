@@ -974,7 +974,7 @@ public class SferaService : ISferaService, IDisposable
             _logger.LogError(ex, "Failed to switch the {Part} context to {Symbol} on database {Database}; the request was not run",
                 part, symbol, _settings.Database);
             throw new InvalidOperationException(
-                $"Could not switch the Nexo {part} to '{symbol}' for this API key: {ex.Message} The request was not run.", ex);
+                $"Could not switch the Nexo {part} to '{symbol}' for this API key. The request was not run.", ex);
         }
     }
 

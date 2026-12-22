@@ -462,7 +462,7 @@ public sealed class DocumentPartyRulesTests
         var code = File.ReadAllText(path);
         Assert.Contains("var links = ReadLinks(sfera, id);", code);
         Assert.Contains("LinkCount = links?.Count ?? 0,", code);
-        Assert.Contains("errors.AddRange(CopyLinks(data, name));", code);
+        Assert.Contains("errors.AddRange(CopyLinks(data, name, logger));", code);
     }
 
     [Fact]
@@ -1029,7 +1029,7 @@ public sealed class DocumentPartyRulesTests
         // again on Nexo's copy; an unreadable MoznaZapisac refuses; discarding the copy never hides a save.
         Assert.DoesNotContain("DocumentLinks.Read(", code);
         Assert.Contains("d.DokumentPowiazany", code);
-        Assert.Contains("CopyLinks(data, name)", code);
+        Assert.Contains("CopyLinks(data, name, logger)", code);
         Assert.Contains("canSave == null", code);
         Assert.Matches(new Regex(@"finally\s*\{[^}]*Discard\(opened, id, logger\);", RegexOptions.Singleline), code);
 

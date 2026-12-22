@@ -546,7 +546,7 @@ public static class BankSettlementWriter
             {
                 // Rozlicz's own refusals (RozliczenieRozrachunekWieloratowy, RozliczenieRozrachunkowWRoznychWalutach, ...).
                 logger.LogWarning(ex, "[{Tag}] Nexo refused to settle document {DocumentId}", tag, documentId);
-                errors.Add($"documentId {documentId}: Nexo refused the settlement: {ex.Message}");
+                errors.Add($"documentId {documentId}: Nexo refused the settlement: {SdkRejection.Text(ex)}");
             }
         }
 

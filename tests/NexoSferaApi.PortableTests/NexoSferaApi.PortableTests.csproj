@@ -35,6 +35,7 @@
     <Compile Include="../../src/Middleware/ErrorHandlingMiddleware.cs" Link="Linked/ErrorHandlingMiddleware.cs" />
     <Compile Include="../../src/Models/Responses/ApiResponse.cs" Link="Linked/ApiResponse.cs" />
     <Compile Include="../../src/Mcp/McpToolHelper.cs" Link="Linked/McpToolHelper.cs" />
+    <Compile Include="../../src/Configuration/ErrorIdLogging.cs" Link="Linked/ErrorIdLogging.cs" />
     <Compile Include="../../src/Helpers/ServerError.cs" Link="Linked/ServerError.cs" />
     <Compile Include="../../src/Helpers/SdkRejection.cs" Link="Linked/SdkRejection.cs" />
     <Compile Include="../../src/Helpers/NumberReservation.cs" Link="Linked/NumberReservation.cs" />

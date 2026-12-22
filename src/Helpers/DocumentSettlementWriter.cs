@@ -381,7 +381,7 @@ public static class DocumentSettlementWriter
         catch (Exception ex) when (IsRefusal(ex))
         {
             logger.LogWarning(ex, "[Compensation] Nexo refused documents {Ids} at {Step}", documentIds, step);
-            return Refused(new List<string> { BankSettlementRules.RefusedAt("compensation", step, ex.Message) });
+            return Refused(new List<string> { BankSettlementRules.RefusedAt("compensation", step, SdkRejection.Text(ex)) });
         }
         catch (Exception ex)
         {
@@ -447,7 +447,7 @@ public static class DocumentSettlementWriter
         catch (Exception ex) when (IsRefusal(ex))
         {
             logger.LogWarning(ex, "[Compensation] Nexo refused documents {Ids} at Zapisz", documentIds);
-            return Refused(new List<string> { BankSettlementRules.RefusedAt("compensation", "Zapisz", ex.Message) });
+            return Refused(new List<string> { BankSettlementRules.RefusedAt("compensation", "Zapisz", SdkRejection.Text(ex)) });
         }
 
         if (!saved)
@@ -492,7 +492,7 @@ public static class DocumentSettlementWriter
         catch (Exception ex) when (IsRefusal(ex))
         {
             logger.LogWarning(ex, "[Correction] Nexo refused to settle documents {First} and {Second} at Rozlicz", first.Id, second.Id);
-            errors.Add(BankSettlementRules.RefusedAt("settlement", "Rozlicz", ex.Message));
+            errors.Add(BankSettlementRules.RefusedAt("settlement", "Rozlicz", SdkRejection.Text(ex)));
             return Refused(errors);
         }
 

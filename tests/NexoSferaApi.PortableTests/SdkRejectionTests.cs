@@ -22,6 +22,16 @@ namespace NexoSferaApi.PortableTests
             new AggregateException("LEAK-MARKER", new ArgumentException("inner")),
             new InsERT.Mox.DataAccess.DataAccessStandIn("LEAK-MARKER"),
             new InsERT.Moria.Dokumenty.DerivedDataAccessStandIn("LEAK-MARKER"),
+            new InsERT.Moria.Narzedzia.SqlHelpers.DataReaderStandIn("LEAK-MARKER"),
+        };
+
+        /// <summary>Allowed types with a database text, as Entity Framework throws for a column of another type.</summary>
+        public static TheoryData<Exception> DatabaseErrors => new()
+        {
+            new InvalidOperationException("LEAK-MARKER") { Source = "InsERT.Mox.EntityFramework.Core" },
+            new InvalidOperationException("LEAK-MARKER") { Source = "System.Data.SqlClient" },
+            new ArgumentException("LEAK-MARKER") { Source = "Microsoft.Data.SqlClient" },
+            new ObjectDisposedException("LEAK-MARKER"),
         };
 
         [Theory]
@@ -49,6 +59,25 @@ namespace NexoSferaApi.PortableTests
             Assert.EndsWith(text[ServerError.Text(string.Empty).Length..], logs.Error.Text, StringComparison.Ordinal);
         }
 
+        [Theory]
+        [MemberData(nameof(DatabaseErrors))]
+        public void ADatabaseErrorIsNotARefusalWhereAnythingIsCaught(Exception error)
+        {
+            var logs = new CapturedLogs();
+
+            Assert.DoesNotContain("LEAK-MARKER", SdkRejection.Text(error, logs.CreateLogger("helper"), "Filling the invoice"), StringComparison.Ordinal);
+            Assert.Same(error, logs.Error.Exception);
+        }
+
+        /// <summary>A rule of the SDK throws the same types from its own assemblies.</summary>
+        [Fact]
+        public void ARuleOfTheSdkKeepsItsText()
+        {
+            var rule = new InvalidOperationException("the field is read-only") { Source = "InsERT.Moria.Logistyka" };
+
+            Assert.Equal("the field is read-only", SdkRejection.Text(rule, new CapturedLogs().CreateLogger("helper"), "Setting the date"));
+        }
+
         [Fact]
         public void ARefusalIsOneLineOfAtMost300Characters()
         {
@@ -68,6 +97,11 @@ namespace InsERT.Mox.DataAccess
 {
     /// <summary>In the namespace of the SDK's database errors.</summary>
     public class DataAccessStandIn(string message) : Exception(message);
+}
+
+namespace InsERT.Moria.Narzedzia.SqlHelpers
+{
+    public sealed class DataReaderStandIn(string message) : Exception(message);
 }
 
 namespace InsERT.Moria.Dokumenty

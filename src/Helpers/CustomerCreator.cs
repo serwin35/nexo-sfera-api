@@ -136,7 +136,7 @@ public static class CustomerCreator
     }
 
     /// <summary>Creates and saves the contractor card. Call <see cref="Validate"/> first.</summary>
-    public static CreateOutcome Create(Uchwyt sfera, CreateCustomerRequest request)
+    public static CreateOutcome Create(Uchwyt sfera, CreateCustomerRequest request, ILogger logger)
     {
         var outcome = new CreateOutcome();
         var podmioty = sfera.Podmioty();
@@ -254,7 +254,7 @@ public static class CustomerCreator
 
         // Validate() checked the values.
         var cardFields = CustomerCardFieldRules.FromCreate(request, new List<string>());
-        if (cardFields.Writes && CustomerCardFieldWriter.Apply(sfera, podmiot, cardFields, errors) is { } limitsCurrency)
+        if (cardFields.Writes && CustomerCardFieldWriter.Apply(sfera, podmiot, cardFields, errors, logger) is { } limitsCurrency)
         {
             cardFields.CreditLimitCurrency = limitsCurrency;
         }
@@ -439,7 +439,7 @@ public static class CustomerCreator
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {
-            errors.Add($"{field}: Nexo rejected the value ({ex.Message}).");
+            errors.Add($"{field}: Nexo rejected the value ({SdkRejection.Text(ex)}).");
         }
     }
 }

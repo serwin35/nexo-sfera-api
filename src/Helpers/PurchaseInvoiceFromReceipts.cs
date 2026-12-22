@@ -210,7 +210,8 @@ public static class PurchaseInvoiceFromReceipts
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             logger.LogWarning(ex, "[FZ from PZ] Creating the invoice failed");
-            return Refused("The invoice was not created; nothing was saved", new List<string> { $"Nexo did not create the invoice: {ex.Message}" }, result);
+            return Refused("The invoice was not created; nothing was saved", new List<string> { $"Nexo did not create the invoice: " +
+                SdkRejection.Text(ex, logger, "[FZ from PZ] Creating the invoice") }, result);
         }
 
         // Not a using: a Dispose() that throws after a successful Zapisz() must not hide the saved invoice's id.
@@ -225,7 +226,7 @@ public static class PurchaseInvoiceFromReceipts
             {
                 logger.LogWarning(ex, "[FZ from PZ] WypelnijNaPodstawiePZ failed for {Ids}", string.Join(",", ids));
                 return Refused("Nexo did not fill the invoice from the receipts; nothing was saved",
-                    new List<string> { $"WypelnijNaPodstawiePZ: {ex.Message}" }, result);
+                    new List<string> { $"WypelnijNaPodstawiePZ: {SdkRejection.Text(ex, logger, "[FZ from PZ] WypelnijNaPodstawiePZ")}" }, result);
             }
 
             var header = invoice.Dane;
@@ -251,7 +252,7 @@ public static class PurchaseInvoiceFromReceipts
             {
                 logger.LogWarning(ex, "[FZ from PZ] Setting the header or the additional lines failed");
                 return Refused("Nexo refused the invoice's header or additional lines; nothing was saved",
-                    new List<string> { ex.Message }, result);
+                    new List<string> { SdkRejection.Text(ex, logger, "[FZ from PZ] Setting the header or the additional lines") }, result);
             }
 
             var paymentRequest = Rules.PaymentRequest(request);
@@ -322,14 +323,14 @@ public static class PurchaseInvoiceFromReceipts
             catch (Exception ex)
             {
                 // Not retried: a fiscal write. The client reads the receipts before trying again.
-                logger.LogError(ex, "[FZ from PZ] Zapisz() threw for receipts {Ids}", string.Join(",", ids));
                 var failed = new Outcome
                 {
                     Status = Status.SaveFailed,
                     Message = $"Saving the invoice failed; read GET /api/documents/{main.Id} (relatedDocuments) before trying again",
                     Result = result,
                 };
-                failed.Errors.Add("Zapisz() threw; the details are in the bridge log.");
+                failed.Errors.Add("Zapisz() threw: " +
+                    ServerError.Logged(logger, ex, $"[FZ from PZ] Zapisz() threw for receipts {string.Join(",", ids)}"));
                 return failed;
             }
 
@@ -580,7 +581,8 @@ public static class PurchaseInvoiceFromReceipts
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             logger.LogWarning(ex, "[FZ from PZ] Adding {Form} failed; nothing is saved", Rules.Label(facts));
-            return (added, $"paymentMethod: Nexo did not add {Rules.Label(facts)}: {ex.Message}");
+            return (added, $"paymentMethod: Nexo did not add {Rules.Label(facts)}: " +
+                SdkRejection.Text(ex, logger, "[FZ from PZ] Adding the payment"));
         }
 
         return (added, null);

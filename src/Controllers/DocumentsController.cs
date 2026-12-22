@@ -1021,7 +1021,7 @@ public class DocumentsController : ControllerBase
                 return (inaccessible, null);
             }
 
-            return (null, DocumentSkojarzenie.Associate(sfera, id, request));
+            return (null, DocumentSkojarzenie.Associate(sfera, id, request, _logger));
         });
 
         if (notFound != null)
@@ -1504,7 +1504,8 @@ public class DocumentsController : ControllerBase
                         catch (Exception idEx)
                         {
                             var refused = CustomerNipRules.RefusedOnDocumentMessage(
-                                request.CustomerId.HasValue ? "customerId" : "customerNIP", customer.Id, idEx.Message);
+                                request.CustomerId.HasValue ? "customerId" : "customerNIP", customer.Id,
+                                SdkRejection.Text(idEx, _logger, $"[FS-v3] Setting customer {customer.Id}"));
                             _logger.LogWarning(idEx, "[FS-v3] {Refusal}", refused);
                             return (false, null, refused, new List<string> { refused });
                         }
@@ -2675,14 +2676,6 @@ public class DocumentsController : ControllerBase
                     {
                         saveException = ex;
                         _logger.LogError(ex, "[FS-v2] Zapisz() threw exception: {Msg}", ex.Message);
-
-                        // Check for inner exceptions
-                        var inner = ex.InnerException;
-                        while (inner != null)
-                        {
-                            _logger.LogError("[FS-v2] Inner exception: {Type}: {Msg}", (object)inner.GetType().Name, (object)inner.Message);
-                            inner = inner.InnerException;
-                        }
                     }
 
                     // Log whether ChangesSavedCompleted event fired
@@ -2991,8 +2984,10 @@ public class DocumentsController : ControllerBase
         }
         catch (SaveOutcomeUnknownException unknown)
         {
-            // Logged where Zapisz() threw; no "saved" in the answer: it is unknown.
-            return StatusCode(500, ApiResponse<DocumentDto>.Error(unknown.Message, unknown.Errors.ToList()));
+            // No "saved" in the answer: it is unknown. Logged again here, where the entry carries the id the client gets.
+            _logger.LogError(unknown, "{Message}", unknown.Message);
+            return StatusCode(500, ApiResponse<DocumentDto>.Error(
+                unknown.Message, unknown.Errors.Concat(ServerError.Details(HttpContext)).ToList()));
         }
         catch (Exception ex)
         {
@@ -3204,8 +3199,10 @@ public class DocumentsController : ControllerBase
         }
         catch (SaveOutcomeUnknownException unknown)
         {
-            // Logged where Zapisz() threw; no "saved" in the answer: it is unknown.
-            return StatusCode(500, ApiResponse<DocumentDto>.Error(unknown.Message, unknown.Errors.ToList()));
+            // No "saved" in the answer: it is unknown. Logged again here, where the entry carries the id the client gets.
+            _logger.LogError(unknown, "{Message}", unknown.Message);
+            return StatusCode(500, ApiResponse<DocumentDto>.Error(
+                unknown.Message, unknown.Errors.Concat(ServerError.Details(HttpContext)).ToList()));
         }
         catch (Exception ex)
         {
@@ -3415,8 +3412,10 @@ public class DocumentsController : ControllerBase
         }
         catch (SaveOutcomeUnknownException unknown)
         {
-            // Logged where Zapisz() threw; no "saved" in the answer: it is unknown.
-            return StatusCode(500, ApiResponse<DocumentDto>.Error(unknown.Message, unknown.Errors.ToList()));
+            // No "saved" in the answer: it is unknown. Logged again here, where the entry carries the id the client gets.
+            _logger.LogError(unknown, "{Message}", unknown.Message);
+            return StatusCode(500, ApiResponse<DocumentDto>.Error(
+                unknown.Message, unknown.Errors.Concat(ServerError.Details(HttpContext)).ToList()));
         }
         catch (Exception ex)
         {
@@ -4247,12 +4246,6 @@ public class DocumentsController : ControllerBase
                 {
                     saveException = saveEx;
                     _logger.LogError(saveEx, "[PA] Zapisz() threw exception: {Msg}", saveEx.Message);
-                    var inner = saveEx.InnerException;
-                    while (inner != null)
-                    {
-                        _logger.LogError("[PA] Inner: {Type}: {Msg}", (object)inner.GetType().Name, (object)inner.Message);
-                        inner = inner.InnerException;
-                    }
                 }
 
                 _logger.LogInformation("[PA] Zapisz() returned: {Result}", saveResult);
@@ -4473,8 +4466,10 @@ public class DocumentsController : ControllerBase
         }
         catch (SaveOutcomeUnknownException unknown)
         {
-            // Logged where Zapisz() threw; no "saved" in the answer: it is unknown.
-            return StatusCode(500, ApiResponse<DocumentDto>.Error(unknown.Message, unknown.Errors.ToList()));
+            // No "saved" in the answer: it is unknown. Logged again here, where the entry carries the id the client gets.
+            _logger.LogError(unknown, "{Message}", unknown.Message);
+            return StatusCode(500, ApiResponse<DocumentDto>.Error(
+                unknown.Message, unknown.Errors.Concat(ServerError.Details(HttpContext)).ToList()));
         }
         catch (Exception ex)
         {
@@ -4975,7 +4970,8 @@ public class DocumentsController : ControllerBase
                 catch (Exception ex)
                 {
                     _logger.LogError(ex, "Failed to create target document of type {Type}", request.TargetDocumentType);
-                    return (false, null, $"Failed to create {request.TargetDocumentType} document: {ex.Message}", new List<string>());
+                    return (false, null, $"Failed to create {request.TargetDocumentType} document",
+                        new List<string> { SdkRejection.Text(ex, _logger, $"Creating the target document {request.TargetDocumentType}") });
                 }
 
                 using (dokument)
@@ -5142,7 +5138,8 @@ public class DocumentsController : ControllerBase
                     catch (Exception ex)
                     {
                         _logger.LogError(ex, "Error during WypelnijNaPodstawieZK call");
-                        return (false, null, $"Error filling document from orders: {ex.Message}", new List<string> { ex.ToString() });
+                        return (false, null, "Error filling document from orders",
+                            new List<string> { SdkRejection.Text(ex, _logger, "WypelnijNaPodstawieZK") });
                     }
 
                     // Set notes if provided
@@ -7131,7 +7128,7 @@ public class DocumentsController : ControllerBase
 
     #endregion
 
-    private static List<string> GetBusinessObjectErrors(dynamic obiekt)
+    private List<string> GetBusinessObjectErrors(dynamic obiekt)
     {
         // Typed first: the entity errors are explicit interface members (ITypedDataErrorInfo), which the late-bound read
         // below cannot see, so it returned no errors for a refused save.
@@ -7215,14 +7212,14 @@ public class DocumentsController : ControllerBase
                     }
                     catch (Exception memberEx)
                     {
-                        errors.Add($"{typeName}: Could not parse MemberErrors - {memberEx.Message}");
+                        errors.Add($"{typeName}: Could not parse MemberErrors - {ServerError.Logged(_logger, memberEx, "Reading MemberErrors")}");
                     }
                 }
             }
         }
         catch (Exception ex)
         {
-            errors.Add($"Could not retrieve error details: {ex.Message}");
+            errors.Add($"Could not retrieve error details: {ServerError.Logged(_logger, ex, "Reading the errors of the business object")}");
         }
         return errors;
     }
@@ -7772,7 +7769,7 @@ public class DocumentsController : ControllerBase
         try
         {
             result = await _sferaService.ExecuteWithLockAsync(() =>
-                ReceiptLineProduct.ReplaceOnPurchaseInvoice(_sferaService.GetSfera(), id, request));
+                ReceiptLineProduct.ReplaceOnPurchaseInvoice(_sferaService.GetSfera(), id, request, _logger));
         }
         catch (Exception ex)
         {
@@ -7831,7 +7828,7 @@ public class DocumentsController : ControllerBase
         try
         {
             var result = await _sferaService.ExecuteWithLockAsync(() =>
-                DocumentSkojarzenie.AssociateLegacy(_sferaService.GetSfera(), id, targetDocumentId, grantedBranches));
+                DocumentSkojarzenie.AssociateLegacy(_sferaService.GetSfera(), id, targetDocumentId, grantedBranches, _logger));
             return DocumentSkojarzenie.LegacyAnswer(id, targetDocumentId, result, _logger);
         }
         catch (Exception ex)
@@ -7946,7 +7943,7 @@ public class DocumentsController : ControllerBase
         try
         {
             var removal = await _sferaService.ExecuteWithLockAsync(() =>
-                DocumentSkojarzenie.Remove(_sferaService.GetSfera(), id, targetId, grantedBranches));
+                DocumentSkojarzenie.Remove(_sferaService.GetSfera(), id, targetId, grantedBranches, _logger));
 
             switch (removal.Status)
             {

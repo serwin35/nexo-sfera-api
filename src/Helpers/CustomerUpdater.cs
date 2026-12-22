@@ -71,9 +71,6 @@ public static class CustomerUpdater
         /// <summary>The saved card, mapped before the business object is disposed; null when the mapping failed.</summary>
         public CustomerDto? Card { get; set; }
 
-        /// <summary>Why the saved card could not be mapped.</summary>
-        public string? MapError { get; set; }
-
         public bool Saved => StatusCode == 200 && !ValidatedOnly;
     }
 
@@ -81,7 +78,8 @@ public static class CustomerUpdater
     /// Writes the request onto the card and saves it. Call <see cref="CustomerUpdateRules.Validate"/> first.
     /// <paramref name="mapSaved"/> maps the saved card while its business object is still open.
     /// </summary>
-    public static UpdateOutcome Update(Uchwyt sfera, int customerId, UpdateCustomerRequest request, Func<Podmiot, CustomerDto> mapSaved)
+    public static UpdateOutcome Update(
+        Uchwyt sfera, int customerId, UpdateCustomerRequest request, Func<Podmiot, CustomerDto> mapSaved, ILogger logger)
     {
         var outcome = new UpdateOutcome();
         var errors = outcome.Errors;
@@ -177,7 +175,7 @@ public static class CustomerUpdater
             }
             catch (Exception creditEx) when (IsRefusal(creditEx))
             {
-                errors.Add(CustomerTradeCreditRules.Rejected(creditEx.Message));
+                errors.Add(CustomerTradeCreditRules.Rejected(SdkRejection.Text(creditEx)));
             }
         }
 
@@ -187,7 +185,7 @@ public static class CustomerUpdater
         {
             errors.AddRange(CustomerCardFieldRules.CardStateRefusals(cardFields,
                 SdkMember.Read(() => dane.NIPUE, null), SdkMember.Read(() => dane.TekstKomunikatu, null)));
-            if (CustomerCardFieldWriter.Apply(sfera, podmiot, cardFields, errors) is { } limitsCurrency)
+            if (CustomerCardFieldWriter.Apply(sfera, podmiot, cardFields, errors, logger) is { } limitsCurrency)
             {
                 cardFields.CreditLimitCurrency = limitsCurrency;
             }
@@ -205,7 +203,7 @@ public static class CustomerUpdater
             .Select(CustomerUpdateRules.NotHeldBeforeSave));
         if (errors.Count > 0) return Refused(outcome);
 
-        if (request.ValidateOnly) return ValidateOnly(outcome, podmiot, dane, mapSaved);
+        if (request.ValidateOnly) return ValidateOnly(outcome, podmiot, dane, mapSaved, logger);
 
         if (!podmiot.Zapisz())
         {
@@ -223,7 +221,7 @@ public static class CustomerUpdater
         catch (Exception mapEx) when (mapEx is not OutOfMemoryException)
         {
             // The card is saved; a mapping failure must not turn that into an error the client retries blindly.
-            outcome.MapError = mapEx.Message;
+            logger.LogWarning(mapEx, "Customer {Id} could not be mapped after update", customerId);
         }
 
         return outcome;
@@ -234,7 +232,8 @@ public static class CustomerUpdater
     /// messages, no verdict is a 500), then the card as it would be saved. The caller disposes the business object, which
     /// discards the changes.
     /// </summary>
-    private static UpdateOutcome ValidateOnly(UpdateOutcome outcome, IPodmiot podmiot, Podmiot dane, Func<Podmiot, CustomerDto> mapSaved)
+    private static UpdateOutcome ValidateOnly(
+        UpdateOutcome outcome, IPodmiot podmiot, Podmiot dane, Func<Podmiot, CustomerDto> mapSaved, ILogger logger)
     {
         var canSave = SdkMember.Read<bool?>(() => podmiot.MoznaZapisac, null);
         var messages = SdkErrors.Of(podmiot);
@@ -267,7 +266,7 @@ public static class CustomerUpdater
         }
         catch (Exception mapEx) when (mapEx is not OutOfMemoryException)
         {
-            outcome.MapError = mapEx.Message;
+            logger.LogWarning(mapEx, "Customer {Id} could not be mapped after validateOnly", dane.Id);
         }
 
         return outcome;
@@ -622,7 +621,7 @@ public static class CustomerUpdater
         }
         catch (Exception ex) when (IsRefusal(ex))
         {
-            errors.Add($"{field}: Nexo rejected the value ({ex.Message}).");
+            errors.Add($"{field}: Nexo rejected the value ({SdkRejection.Text(ex)}).");
         }
     }
 }

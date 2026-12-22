@@ -40,7 +40,7 @@ public class DiagnosticsController : ControllerBase
     {
         try
         {
-            var diagnostics = EF6Initializer.GetDiagnostics();
+            var diagnostics = EF6Initializer.GetDiagnostics(_logger);
             return Ok(ApiResponse<Dictionary<string, object?>>.Ok(diagnostics));
         }
         catch (Exception ex)

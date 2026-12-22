@@ -126,7 +126,7 @@ public static class RequestedPayment
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             logger.LogWarning(ex, "[{Tag}] Adding {Form} failed; nothing is saved", tag, Rules.Label(facts));
-            return (added, $"payment: Nexo did not add {Rules.Label(facts)}: {ex.Message}");
+            return (added, $"payment: Nexo did not add {Rules.Label(facts)}: {SdkRejection.Text(ex, logger, $"[{tag}] Adding the payment")}");
         }
 
         logger.LogInformation("[{Tag}] Added {Count} {Kind} payment(s) of {Form}", tag, added.Count,

@@ -9,7 +9,7 @@ using NexoSferaApi.Services;
 namespace NexoSferaApi.Mcp.Tools;
 
 [McpServerToolType]
-public class CustomerTools(ISferaService sferaService, ILogger<CustomerTools> logger)
+public class CustomerTools(ISferaService sferaService, ILogger<CustomerTools> logger, IHttpContextAccessor httpContextAccessor)
 {
     [McpServerTool, Description("Search customers (kontrahenci) by name, NIP, or symbol. Returns a list of matching customers with basic info.")]
     public async Task<string> SearchCustomers(
@@ -53,8 +53,7 @@ public class CustomerTools(ISferaService sferaService, ILogger<CustomerTools> lo
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "MCP SearchCustomers error");
-            return McpToolHelper.Error("Search failed", ex.Message);
+            return ServerError.Mcp(httpContextAccessor, logger, ex, "Search failed");
         }
     }
 
@@ -121,8 +120,7 @@ public class CustomerTools(ISferaService sferaService, ILogger<CustomerTools> lo
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "MCP GetCustomerDetails error");
-            return McpToolHelper.Error("Failed to get customer details", ex.Message);
+            return ServerError.Mcp(httpContextAccessor, logger, ex, "Failed to get customer details");
         }
     }
 
@@ -175,7 +173,7 @@ public class CustomerTools(ISferaService sferaService, ILogger<CustomerTools> lo
             return await sferaService.ExecuteWithLockAsync(() =>
             {
                 var sfera = sferaService.GetSfera();
-                var outcome = CustomerCreator.Create(sfera, request);
+                var outcome = CustomerCreator.Create(sfera, request, logger);
                 if (outcome.ExistingCustomerId is { } existing)
                 {
                     return McpToolHelper.Error($"Customer {existing} already has this symbol or NIP; nothing was saved",
@@ -192,8 +190,7 @@ public class CustomerTools(ISferaService sferaService, ILogger<CustomerTools> lo
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "MCP CreateCustomer error");
-            return McpToolHelper.Error("Failed to create customer", ex.Message);
+            return ServerError.Mcp(httpContextAccessor, logger, ex, "Failed to create customer");
         }
     }
 

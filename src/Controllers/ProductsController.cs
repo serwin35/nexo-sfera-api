@@ -687,7 +687,7 @@ public class ProductsController : ControllerBase
                     }
                     catch (Exception ex) when (ex is ArgumentException || ex is InvalidOperationException)
                     {
-                        return (statusCode: 400, data: (List<ProductUnitDto>?)null, error: (string?)"Nexo rejected the unit", errors: (List<string>?)new List<string> { ex.Message });
+                        return (statusCode: 400, data: (List<ProductUnitDto>?)null, error: (string?)"Nexo rejected the unit", errors: (List<string>?)new List<string> { SdkRejection.Text(ex) });
                     }
 
                     if (request.SetAsSaleUnit || request.SetAsPurchaseUnit)
@@ -802,7 +802,7 @@ public class ProductsController : ControllerBase
                     }
                     catch (Exception ex) when (ex is ArgumentException || ex is InvalidOperationException)
                     {
-                        return (statusCode: 400, data: (List<ProductUnitDto>?)null, error: (string?)"Nexo rejected removing the unit", errors: (List<string>?)new List<string> { ex.Message });
+                        return (statusCode: 400, data: (List<ProductUnitDto>?)null, error: (string?)"Nexo rejected removing the unit", errors: (List<string>?)new List<string> { SdkRejection.Text(ex) });
                     }
 
                     if (FindProductUnitByDictionaryId(dane, DynamicPropertyHelper.GetId(dictionaryUnit)) != null)
@@ -895,7 +895,7 @@ public class ProductsController : ControllerBase
                     }
                     catch (Exception ex) when (ex is ArgumentException || ex is InvalidOperationException)
                     {
-                        return (statusCode: 400, data: (List<ProductUnitDto>?)null, error: (string?)"Nexo rejected the base unit change", errors: (List<string>?)new List<string> { ex.Message });
+                        return (statusCode: 400, data: (List<ProductUnitDto>?)null, error: (string?)"Nexo rejected the base unit change", errors: (List<string>?)new List<string> { SdkRejection.Text(ex) });
                     }
 
                     var baseAfter = DynamicPropertyHelper.GetProperty(dane, "PodstawowaJednostkaMiaryAsortymentu");
@@ -1145,7 +1145,7 @@ public class ProductsController : ControllerBase
                     }
                     catch (Exception ex) when (ex is ArgumentException || ex is InvalidOperationException)
                     {
-                        return (statusCode: 400, data: (List<ProductComponentDto>?)null, error: (string?)"Nexo rejected the component", errors: (List<string>?)new List<string> { ex.Message });
+                        return (statusCode: 400, data: (List<ProductComponentDto>?)null, error: (string?)"Nexo rejected the component", errors: (List<string>?)new List<string> { SdkRejection.Text(ex) });
                     }
 
                     if ((bool)edytowanyAsortyment.Zapisz())
@@ -1223,7 +1223,7 @@ public class ProductsController : ControllerBase
                     }
                     catch (Exception ex) when (ex is ArgumentException || ex is InvalidOperationException)
                     {
-                        return (statusCode: 400, data: (List<ProductComponentDto>?)null, error: (string?)"Nexo rejected removing the component", errors: (List<string>?)new List<string> { ex.Message });
+                        return (statusCode: 400, data: (List<ProductComponentDto>?)null, error: (string?)"Nexo rejected removing the component", errors: (List<string>?)new List<string> { SdkRejection.Text(ex) });
                     }
 
                     if (!removed)

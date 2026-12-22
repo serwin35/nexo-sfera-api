@@ -902,8 +902,7 @@ public class KsefController : ControllerBase
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogError(ex, "KSeF receive failed (from={From}, to={To})", (object?)dateFrom, (object?)dateTo);
-                    return (false, null, ex.Message);
+                    return (false, null, ServerError.Logged(_logger, ex, $"KSeF receive failed (from={dateFrom:o}, to={dateTo:o})"));
                 }
             });
 
@@ -958,8 +957,7 @@ public class KsefController : ControllerBase
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogError(ex, "KSeF single receive failed for {KsefNumber}", ksefNumber);
-                    return (false, null, ex.Message);
+                    return (false, null, ServerError.Logged(_logger, ex, $"KSeF single receive failed for {ksefNumber}"));
                 }
             });
 
@@ -1246,7 +1244,7 @@ public class KsefController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Import of e-invoice {KsefNumber} threw", (object?)dto.KsefNumber);
-            dto.Errors.Add(ex.Message);
+            dto.Errors.Add(SdkRejection.Text(ex, _logger, "Importing the e-invoice"));
         }
 
         return dto;
