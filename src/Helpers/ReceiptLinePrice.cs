@@ -230,7 +230,7 @@ public static class ReceiptLinePrice
     /// (<c>Partia.Przyjecie</c>), returns re-issued included. Read only. A document outside the API key's branches keeps
     /// its row, date and quantity, not its id and number (<see cref="DocumentReadScope.Readable"/>).
     /// </summary>
-    private static List<ReceiptLineIssueDto> Issues(Uchwyt sfera, int intakeId, IReadOnlyCollection<string> grantedBranches)
+    internal static List<ReceiptLineIssueDto> Issues(Uchwyt sfera, int intakeId, IReadOnlyCollection<string> grantedBranches)
     {
         var magazynier = sfera.PodajObiektTypu<IMagazynier>();
         return magazynier.Dane.Rozchody()
@@ -266,7 +266,7 @@ public static class ReceiptLinePrice
     }
 
     /// <summary>The first day the line's receipt entered stock (<c>Przychody.Data</c>, returns aside), read only.</summary>
-    private static DateTime? ReceiptDay(Uchwyt sfera, int intakeId)
+    internal static DateTime? ReceiptDay(Uchwyt sfera, int intakeId)
     {
         var magazynier = sfera.PodajObiektTypu<IMagazynier>();
         var days = magazynier.Dane.Przychody("Partia")

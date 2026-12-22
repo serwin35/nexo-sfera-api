@@ -662,6 +662,18 @@ public class DocumentCapabilitiesDto
     public IReadOnlyList<string> WarehouseDocumentUpdateFields { get; set; } = Array.Empty<string>();
 
     /// <summary>
+    /// The document symbols whose saved lines <c>PUT /api/warehouse-documents/{id}/receipt-lines</c> changes in one save
+    /// (PZ). A bridge without the entry has no such endpoint.
+    /// </summary>
+    public IReadOnlyList<string> ReceiptLineEdit { get; set; } = Array.Empty<string>();
+
+    /// <summary>The <c>op</c> values of <c>receipt-lines</c>: change, add, remove.</summary>
+    public IReadOnlyList<string> ReceiptLineEditOperations { get; set; } = Array.Empty<string>();
+
+    /// <summary>The body fields of <c>receipt-lines</c>; any other field is refused by name.</summary>
+    public IReadOnlyList<string> ReceiptLineEditFields { get; set; } = Array.Empty<string>();
+
+    /// <summary>
     /// The <c>by-number</c> endpoints, as paths, that compare the full number exactly (letter case aside) and answer 409
     /// when several documents carry it. A bridge without the entry may return a document whose number only contains the
     /// one asked for.

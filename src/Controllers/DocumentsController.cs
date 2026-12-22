@@ -835,7 +835,10 @@ public class DocumentsController : ControllerBase
     /// them has the old dynamic <c>purchase-invoice-correction</c>, which drops line changes, and no KPZ endpoint.
     /// <c>documentUpdateFields</c> and <c>warehouseDocumentUpdateFields</c> list the fields <c>PATCH /api/documents/{id}</c>
     /// and <c>PATCH /api/warehouse-documents/{id}</c> write, all or nothing (any other field is refused); a bridge without
-    /// them saves what it can and logs the rest. <c>numberLookup</c> lists the <c>by-number</c> endpoints that match the
+    /// them saves what it can and logs the rest. <c>receiptLineEdit</c> lists the document symbols whose saved lines
+    /// <c>PUT /api/warehouse-documents/{id}/receipt-lines</c> changes in one save (PZ: change quantity and/or net price, add,
+    /// remove), with <c>receiptLineEditOperations</c> and <c>receiptLineEditFields</c>; a bridge without them has no such
+    /// endpoint. <c>numberLookup</c> lists the <c>by-number</c> endpoints that match the
     /// full number exactly and answer 409 for a number several documents carry; a bridge without it may return a document
     /// whose number only contains the one asked for. <c>receiptInvoicing</c> true: <c>GET receipts-to-invoice</c> lists the
     /// receipts with the buyer's NIP that need a sales invoice "do paragonu", and <c>GET {id}</c> of a receipt carries
@@ -879,6 +882,9 @@ public class DocumentsController : ControllerBase
             PurchaseCorrectionFields = PurchaseCorrectionRules.SupportedFields,
             DocumentUpdateFields = DocumentHeaderRules.DocumentFields,
             WarehouseDocumentUpdateFields = DocumentHeaderRules.WarehouseFields,
+            ReceiptLineEdit = ReceiptLinesRules.SupportedSymbols,
+            ReceiptLineEditOperations = ReceiptLinesRules.SupportedOperations,
+            ReceiptLineEditFields = ReceiptLinesRules.SupportedFields,
             NumberLookup = DocumentByNumber.SupportedEndpoints,
             ReceiptInvoicing = true
         }));
