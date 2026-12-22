@@ -30,8 +30,9 @@
     e.g. Swagger__Enabled=true,DocumentRemoval__Enabled=true. Used in the comparison only.
 
 .PARAMETER BackupRoot
-    Where the backup folder is created. Default: %ProgramData%\NexoSferaApi. An existing folder must be owned by
-    Administrators or SYSTEM and must not be a link.
+    Existing folder in which the backup folder is created. Default: %ProgramData%. It must be owned by Administrators or
+    SYSTEM, must not be a link and must not let other accounts delete, change permissions or take ownership. The script
+    never creates or changes it.
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\migrate-config.ps1 -ServiceName NexoSferaApi -WhatIf
@@ -46,7 +47,7 @@ param(
     [string]$ServiceName,
     [string]$NewAppSettings = '',
     [string[]]$NewEnvironment = @(),
-    [string]$BackupRoot = (Join-Path $env:ProgramData 'NexoSferaApi')
+    [string]$BackupRoot = $env:ProgramData
 )
 
 $ErrorActionPreference = 'Stop'
@@ -271,6 +272,22 @@ function Assert-TrustedOwner([string]$Path) {
     }
 }
 
+# Nobody else may remove or swap what is created in the folder. Creating files in it, as Users may in ProgramData, is fine.
+function Assert-TrustedParent([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Container)) { throw "$Path is not an existing folder." }
+    Assert-TrustedOwner $Path
+    # Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership and the generic "all".
+    $dangerous = 0x10000 -bor 0x40 -bor 0x40000 -bor 0x80000 -bor 0x10000000
+    $security = (Get-Item -LiteralPath $Path -Force).GetAccessControl([Security.AccessControl.AccessControlSections]::Access)
+    foreach ($rule in $security.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
+        # Inherit-only rules (CREATOR OWNER) apply to children; the backup folder does not inherit.
+        if ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) { continue }
+        if (@($systemSid.Value, $administratorsSid.Value) -contains $rule.IdentityReference.Value) { continue }
+        if (([int]$rule.FileSystemRights) -band $dangerous) { throw "$Path can be changed by accounts other than Administrators and SYSTEM." }
+    }
+}
+
 # Reads back what is on the disk: no inherited access and nobody besides the given accounts.
 function Assert-RestrictedAccess([string]$Path, [string[]]$AllowedSids) {
     Assert-TrustedOwner $Path
@@ -371,20 +388,10 @@ if ($lostSecrets.Count -gt 0) {
 # --- Write ---
 
 $BackupRoot = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($BackupRoot)
-$backup = Join-Path $BackupRoot ('config-backup-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N'))
-if (Test-Path -LiteralPath $BackupRoot) {
-    try { Assert-TrustedOwner $BackupRoot }
-    catch { throw "$($_.Exception.Message) Nothing was written. Choose another folder with -BackupRoot." }
-}
+try { Assert-TrustedParent $BackupRoot }
+catch { throw "$($_.Exception.Message) Nothing was written. Choose another existing folder with -BackupRoot." }
+$backup = Join-Path $BackupRoot ('NexoSferaApi-config-backup-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N'))
 if ($PSCmdlet.ShouldProcess($backup, 'Back up appsettings*.json (administrators and SYSTEM only)')) {
-    # The parent keeps its own access: the audit log of the bridge lives there.
-    if (-not (Test-Path -LiteralPath $BackupRoot)) {
-        [void][IO.Directory]::CreateDirectory($BackupRoot)
-        $rootSecurity = [IO.Directory]::GetAccessControl($BackupRoot, [Security.AccessControl.AccessControlSections]::Owner)
-        $rootSecurity.SetOwner($administratorsSid)
-        [IO.Directory]::SetAccessControl($BackupRoot, $rootSecurity)
-    }
-    Assert-TrustedOwner $BackupRoot
     # CreateDirectory accepts an existing folder and leaves its access as it is, so refuse one and check the result.
     if (Test-Path -LiteralPath $backup) { throw "$backup already exists." }
     [void][IO.Directory]::CreateDirectory($backup, (New-BackupFolderSecurity))

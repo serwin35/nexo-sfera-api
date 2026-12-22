@@ -194,8 +194,10 @@ powershell -ExecutionPolicy Bypass -File .\migrate-config.ps1 -ServiceName $svc 
 #    Powtórz próbę z wybranymi zmiennymi, aż na liście zostanie tylko to, co ma się zmienić, np.:
 powershell -ExecutionPolicy Bypass -File .\migrate-config.ps1 -ServiceName $svc -NewEnvironment "DocumentRemoval__Enabled=true" -WhatIf
 
-# 2. Właściwe uruchomienie: to samo polecenie bez -WhatIf. Kopia trafia do %ProgramData%\NexoSferaApi\config-backup-<data>-<id>
-#    (tylko administratorzy i SYSTEM; gdy właścicielem folderu nadrzędnego jest kto inny, skrypt odmówi: podaj -BackupRoot), sekrety do $dir\appsettings.Secrets.json (do tego konto usługi).
+# 2. Właściwe uruchomienie: to samo polecenie bez -WhatIf. Kopia trafia do %ProgramData%\NexoSferaApi-config-backup-<data>-<id>
+#    (tylko administratorzy i SYSTEM). Inne miejsce: -BackupRoot z istniejącym folderem administratorów, w którym inne konta
+#    nie mają prawa usuwania ani zmiany uprawnień; w innym razie skrypt odmówi.
+#    Sekrety trafiają do $dir\appsettings.Secrets.json (dostęp: administratorzy, SYSTEM i konto usługi).
 powershell -ExecutionPolicy Bypass -File .\migrate-config.ps1 -ServiceName $svc   # plus -NewEnvironment z kroku 1
 
 # 3. Zatrzymaj usługę i ustaw środowisko. AppEnvironmentExtra zastępuje całą listę: podaj też zmienne z kroku 1 i te, które
