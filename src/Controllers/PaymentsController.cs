@@ -587,14 +587,11 @@ public class PaymentsController : ControllerBase
                 return StatusCode(500, ApiResponse<PaymentDto>.Error($"Error settling bank operation {id}"));
             }
 
-            if (!RequestBranch.CoversCompany(grantedBranches, units, out var missing))
+            if (RequestBranch.CompanyWideRefusal(
+                    "A bank operation belongs to no branch in Nexo, so only a key of the whole company settles an existing one",
+                    grantedBranches, units) is { } refusal)
             {
-                var reason = missing.Count > 0
-                    ? $"it is not granted {string.Join(", ", missing)}"
-                    : "the company's branches could not be read";
-                return StatusCode(StatusCodes.Status403Forbidden, ApiResponse<PaymentDto>.Error(
-                    "A bank operation belongs to no branch in Nexo, so only a key of the whole company settles an existing " +
-                    $"one; this API key is limited to {string.Join(", ", grantedBranches)} and {reason}."));
+                return StatusCode(StatusCodes.Status403Forbidden, ApiResponse<PaymentDto>.Error(refusal));
             }
         }
 

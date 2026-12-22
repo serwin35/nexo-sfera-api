@@ -254,9 +254,7 @@ public class InventoryController : ControllerBase
                 var magazynId = DynamicPropertyHelper.GetNullableInt(stan, "Magazyn_Id");
                 dynamic? magazyn = magazynId.HasValue && warehousesById.TryGetValue((int)magazynId.Value, out var found) ? found : null;
 
-                var iloscDostepna = DynamicPropertyHelper.GetDecimal(stan, "IloscDostepna");
-                var iloscZarezerwowanaIlosciowo = DynamicPropertyHelper.GetDecimal(stan, "IloscZarezerwowanaIlosciowo");
-                var iloscZadysponowana = DynamicPropertyHelper.GetDecimal(stan, "IloscZadysponowana");
+                var figures = StockFigures.Read(stan);
 
                 var item = new InventoryItemDto
                 {
@@ -265,18 +263,21 @@ public class InventoryController : ControllerBase
                     ProductName = DynamicPropertyHelper.GetString(produkt, "Nazwa"),
                     WarehouseSymbol = magazyn != null ? DynamicPropertyHelper.GetString(magazyn, "Symbol") : null,
                     WarehouseName = magazyn != null ? DynamicPropertyHelper.GetString(magazyn, "Nazwa") : null,
-                    StockQuantity = iloscDostepna + iloscZarezerwowanaIlosciowo + iloscZadysponowana,
-                    ReservedQuantity = iloscZarezerwowanaIlosciowo + iloscZadysponowana,
-                    AvailableQuantity = iloscDostepna,
+                    StockQuantity = figures.Physical,
+                    ReservedQuantity = figures.Reserved,
+                    AvailableQuantity = figures.Available,
+                    ReservedByQuantity = figures.ReservedByQuantity,
+                    ReservedForDeliveries = figures.ReservedForDeliveries,
+                    Allocated = figures.Allocated,
                     Unit = DynamicPropertyHelper.StockUnitSymbol(produkt),
                     MinStockLevel = DynamicPropertyHelper.GetNullableDecimal(produkt, "StanMinimalny"),
                     MaxStockLevel = DynamicPropertyHelper.GetNullableDecimal(produkt, "StanMaksymalny")
                 };
 
-                // Check for low stock
+                // Low stock is measured on the physical stock, reserved goods included
                 if (lowStock.HasValue && lowStock.Value)
                 {
-                    if (item.MinStockLevel.HasValue && item.AvailableQuantity >= item.MinStockLevel.Value)
+                    if (item.MinStockLevel.HasValue && item.StockQuantity >= item.MinStockLevel.Value)
                     {
                         continue; // Skip if not low stock
                     }
@@ -395,9 +396,7 @@ public class InventoryController : ControllerBase
                         }
                     }
 
-                    var iloscDostepna = DynamicPropertyHelper.GetDecimal(stan, "IloscDostepna");
-                    var iloscZarezerwowanaIlosciowo = DynamicPropertyHelper.GetDecimal(stan, "IloscZarezerwowanaIlosciowo");
-                    var iloscZadysponowana = DynamicPropertyHelper.GetDecimal(stan, "IloscZadysponowana");
+                    var figures = StockFigures.Read(stan);
 
                     items.Add(new InventoryItemDto
                     {
@@ -406,9 +405,12 @@ public class InventoryController : ControllerBase
                         ProductName = DynamicPropertyHelper.GetString(produkt, "Nazwa"),
                         WarehouseSymbol = magazyn != null ? DynamicPropertyHelper.GetString(magazyn, "Symbol") : null,
                         WarehouseName = magazyn != null ? DynamicPropertyHelper.GetString(magazyn, "Nazwa") : null,
-                        StockQuantity = iloscDostepna + iloscZarezerwowanaIlosciowo + iloscZadysponowana,
-                        ReservedQuantity = iloscZarezerwowanaIlosciowo + iloscZadysponowana,
-                        AvailableQuantity = iloscDostepna,
+                        StockQuantity = figures.Physical,
+                        ReservedQuantity = figures.Reserved,
+                        AvailableQuantity = figures.Available,
+                        ReservedByQuantity = figures.ReservedByQuantity,
+                        ReservedForDeliveries = figures.ReservedForDeliveries,
+                        Allocated = figures.Allocated,
                         Unit = DynamicPropertyHelper.StockUnitSymbol(produkt),
                         MinStockLevel = DynamicPropertyHelper.GetNullableDecimal(produkt, "StanMinimalny"),
                         MaxStockLevel = DynamicPropertyHelper.GetNullableDecimal(produkt, "StanMaksymalny")
@@ -1009,12 +1011,10 @@ public class InventoryController : ControllerBase
                     decimal totalAvailable = 0;
                     foreach (var s in stany)
                     {
-                        var iloscDostepna = DynamicPropertyHelper.GetDecimal(s, "IloscDostepna");
-                        var iloscZarezerwowanaIlosciowo = DynamicPropertyHelper.GetDecimal(s, "IloscZarezerwowanaIlosciowo");
-                        var iloscZadysponowana = DynamicPropertyHelper.GetDecimal(s, "IloscZadysponowana");
-                        totalStock += iloscDostepna + iloscZarezerwowanaIlosciowo + iloscZadysponowana;
-                        totalReserved += iloscZarezerwowanaIlosciowo + iloscZadysponowana;
-                        totalAvailable += iloscDostepna;
+                        var figures = StockFigures.Read(s);
+                        totalStock += figures.Physical;
+                        totalReserved += figures.Reserved;
+                        totalAvailable += figures.Available;
                     }
 
                     summary.TotalProducts++;
@@ -1022,7 +1022,8 @@ public class InventoryController : ControllerBase
                     summary.TotalReservedQuantity += totalReserved;
                     summary.TotalAvailableQuantity += totalAvailable;
 
-                    if (totalAvailable > 0)
+                    // In stock, out of stock and low stock are counted on the physical stock, reserved goods included.
+                    if (totalStock > 0)
                     {
                         summary.ProductsInStock++;
                     }
@@ -1032,7 +1033,7 @@ public class InventoryController : ControllerBase
                     }
 
                     var stanMinimalny = DynamicPropertyHelper.GetNullableDecimal(produkt, "StanMinimalny");
-                    if (stanMinimalny.HasValue && totalAvailable < stanMinimalny.Value)
+                    if (stanMinimalny.HasValue && totalStock < stanMinimalny.Value)
                     {
                         summary.ProductsLowStock++;
                     }
@@ -1278,10 +1279,8 @@ public class InventoryController : ControllerBase
                     decimal productQuantity = 0;
                     foreach (var stan in stany)
                     {
-                        var iloscDostepna = DynamicPropertyHelper.GetDecimal(stan, "IloscDostepna");
-                        var iloscZarezerwowana = DynamicPropertyHelper.GetDecimal(stan, "IloscZarezerwowanaIlosciowo");
-                        var iloscZadysponowana = DynamicPropertyHelper.GetDecimal(stan, "IloscZadysponowana");
-                        productQuantity += iloscDostepna + iloscZarezerwowana + iloscZadysponowana;
+                        // Reserved goods are still in the warehouse and have their value.
+                        productQuantity += StockFigures.Read(stan).Physical;
                     }
 
                     if (productQuantity <= 0) continue;
@@ -1636,7 +1635,8 @@ public class InventoryController : ControllerBase
     /// Bound to the typed overload <c>IloscWolna(DateTime?, Asortyment, Magazyn)</c>. The previous 2-argument call matched
     /// no overload in SDK 62, its exception was swallowed and today's <c>StanyMagazynowe</c> sum came back as if it were
     /// the free quantity. Now a failure is a 500 (details in the log), never a silent substitute. Without <c>date</c>
-    /// the SDK's "na dowolny dzień" applies; with it, receipts up to the end of that day count.
+    /// the SDK's "na dowolny dzień" applies; with it, receipts up to the end of that day count. IloscWolna leaves quantity
+    /// reservations out: Nexo issues at most <c>IloscWolna - reservedByQuantity</c> (<c>GET api/warehouses/stock/{symbol}</c>).
     /// </remarks>
     [HttpGet("free-quantity")]
     [ProducesResponseType(typeof(ApiResponse<FreeQuantityDto>), StatusCodes.Status200OK)]
@@ -1818,11 +1818,21 @@ public class InventorySummaryDto
 {
     public string? WarehouseSymbol { get; set; }
     public int TotalProducts { get; set; }
+
+    /// <summary>Products with physical stock, even if all of it is reserved.</summary>
     public int ProductsInStock { get; set; }
     public int ProductsOutOfStock { get; set; }
+
+    /// <summary>Products whose physical stock is below their minimum.</summary>
     public int ProductsLowStock { get; set; }
+
+    /// <summary>Sum of <see cref="InventoryItemDto.StockQuantity"/>.</summary>
     public decimal TotalStockQuantity { get; set; }
+
+    /// <summary>Sum of <see cref="InventoryItemDto.ReservedQuantity"/>.</summary>
     public decimal TotalReservedQuantity { get; set; }
+
+    /// <summary>Sum of <see cref="InventoryItemDto.AvailableQuantity"/>.</summary>
     public decimal TotalAvailableQuantity { get; set; }
 }
 
