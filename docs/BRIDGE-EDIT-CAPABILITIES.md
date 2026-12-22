@@ -81,6 +81,7 @@ number *contained* the one asked for (`FS 2024/07/7` could answer `FS 2024/07/77
 | `POST {id}/receipt-date` | PZ header date back to the day its stock entered (only within the number's month) | yes | yes |
 | `POST {id}/line-product` | Move one PZ line to another card | yes | yes |
 | `POST {id}/line-price` | Net price or net value of one PW line (`priceNet` or `valueNet`), all or nothing; lists the issues that took from it and the cost-correction range they need | yes | yes |
+| `PUT {id}/receipt-lines` | Lines of a saved PZ in one save: change quantity and/or net price, add, remove (`ReceiptLinesWriter`, 3.6) | yes | yes |
 | `POST pz-correction` | KPZ of a saved PZ no FZ realizes (`PurchaseCorrectionWriter`, 3.5.1) | yes | yes |
 | `POST {id}/associate` | Alias of `POST /api/documents/{id}/associate` (`DocumentSkojarzenie.AssociateLegacy`): a `Skojarzenie`, read back, branch-scoped (404). It used to write `DokumentyPowiazane` through `dynamic` and save the whole document, with no read-back | yes | no |
 
@@ -153,7 +154,8 @@ None of them changes business data except the diagnostics pair; diagnostics answ
 | FS: recalculation from gross, stock issue, warehouse date of the issue | `recalculate-from-gross`, `issue-stock` | |
 | Line product (FZ, PZ) | `line-product` | Same quantity and net price only. |
 | Line net price or value (PW) | `line-price` | **New.** One line; Nexo rounds (price to the document's price precision, value to the currency's). Issue costs follow only after `cost-correction`. |
-| Lines (quantity, price on other documents, VAT, add, remove) | none | Gap report gap 2. |
+| PZ lines: quantity, net price, add, remove | `PUT /api/warehouse-documents/{id}/receipt-lines` | **New.** All operations in one save; a line with anything taken from its delivery keeps its price and cannot go below what was taken or be removed. See 3.6. |
+| Lines of other documents (FS, FZ, WZ, RW, PW quantity, ZK …), VAT rate of a line | none | Gap report gap 2, narrowed to these. An invoiced PZ changes through its FZ (KFZ). |
 | Buyer, recipient, payer (FS, WZ), seller (FZ), supplier (PZ) | `PUT {id}/party` | **New.** See 3.2. |
 | Number alone | none | Gap 3.1. |
 
@@ -183,7 +185,8 @@ read-back, the API key's branches). It opens the document through the manager of
 `DataDokumentuZewnetrznego` does not exist [meta]; which member holds the supplier document date on a PZ is
 [unverified]), `description` (no `Opis`), `wystawilaOsobaId` (never bound: see §2.1) and unknown fields. An MMP is not edited (404).
 Also: `receipt-date` (PZ header date back to its stock date, same month), `line-product` and `line-price` (net price
-or value of one PW line; the issues that took from it keep their cost until `POST /api/inventory/cost-correction`).
+or value of one PW line; the issues that took from it keep their cost until `POST /api/inventory/cost-correction`), and
+`PUT {id}/receipt-lines` (the lines of a saved PZ: quantity, net price, add, remove; 3.6).
 
 ## 3. Gaps
 
@@ -830,6 +833,87 @@ Callers (read on 2026-12-09): the migrator (iluo-to-insert, main c8a98e7) uses o
 `receipt-return`; WolfFire (develop e48162056, main 84a1b102e) uses no correction endpoint; the bridge's MCP tools have
 none. No caller sends the old purchase correction shape.
 
+### 3.6 PZ lines (`PUT /api/warehouse-documents/{id}/receipt-lines`)
+
+Trigger (2026-12-22): placeholder PZ entered before the supplier's invoice (supplier "[DMS]", placeholder prices) must
+become the real delivery once the invoice is in. PZ MG/2026/09/82 (114778): 4 x DMSZEKM00434 at 30.00, two TOYA invoices
+(1 at 31.22, 3 at 31.21); PZ MG/2026/11/98 (116220): two redundant lines (24 x DMSZEKM00240, nothing taken) to be reused
+for another delivery with 7 other lines.
+
+**What Nexo does with a line whose delivery was issued** (SDK 63.0.0.9652, `InsERT.Moria.Logistyka`):
+
+- It does **not** recalculate the issues' cost; it refuses the edit.
+  `WspolneOgraniczeniaEdycjiDokumentow.BlokujPrzyjecieRozchodowane_Pozycje_Cenowe` blocks a price change when the line's
+  delivery is issued (`EgzekutorUtils.CzyRozchodowane(Przyjecie)`) and its cost is not entered by hand
+  (`MetodaWyznaczaniaKosztuPozycji` ≠ `WpisanyRecznie`) [IL], with "Nie można edytować, jeśli przyjęcie pozycji jest już
+  rozchodowane." (`NieMoznaZmienicGdyPozycjaJestRozchodowana`) [res]. Production, 18.12.2026: the `line-price` dry run on
+  PW MG/2026/12/39 (issued on WZ 12/37) got exactly that refusal; the price moved only after the issue was moved to a
+  technical PW with `lot-swap` and back (`paperclipai/data/nexo/stock/pw39-price-fix-20261218`) [bridge].
+- `BlokujPrzyjecieRozchodowane_Pozycje` blocks line edits when the delivery or its returns are issued [IL]; which
+  properties it guards was not found (the registration is not in the IL read), so whether Nexo lets the **quantity** of a
+  partly issued line go down to what was taken is [unverified]: the bridge allows it and Nexo's refusal, if any, comes
+  back in `errors`.
+- Removing a line with issues: `DyspozytorPrzyjec.UsunPrzyjecia` → "Nie można usunąć przyjęcia z rozchodami."
+  (`NieMoznaUsunacPrzyjeciaZRozchodami`) [IL, res]. Below what was issued: "Nie można zmniejszyć ilości poniżej ilości
+  rozchodowanej: {0}." (`NieMoznaZmniejszycPonizejIlosciRozchodowanej`, used by the KPZ and the specification
+  propagation) [res].
+- What is taken: `IDokumentPrzyjmujacy.PodajIloscNierozchodowana(PozycjaDokumentu)` ("Ilość w jednostce bazowej" [doc])
+  → `DyspozycjeHelper.PodajIloscNierozchodowana(pozycja, null)`: Σ over the line's receipts of (`Przychod.Ilosc` − Σ
+  `Rozchody.Ilosc`), dispositions included [IL].
+- `lot-swap` moves an issue to another delivery but does not recalculate document cost fields; the cost of the issue
+  follows the new delivery only after `POST /api/inventory/cost-correction` (KK) over the issue days [bridge].
+
+**What the endpoint does.** One `ExecuteWithLockAsync`: SQL facts → checks → Nexo's copy (`PrzyjeciaZewnetrzne().Znajdz`)
+→ operations in request order (`Ilosc`, `Cena.NettoPrzedRabatem`, `Pozycje.Remove`, `Pozycje.Dodaj(Asortyment, decimal,
+JednostkaMiaryAsortymentu)`) → `Przelicz()` → the copy against the plan → `MoznaZapisac` → (`validateOnly` stops) →
+`Zapisz()` → SQL read-back. Guards:
+
+- `expectedNumber` and `expectedLines` (every line now: `lineId`, `productSymbol`, `quantity`, `priceNet`) required to
+  save; another number or any line missing, extra or different → 409, nothing opened. A `validateOnly` response lists
+  `expectedLines`. Unknown fields at any level → 400.
+- Refused before Nexo opens anything: not a PZ (PW → `line-price`, FZ → KFZ), cancelled, not PLN, calculated from gross,
+  booked or being booked (3–5), with a KPZ, linked with an FZ or KFZ in any relation (told by entity type), realizing or
+  realized by another document (e.g. ZD), automatic (an FZ's PZ), adding cost to another document, paid or settled,
+  payments or links unreadable, in Nexo's locked period (`PeriodLock`, both dates when the setting is unreadable).
+  Associations and related documents are listed (`linkedDocuments`), not refused.
+- Per line, against what was taken from its delivery (SQL: `Przyjecie.Partie[].Przychody[].Rozchody`, issues and
+  dispositions, base unit; Nexo's own `PodajIloscNierozchodowana` on the copy must not show more): a price change with
+  anything taken, a removal with anything taken, a quantity below what was taken; a line in a line realization; a
+  discounted line's price; a change that changes nothing; prices > 2 decimals or ≤ 0; quantities ≤ 0 (removal is `remove`)
+  or > 4 decimals; a receipt left without lines.
+- New lines: product by `productId` or a unique `productSymbol`; refused when missing, ambiguous, in the recycle bin, a
+  service, or without the unit named (symbol or name; default the base unit); refused when Nexo gives it a discount.
+- Stock going out (lowered or removed lines): free on the receipt's day and now (`IloscWolna`) and enough left now for
+  quantity reservations (`IloscZarezerwowanaIlosciowo`, which `IloscWolna` does not subtract).
+- On the copy: untouched lines identical (product, quantity, unit, VAT, price, values), changed lines exactly as planned
+  with value = quantity × price ± 0.005, one new line per `add` and nothing else (e.g. no deposit line), header (number,
+  dates, warehouse, status, supplier, currency) unchanged, net total = Σ line net values.
+- After `Zapisz()`: lines, totals and header read back in SQL; any difference → 500 `notKept` (`saved: true`).
+  `Zapisz()` throwing → 500, `saved` absent.
+- The response lists every line before (with `taken` and `issues`: document, date, quantity, warehouse cost) and after,
+  and, when a line the operations name has issues, the `cost-correction` range they need once moved and repriced.
+
+**Recipe: split a placeholder PZ** (PZ MG/2026/09/82, 3 of 4 issued on RW MG/2026/09/22 on 28.09.2026):
+
+1. `POST /api/warehouse-documents/pz`: a new PZ for the part that was issued (3 x DMSZEKM00434 at 31.21, supplier TOYA,
+   external number of that invoice), dated **on or before the issues** (28.09.2026): `lot-swap` refuses a delivery later
+   than the issue.
+2. `GET /api/inventory/lot-trace?symbol=DMSZEKM00434&warehouse=MG` (or `GET /api/documents/{newId}/line-links`): the new
+   PZ's receipt id (`Przychody.Id`) and the issue id of RW 09/22 (129474).
+3. `POST /api/inventory/lot-swap` `{ issueId: 129474, toReceiptId: <new>, quantity: 3 }`, dry run, then `apply`.
+4. `PUT /api/warehouse-documents/114778/receipt-lines` `{ expectedNumber, expectedLines, operations: [ { op: "change",
+   lineId: 141851, quantity: 1, priceNet: 31.22 } ] }`: `validateOnly` first, then save. Nothing is taken from the line
+   any more, so its price may change and it may go down to 1. Other goods of the same invoice (e.g. a blow gun at 10.15)
+   go in with `{ op: "add", productSymbol, quantity, priceNet }`.
+5. Supplier [DMS] → TOYA: `PUT /api/documents/114778/party` (placeholder supplier, separate PR) or Subiekt.
+6. `POST /api/inventory/cost-correction` `{ warehouse: "MG", dateFrom: "2026-09-28", dateTo: "2026-09-28" }` (range from
+   the response's `costCorrection`), dry run, then `apply`: RW 09/22 takes the real cost (whether PW 09/22, the kit it
+   feeds, follows in the same KK is shown by its dry run).
+7. The FZ from the PZ: `POST /api/documents/purchase-invoice/from-receipts`.
+
+When nothing was issued from the placeholder (PZ 11/98), step 4 alone does it: `remove` the old lines and `add` the
+delivery's lines in one save; the supplier still needs step 5 (a supplier with another NIP is outside `party`).
+
 ## 4. What this branch adds: `PUT /api/documents/{id}/dates`
 
 Why a dedicated endpoint and not `PATCH`: `PATCH` is dynamic, saves whatever part worked, has no `validateOnly`, and
@@ -970,4 +1054,10 @@ Whether Nexo's JPK generator takes exactly `DataWprowadzenia` was not read from 
   whether `IstniejeRachunekOTymSamymNumerzeBlad` (another contractor's number) blocks the save or only warns; whether a
   VATIN on a card that is not an EU taxpayer is refused (the docs say `NIPUE` needs `PodatnikUE`, the validator only
   checks the reverse; the bridge always sets both).
+- `PUT /api/warehouse-documents/{id}/receipt-lines` (3.6) compiled against SDK 63.0.0.9652 but never ran: that EF6
+  translates the line projections (`Cena.NettoPrzedRabatem`, `Cena.RabatWartosc`, the delivery sums over
+  `Przyjecie.Partie[].Przychody[].Rozchody`), that `Pozycje.Remove` and `Pozycje.Dodaj(Asortyment, decimal,
+  JednostkaMiaryAsortymentu)` on a saved PZ's copy save as expected, that Nexo keeps a 2-decimal price exactly, that it
+  allows a quantity change on a partly issued line, and whether it adds lines of its own (deposits); the copy and
+  read-back checks refuse whatever differs. First use: `validateOnly` on PZ 09/82 after the `lot-swap`.
 - Everything marked [unverified] above.

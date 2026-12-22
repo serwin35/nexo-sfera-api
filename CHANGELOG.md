@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-22) - lines of a saved PZ (`receipt-lines`)
+- `PUT /api/warehouse-documents/{id}/receipt-lines` with `{ expectedNumber, expectedLines, operations, validateOnly }`
+  changes the lines of a saved external receipt (PZ) in one save: `change` (quantity and/or net price), `add`, `remove`.
+  For a placeholder PZ turned into the real delivery. Typed (`ReceiptLinesWriter`, `ReceiptLinesRules`), one
+  `ExecuteWithLockAsync`, `MoznaZapisac`, one `Zapisz()`, read-back in SQL (500 `notKept` otherwise).
+- Nexo refuses a price change on a line whose delivery was issued and never recalculates the issues' cost (IL
+  `BlokujPrzyjecieRozchodowane_Pozycje_Cenowe`; production refusal on PW MG/2026/12/39, 18.12.2026). The bridge refuses
+  first: a price change or removal of a line with anything taken from its delivery (issues and dispositions), a quantity
+  below it. The response lists the issues and the `cost-correction` range; the recipe (new PZ, `lot-swap`, then the
+  price, then KK) is in `docs/BRIDGE-EDIT-CAPABILITIES.md` §3.6.
+- Refused (400, nothing saved): not a PZ, cancelled, not PLN, gross, booked, with a KPZ, linked with an FZ/KFZ,
+  realizing or realized, automatic, paid or settled, locked period, prices with more than 2 decimals, discounts, unknown
+  or ambiguous products, missing units, stock not free or held by quantity reservations, any difference on Nexo's copy.
+  409 on `expectedNumber`/`expectedLines`. `capabilities`: `receiptLineEdit`, `receiptLineEditOperations`,
+  `receiptLineEditFields`. Gap 2 narrowed to lines of other documents.
+
 ### Security (2026-12-22) - no exception text in responses (COD-3133)
 - A technical error no longer sends the text of its exception (SQL, paths, connection details) or its stack trace to the
   client. `errors` of a 500 is `["Internal bridge error; see the bridge log, traceId: <id>"]`; the status and the shape of
