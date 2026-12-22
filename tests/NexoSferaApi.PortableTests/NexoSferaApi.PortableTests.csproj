@@ -43,6 +43,8 @@
     <Compile Include="../../src/Helpers/NumberReservation.cs" Link="Linked/NumberReservation.cs" />
     <Compile Include="../../src/Helpers/ReceiptLinesRules.cs" Link="Linked/ReceiptLinesRules.cs" />
     <Compile Include="../../src/Models/Requests/ReceiptLinesRequest.cs" Link="Linked/ReceiptLinesRequest.cs" />
+    <Compile Include="../../src/Helpers/AssemblyProductionRules.cs" Link="Linked/AssemblyProductionRules.cs" />
+    <Compile Include="../../src/Models/Requests/AssemblyProductionRequest.cs" Link="Linked/AssemblyProductionRequest.cs" />
   </ItemGroup>
 
 </Project>

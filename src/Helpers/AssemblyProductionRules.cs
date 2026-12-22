@@ -1,0 +1,210 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
+using NexoSferaApi.Models.Requests;
+
+namespace NexoSferaApi.Helpers;
+
+/// <summary>One component of a validated request: the quantity for one kit, in <see cref="Unit"/>.</summary>
+public sealed record AssemblyProductionComponent(int ProductId, decimal QuantityPerKit, string Unit);
+
+/// <summary>
+/// A request after <see cref="AssemblyProductionRules.Validate"/>. <see cref="Components"/> is the whole composition, or
+/// null when it comes from the kit card.
+/// </summary>
+public sealed record AssemblyProductionOrder(
+    int KitId, decimal Quantity, string WarehouseSymbol, IReadOnlyList<AssemblyProductionComponent>? Components, bool Apply);
+
+/// <summary>
+/// The rules of <c>POST /api/assembly/production</c> that need no SDK: the shape of the request (400) and the comparison of
+/// the components Nexo holds with the requested ones. <see cref="AssemblyProduction"/> feeds them what it read.
+/// </summary>
+public static class AssemblyProductionRules
+{
+    public const string FromCard = "card";
+    public const string FromList = "list";
+
+    /// <summary>Nexo cuts a component's quantity for one kit to 6 decimals before it multiplies it by the kits.</summary>
+    private const int QuantityDecimals = 6;
+
+    private static readonly Regex QuantityText = new(@"^\d{1,9}(\.\d{1,6})?$", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// A component line as Nexo holds it: the quantity for one kit and for all of them, and the decimals Nexo rounds the
+    /// total up to (<c>JednostkaMiaryAsortymentu.Precyzja</c>, negative for tens; null when the unit does not round).
+    /// </summary>
+    public sealed record HeldComponent(int ProductId, string? Unit, decimal PerKit, decimal Total, int? UnitDecimals);
+
+    /// <summary>One message per problem, or the typed order when there is none.</summary>
+    public static (List<string> Errors, AssemblyProductionOrder? Order) Validate(AssemblyProductionRequest? request)
+    {
+        var errors = new List<string>();
+        if (request == null)
+        {
+            errors.Add("body: the request is required.");
+            return (errors, null);
+        }
+
+        if (request.KitId is not > 0)
+        {
+            errors.Add("kitId: required (the Nexo product id of the kit).");
+        }
+
+        if (request.Quantity is not > 0)
+        {
+            errors.Add("quantity: required, greater than 0.");
+        }
+
+        if (string.IsNullOrWhiteSpace(request.WarehouseSymbol))
+        {
+            errors.Add("warehouseSymbol: required.");
+        }
+
+        List<AssemblyProductionComponent>? components = null;
+        switch (request.Composition)
+        {
+            case FromCard when request.Components is { Count: > 0 }:
+                errors.Add($"components: not allowed with composition {FromCard}.");
+                break;
+            case FromCard:
+                break;
+            case FromList:
+                components = Components(request.Components, errors);
+                break;
+            default:
+                errors.Add($"composition: required, {FromCard} or {FromList}.");
+                break;
+        }
+
+        return errors.Count > 0
+            ? (errors, null)
+            : (errors, new AssemblyProductionOrder(
+                request.KitId!.Value, request.Quantity!.Value, request.WarehouseSymbol!.Trim(), components, request.Apply));
+    }
+
+    /// <summary>
+    /// The components Nexo holds against the requested ones: each requested product once, in its unit, with exactly its
+    /// quantity for one kit, and nothing else. The total may exceed quantity x kits by less than one step of the unit,
+    /// because Nexo rounds it up.
+    /// </summary>
+    public static List<string> CompositionErrors(
+        IReadOnlyCollection<AssemblyProductionComponent> requested, IReadOnlyCollection<HeldComponent> held, decimal kits)
+    {
+        var errors = new List<string>();
+        foreach (var component in requested)
+        {
+            var name = $"Component {component.ProductId}";
+            var lines = held.Where(line => line.ProductId == component.ProductId).ToList();
+            if (lines.Count != 1)
+            {
+                errors.Add($"{name}: {lines.Count} lines on the order, expected 1.");
+                continue;
+            }
+
+            var line = lines[0];
+            if (!SameUnit(line.Unit, component.Unit))
+            {
+                errors.Add($"{name}: in {line.Unit ?? "no unit"}, requested in {component.Unit}.");
+            }
+
+            if (Round(line.PerKit) != component.QuantityPerKit)
+            {
+                errors.Add($"{name}: {Number(line.PerKit)} for one kit, requested {Number(component.QuantityPerKit)}.");
+            }
+
+            var needed = component.QuantityPerKit * kits;
+            var excess = Round(line.Total - needed);
+            if (excess < 0 || (excess > 0 && excess >= Step(line.UnitDecimals)))
+            {
+                errors.Add($"{name}: {Number(line.Total)} in total, but {Number(component.QuantityPerKit)} x {Number(kits)} is {Number(needed)}.");
+            }
+        }
+
+        errors.AddRange(held
+            .Where(line => requested.All(component => component.ProductId != line.ProductId))
+            .Select(line => $"Component {line.ProductId} is on the order, but was not requested."));
+        return errors;
+    }
+
+    /// <summary>
+    /// The PW receives the kits at the cost of the components the RW issued, so both costs are the same to the grosz.
+    /// </summary>
+    public static string? CostError(decimal issued, decimal received) =>
+        Math.Round(issued, 2, MidpointRounding.AwayFromZero) == Math.Round(received, 2, MidpointRounding.AwayFromZero)
+            ? null
+            : $"The RW issued components worth {Number(issued)}, but the PW received the kits at {Number(received)}.";
+
+    public static bool SameUnit(string? left, string? right) =>
+        string.Equals(left?.Trim(), right?.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    private static List<AssemblyProductionComponent> Components(
+        List<AssemblyProductionComponentRequest>? requested, List<string> errors)
+    {
+        var components = new List<AssemblyProductionComponent>();
+        if (requested is not { Count: > 0 })
+        {
+            errors.Add($"components: required with composition {FromList}.");
+            return components;
+        }
+
+        var products = new HashSet<int>();
+        for (var i = 0; i < requested.Count; i++)
+        {
+            var component = requested[i];
+            var before = errors.Count;
+            if (component?.ProductId is not > 0)
+            {
+                errors.Add($"components[{i}].productId: required (a Nexo product id).");
+            }
+            else if (!products.Add(component.ProductId.Value))
+            {
+                errors.Add($"components[{i}].productId: {component.ProductId} is already on another component.");
+            }
+
+            if (!TryParseQuantity(component?.QuantityPerKit, out var quantity))
+            {
+                errors.Add($"components[{i}].quantityPerKit: a decimal string greater than 0 with at most {QuantityDecimals} decimal places, such as \"1\" or \"0.024\".");
+            }
+
+            if (string.IsNullOrWhiteSpace(component?.Unit))
+            {
+                errors.Add($"components[{i}].unit: required (the symbol of a unit of the product).");
+            }
+
+            if (errors.Count == before)
+            {
+                components.Add(new AssemblyProductionComponent(component!.ProductId!.Value, quantity, component.Unit!.Trim()));
+            }
+        }
+
+        return components;
+    }
+
+    private static bool TryParseQuantity(string? text, out decimal value)
+    {
+        value = 0;
+        return text != null && QuantityText.IsMatch(text)
+            && decimal.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out value)
+            && value > 0;
+    }
+
+    /// <summary>One step of a unit kept to <paramref name="decimals"/> places: 0.001 for 3, 10 for -1.</summary>
+    private static decimal Step(int? decimals)
+    {
+        if (decimals == null)
+        {
+            return 0;
+        }
+
+        var step = 1m;
+        for (var i = 0; i < Math.Abs(decimals.Value); i++)
+        {
+            step = decimals > 0 ? step / 10 : step * 10;
+        }
+
+        return step;
+    }
+
+    private static decimal Round(decimal value) => Math.Round(value, QuantityDecimals, MidpointRounding.AwayFromZero);
+
+    private static string Number(decimal value) => Round(value).ToString("0.######", CultureInfo.InvariantCulture);
+}
