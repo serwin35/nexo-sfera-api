@@ -6293,7 +6293,7 @@ public class DocumentsController : ControllerBase
         };
     }
 
-    private static DocumentDto MapDocumentToDto(dynamic dokument)
+    private DocumentDto MapDocumentToDto(dynamic dokument)
     {
         try
         {
@@ -6394,9 +6394,6 @@ public class DocumentsController : ControllerBase
                 // Split payment
                 SplitPayment = DynamicPropertyHelper.GetNullableBool(dokument, "MechanizmPodzielonejPlatnosci"),
 
-                // KSeF
-                KsefStatus = MapKsefStatus(dokument),
-
                 // Personnel
                 IssuedBy = DynamicPropertyHelper.GetString(dokument, "Wystawil"),
                 ReceivedBy = DynamicPropertyHelper.GetString(dokument, "Odebral"),
@@ -6453,6 +6450,7 @@ public class DocumentsController : ControllerBase
             // DataModyfikacji do not exist on Dokument).
             DocumentReader.EnrichDetail(dto, (object)dokument);
             InvoiceForm.Fill(dto, (object)dokument);
+            FillKsefNumber(dto);
             return dto;
         }
         catch
@@ -6499,34 +6497,19 @@ public class DocumentsController : ControllerBase
         }
     }
 
-    private static KsefStatusDto? MapKsefStatus(dynamic dokument)
+    /// <summary>
+    /// <c>ksefStatus.ksefNumber</c> of the document detail (<see cref="DocumentKsefNumber"/>). A failed read is logged and
+    /// leaves it null: the document is still answered.
+    /// </summary>
+    private void FillKsefNumber(DocumentDto dto)
     {
         try
         {
-            var ksefNumber = DynamicPropertyHelper.GetString(dokument, "NumerKSeF");
-            var ksefStatus = DynamicPropertyHelper.GetString(dokument, "StatusKSeF");
-
-            // Only return if there's KSeF data
-            if (string.IsNullOrEmpty(ksefNumber) && string.IsNullOrEmpty(ksefStatus))
-            {
-                return null;
-            }
-
-            return new KsefStatusDto
-            {
-                KsefNumber = ksefNumber,
-                Status = ksefStatus,
-                SendDate = DynamicPropertyHelper.GetDateTime(dokument, "DataWyslaniaDoKSeF"),
-                AcceptanceDate = DynamicPropertyHelper.GetDateTime(dokument, "DataAkceptacjiKSeF"),
-                ErrorMessage = DynamicPropertyHelper.GetString(dokument, "BladKSeF"),
-                IsRequired = DynamicPropertyHelper.GetNullableBool(dokument, "WymagaKSeF"),
-                // SDK 60.0.0: SesjaInteraktywnaKsef removed, NIPSprzedawcy added
-                SellerNIP = DynamicPropertyHelper.GetString(dokument, "NIPSprzedawcy")
-            };
+            DocumentKsefNumber.Fill(dto, DocumentKsefNumber.Read(_sferaService.GetSfera(), dto.Id));
         }
-        catch
+        catch (Exception ex)
         {
-            return null;
+            _logger.LogWarning(ex, "Error reading the KSeF number of document {Id}", dto.Id);
         }
     }
 
@@ -6615,7 +6598,6 @@ public class DocumentsController : ControllerBase
                 SplitPayment = DynamicPropertyHelper.GetNullableBool(dokument, "MechanizmPodzielonejPlatnosci"),
                 Notes = DynamicPropertyHelper.GetString(dokument, "Uwagi"),
                 CreatedAt = DynamicPropertyHelper.GetDateTime(dokument, "DataUtworzenia"),
-                KsefStatus = MapKsefStatus(dokument),
                 PaymentBreakdown = MapPaymentBreakdown(dokument),
                 Items = new List<DocumentItemDto>()
             };

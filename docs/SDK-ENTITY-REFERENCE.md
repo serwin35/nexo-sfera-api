@@ -35,7 +35,7 @@ fields through a typed helper (`Helpers/*Reader.cs`): a wrong member name is the
 | Relations | `DokumentyRealizowane`, `DokumentyRealizujace`, `DokumentyPowiazane`, `DokumentPowiazany` | |
 | Notes | `Uwagi`, `Tytul`, `Podtytul` | |
 | Split payment | `WymagaPodzielonejPlatnosci`, `NettoPodlegajacePodzielonejPlatnosci` | |
-| KSeF | `NumerKSeFDokumentu`, `DataWystawieniaNadanaPrzezKSEF`; DokumentHandlowy: `RodzajFakturyKsef`, `TerminPrzeslaniaDoKsef`, `AwariaKSeF` | |
+| KSeF | `DokumentyElektroniczne[].NumerKSeF`, `ReczniePowiazanyDokumentElektroniczny.NumerKSeF`, `NumerKSeFDokumentu.Numer`, `DaneUsunietychDokumentowElektronicznych[].NumerKSeF`, `DataWystawieniaNadanaPrzezKSEF`; DokumentHandlowy: `RodzajFakturyKsef`, `TerminPrzeslaniaDoKsef`, `AwariaKSeF` | the KSeF number, in this order (`DocumentKsefNumber`); `NumerKSeFDokumentu` is only a number typed by hand on a **purchase** document, never set on an FS |
 
 | Header / audit | `Naglowek` (`NaglowekEncji`): `Utworzono`, `Zmieniono`, `Usunieto`, `Wydrukowano` (`DateTimeOffset`), `*OperatorNazwa` | the only creation / modification time; `Rozrachunek.Naglowek.Zmieniono` moves on payments |
 | Cancelled | `StatusDokumentu.Uniewazniony` (bool) | also `Zamkniety`/`Zaakceptowany` (`bool?`), `Mnemonik`, `Nazwa` |

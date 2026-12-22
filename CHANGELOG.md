@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-22) - KSeF number of a document (COD-5267)
+- `GET /api/documents/{id}` (and `by-number`, `PATCH {id}`, the read-back of `purchase-invoice/from-receipts`) returns the
+  KSeF number in `ksefStatus.ksefNumber`. It was always null: the mapper read `Dokument.NumerKSeF`, which does not exist in
+  the SDK. That mapper is gone; none of the members it read exist, so no other field of `ksefStatus` changes.
+- The number comes from where SDK 63.0.0.9652 takes it itself: the linked e-document (`DokumentyElektroniczne`), the one
+  linked by hand, the number typed on a purchase document (`NumerKSeFDokumentu`, never set on an FS), and last the data of
+  a deleted e-document. One SQL query per document. Without a number it stays null, and without a number and a status
+  `ksefStatus` stays null.
+
 ### Fixed (2026-12-19) - MM in one step, all or nothing (COD-5232)
 - `POST /api/warehouse-documents/mm` never worked (always 500: `DaneDomyslne.PrzesuniecieMiedzymagazynowe` does not
   exist) and would have made only the MMW, so the goods would leave the source warehouse and reach the target one only
