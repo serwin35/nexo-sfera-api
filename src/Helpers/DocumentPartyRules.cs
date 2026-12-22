@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using NexoSferaApi.Models.Dto;
 using NexoSferaApi.Models.Requests;
 
 namespace NexoSferaApi.Helpers;
@@ -118,6 +119,12 @@ public static class DocumentPartyRules
     public const string AddsCostTo = "adds-cost-to";
 
     /// <summary>
+    /// A document that adds cost to a line of this one (<c>PozycjaDokumentu.DokumentyZwiekszajaceKoszty</c>), e.g. a
+    /// carrier's invoice added to a PZ line; the other side of <see cref="AddsCostTo"/>.
+    /// </summary>
+    public const string CostAddedBy = "cost-added-by";
+
+    /// <summary>
     /// The contractor cards a document's party fields name: <c>Podmiot</c>, <c>Odbiorca</c>, <c>NabywcaSprzedawca</c>
     /// (with <c>RolaInnegoPodmiotu</c>), <c>Dostawca</c>, <c>MojaFirma</c>, and the card of <c>Platnik</c> (a
     /// <c>PodmiotHistoria</c>).
@@ -158,7 +165,15 @@ public static class DocumentPartyRules
     /// <summary>A payment of the document (<c>PlatnoscDokumentu</c>).</summary>
     public sealed record Payment(int Id, byte Kind, decimal Amount, bool HasCashFlow);
 
-    public sealed record LinkedDocument(int Id, string? Symbol, string? Number, string Relation);
+    /// <summary>A document linked to this one.</summary>
+    public sealed record LinkedDocument(int Id, string? Symbol, string? Number, string Relation)
+    {
+        /// <summary>
+        /// The unit it was entered in (<see cref="DocumentReadScope.Readable"/>); null when it was not read, which hides the
+        /// document from a key with branches (fail closed).
+        /// </summary>
+        public DocumentUnit? Unit { get; init; }
+    }
 
     /// <summary>
     /// The contractor data the document prints: <c>PodmiotWybrany</c> (name, NIP, the card it was taken from) and
@@ -364,6 +379,31 @@ public static class DocumentPartyRules
         IssuerReadable(record, grantedBranches)
             ? record
             : record with { DocumentId = null, DocumentNumber = null, Cost = null, Withheld = true };
+
+    /// <summary>
+    /// Whether a key granted <paramref name="grantedBranches"/> (empty: no limit) may see <paramref name="document"/>, as
+    /// <c>GET {id}/line-links</c> decides it. A document whose unit was not read is hidden.
+    /// </summary>
+    private static bool LinkReadable(LinkedDocument document, IReadOnlyCollection<string> grantedBranches) =>
+        grantedBranches.Count == 0
+        || (document.Unit is DocumentUnit unit && DocumentReadScope.Readable(grantedBranches, unit));
+
+    /// <summary>
+    /// The linked document as answered to a key granted <paramref name="grantedBranches"/>: whole when the key may see it,
+    /// else only its symbol and relation, <c>accessible: false</c>, as <c>GET {id}/line-links</c> answers such a link.
+    /// </summary>
+    public static DocumentPartyLinkDto Link(LinkedDocument document, IReadOnlyCollection<string> grantedBranches)
+    {
+        var readable = LinkReadable(document, grantedBranches);
+        return new DocumentPartyLinkDto
+        {
+            Id = readable ? document.Id : null,
+            Number = readable ? document.Number : null,
+            Symbol = document.Symbol,
+            RelationType = document.Relation,
+            Accessible = readable,
+        };
+    }
 
     /// <summary>
     /// True when a party change of <paramref name="symbol"/> reads the stock of its receiving lines before and after the
@@ -652,7 +692,7 @@ public static class DocumentPartyRules
         else if (document.Linked.Count > 0 || document.LinkCount > 0)
         {
             var listed = document.Linked.Count > 0
-                ? string.Join(", ", document.Linked.Select(Describe))
+                ? string.Join(", ", document.Linked.Select(d => Describe(d, grantedBranches)))
                 : $"{document.LinkCount} document(s) Nexo keeps a link to";
             errors.Add($"{name}: it is linked to {listed}; linked documents are not moved together by this endpoint, so nothing " +
                        "was changed. Each is listed in linkedDocuments.");
@@ -890,22 +930,34 @@ public static class DocumentPartyRules
     }
 
     /// <summary>
-    /// The stock of the document's receiving lines after the save against before it, one message per difference: a lot,
-    /// receipt or issue that is gone, new, or changed in any field (quantity, date, warehouse, the lot or receipt it
-    /// belongs to, the document that issued it, its cost). Empty: a party change left the stock as it was, and every issue
-    /// taken from the document's lots still takes the same quantity from the same receipt. The records are compared whole;
-    /// the messages describe them as answered to a key granted <paramref name="grantedBranches"/> (<see cref="RedactStock"/>).
+    /// The stock after the save against before it (<see cref="StockChanges"/>): what the save may have changed, and what
+    /// another document took meanwhile.
     /// </summary>
-    public static List<string> StockChanges(
+    public sealed record StockDifferences(List<string> Changed, List<string> TakenMeanwhile);
+
+    /// <summary>
+    /// The stock of the document's receiving lines after the save against before it, one message per difference.
+    /// <see cref="StockDifferences.Changed"/> is what a party change must not do: a lot, receipt, issue or reservation that
+    /// is gone, or changed in any field (quantity, date, warehouse, the lot or receipt it belongs to, the document that
+    /// issued it, its cost), and a new record the save itself may have made. <see cref="StockDifferences.TakenMeanwhile"/>
+    /// lists issues and reservations another document took from the lots between the two reads (a WZ entered in Subiekt):
+    /// the save moved nothing. A new record counts as such only when every record read before is unchanged and it is
+    /// <see cref="MayBeTakenMeanwhile"/>. The records are compared whole; the messages describe them as answered to a key
+    /// granted <paramref name="grantedBranches"/> (<see cref="RedactStock"/>).
+    /// </summary>
+    public static StockDifferences StockChanges(
         IReadOnlyList<StockRecord> before,
         IReadOnlyList<StockRecord> after,
         IReadOnlyCollection<string> grantedBranches)
     {
+        // An issue and a reservation are both a Rozchod: a reservation that became an issue is one changed record.
+        static (string Table, int Id) Key(StockRecord record) => (record.Kind == StockReservation ? StockIssue : record.Kind, record.Id);
+
         var changes = new List<string>();
-        var was = before.GroupBy(r => (r.Kind, r.Id)).ToDictionary(g => g.Key, g => g.First());
-        var now = after.GroupBy(r => (r.Kind, r.Id)).ToDictionary(g => g.Key, g => g.First());
+        var was = before.GroupBy(Key).ToDictionary(g => g.Key, g => g.First());
+        var now = after.GroupBy(Key).ToDictionary(g => g.Key, g => g.First());
         string Shown(StockRecord record) => Describe(RedactStock(record, grantedBranches));
-        foreach (var (key, record) in was.OrderBy(p => p.Key.Kind, StringComparer.Ordinal).ThenBy(p => p.Key.Id))
+        foreach (var (key, record) in was.OrderBy(p => p.Key.Table, StringComparer.Ordinal).ThenBy(p => p.Key.Id))
         {
             if (!now.TryGetValue(key, out var saved))
             {
@@ -929,13 +981,40 @@ public static class DocumentPartyRules
             }
         }
 
-        foreach (var (_, record) in now.Where(p => !was.ContainsKey(p.Key)).OrderBy(p => p.Key.Kind, StringComparer.Ordinal).ThenBy(p => p.Key.Id))
+        var added = now.Where(p => !was.ContainsKey(p.Key))
+            .OrderBy(p => p.Key.Table, StringComparer.Ordinal)
+            .ThenBy(p => p.Key.Id)
+            .Select(p => p.Value)
+            .ToList();
+
+        // Next to a changed or missing record, a new one may be the same goods posted again by the save.
+        var unchanged = changes.Count == 0;
+        var meanwhile = new List<string>();
+        foreach (var record in added)
         {
-            changes.Add($"stock: {Shown(record)} is new.");
+            if (unchanged && MayBeTakenMeanwhile(record, before))
+            {
+                meanwhile.Add($"stock: {Shown(record)} is new: another document took it from the PZ while the supplier was being " +
+                              "changed. Every lot, receipt and issue read right before the save is unchanged.");
+            }
+            else
+            {
+                changes.Add($"stock: {Shown(record)} is new.");
+            }
         }
 
-        return changes;
+        return new StockDifferences(changes, meanwhile);
     }
+
+    /// <summary>
+    /// Whether a record that was not in <paramref name="before"/> can come from another document: a reservation, or an
+    /// issue of a known document that had taken nothing from the PZ, taken from a receipt that was there before. A new lot
+    /// or receipt, and another issue of a document that took from the PZ already, may come from the save.
+    /// </summary>
+    private static bool MayBeTakenMeanwhile(StockRecord record, IReadOnlyList<StockRecord> before) =>
+        before.Any(r => r.Kind == StockReceipt && r.Id == record.ReceiptId && r.LotId == record.LotId)
+        && (record.Kind == StockReservation
+            || (record.Kind == StockIssue && record.DocumentId != null && before.All(r => r.DocumentId != record.DocumentId)));
 
     /// <summary>
     /// EU VAT number prefixes (VIES) other than Poland's: a Polish number must be a NIP with a valid check digit. Greece is
@@ -1152,11 +1231,23 @@ public static class DocumentPartyRules
 
     /// <summary>
     /// The checks of <see cref="NotKept"/> that hold for any saved document, on a document whose role already names the
-    /// target (a replay): the printed data belongs to the main contractor, and each settlement names the financial party.
+    /// target (a replay): the printed data belongs to the main contractor and carries <paramref name="expectedPrintedNip"/>
+    /// (<see cref="PrintedNipOnReplay"/>; null: not compared), and each settlement names the financial party.
     /// </summary>
-    public static List<string> NotKeptOnReplay(string symbol, PartyFields fields, int? mainHistoryContractorId, IReadOnlyList<Settlement> settlements)
+    public static List<string> NotKeptOnReplay(
+        string symbol,
+        PartyFields fields,
+        int? mainHistoryContractorId,
+        IReadOnlyList<Settlement> settlements,
+        string? printedNip = null,
+        string? expectedPrintedNip = null)
     {
         var errors = new List<string>();
+        if (PrintedNipNotKept(printedNip, expectedPrintedNip) is { } nipError)
+        {
+            errors.Add(nipError);
+        }
+
         if (mainHistoryContractorId != fields.Main)
         {
             errors.Add($"the printed contractor data (PodmiotWybrany) belongs to {Card(mainHistoryContractorId)}, the document " +
@@ -1172,6 +1263,42 @@ public static class DocumentPartyRules
 
         return errors;
     }
+
+    /// <summary>
+    /// The NIP the printed contractor data must carry on a replay, as <see cref="NotKept"/> checks it after a
+    /// <see cref="SupplierFromOwnCompany"/> save: the target's, when the role is one of <see cref="FromOwnCompanyRoles"/>.
+    /// Null (not compared) for every other role, and when <paramref name="previous"/> (the card the request expected) has the
+    /// target's NIP: between two cards of one taxpayer the save keeps the printed NIP, which an old document may hold from
+    /// before the card's NIP was corrected.
+    /// </summary>
+    public static string? PrintedNipOnReplay(string symbol, string role, Contractor? previous, Contractor? target)
+    {
+        var nip = CustomerNipRules.Normalize(target?.Nip);
+        return nip != null
+               && FromOwnCompanyRoles.TryGetValue(symbol, out var roles) && roles.Contains(role, StringComparer.Ordinal)
+               && CustomerNipRules.Normalize(previous?.Nip) != nip
+            ? target!.Nip
+            : null;
+    }
+
+    /// <summary>The warning of a replay on a document whose stock is checked (<see cref="ChecksStock"/>).</summary>
+    public static string ReplayStockWarning(string name, bool read) =>
+        (read
+            ? $"{name}: stockAfter is its stock now; it was not compared with the stock before the change, which this request " +
+              "cannot know. "
+            : $"{name}: its stock could not be read, and it was not compared with the stock before the change. ") +
+        "This answer does not confirm the stock: if an earlier answer to this change was a 500, compare it with that answer's " +
+        "stockBefore, or check lot-trace.";
+
+    /// <summary>What a person must know of a <see cref="SupplierFromOwnCompany"/> change that has to be taken back.</summary>
+    public static string OneWay(string name) =>
+        $"{name}: this endpoint does not undo the change: it moves the supplier neither back to the own company nor on to " +
+        "another taxpayer. If the supplier is wrong, correct the PZ by hand in Subiekt.";
+
+    private static string? PrintedNipNotKept(string? printed, string? expected) =>
+        expected != null && CustomerNipRules.Normalize(printed) != CustomerNipRules.Normalize(expected)
+            ? $"the printed contractor data (PodmiotWybrany) has NIP {Text(printed)}, the new supplier's card has NIP {expected}."
+            : null;
 
     /// <summary>Refusals of the card the role moves to.</summary>
     public static List<string> CheckTarget(Contractor? card, int id)
@@ -1440,10 +1567,9 @@ public static class DocumentPartyRules
     {
         var errors = new List<string>();
         var effective = Effective(symbol, saved.Parties);
-        if (expectedPrintedNip != null && CustomerNipRules.Normalize(saved.MainHistoryNip) != CustomerNipRules.Normalize(expectedPrintedNip))
+        if (PrintedNipNotKept(saved.MainHistoryNip, expectedPrintedNip) is { } nipError)
         {
-            errors.Add($"the printed contractor data (PodmiotWybrany) has NIP {Text(saved.MainHistoryNip)}, the new supplier's card " +
-                       $"has NIP {expectedPrintedNip}.");
+            errors.Add(nipError);
         }
 
         if (saved.CustomerBankAccount != customerBankAccountBefore)
@@ -1551,6 +1677,12 @@ public static class DocumentPartyRules
 
     internal static string Describe(LinkedDocument document) =>
         $"{document.Number ?? document.Symbol ?? "document"} (id {document.Id}, {document.Relation})";
+
+    /// <summary><see cref="Describe(LinkedDocument)"/>, without the id and number of a document the key may not see.</summary>
+    private static string Describe(LinkedDocument document, IReadOnlyCollection<string> grantedBranches) =>
+        LinkReadable(document, grantedBranches)
+            ? Describe(document)
+            : $"{document.Symbol ?? "a document"} in a branch this API key was not granted ({document.Relation})";
 
     private static string Describe(Line line) =>
         $"{line.Quantity.ToString(CultureInfo.InvariantCulture)} × {Money(line.UnitNet)} net / {Money(line.UnitGross)} gross, " +

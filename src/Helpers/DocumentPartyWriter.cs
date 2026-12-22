@@ -43,7 +43,10 @@ namespace NexoSferaApi.Helpers;
 /// their NIP) moves to the real supplier, a card of another taxpayer with a valid NIP. Then the seller must follow, the
 /// buyer and recipient (<c>MojaFirma</c>) must stay, and the printed data must move from the own company's NIP to the
 /// target's, before the save and in the read-back. A PZ's stock (lots, receipts, every issue and reservation taken from
-/// them) is read before every change and must be the same after the save.
+/// them) is read before every change, again right before the save, and after it: every record must be the same; an issue or
+/// reservation another document took in between is a warning (<see cref="Rules.StockChanges"/>). The exception is one way:
+/// the new supplier is not the own company, so the endpoint moves it neither back nor on to another taxpayer
+/// (<see cref="Rules.OneWay"/>).
 /// </para>
 /// <para>Must run on the SDK thread.</para>
 /// </remarks>
@@ -170,7 +173,7 @@ public static class DocumentPartyWriter
         var name = Rules.Name(facts);
         var before = Rules.Effective(symbol, facts.Parties);
         var current = before[role];
-        var cards = Contractors(sfera, before.Values.Append(target));
+        var cards = Contractors(sfera, before.Values.Append(target).Append(request.ExpectedContractorId));
 
         result.Number = facts.Number;
         result.PreviousContractorId = current;
@@ -180,7 +183,7 @@ public static class DocumentPartyWriter
             .Select(s => new DocumentPartySettlementDto { Id = s.Id, ContractorIdBefore = s.ContractorId, RepaymentAccountIdBefore = s.RepaymentAccount })
             .ToList();
         result.LinkedDocuments = facts.Linked
-            .Select(l => new RelatedDocumentDto { Id = l.Id, Symbol = l.Symbol, Number = l.Number, RelationType = l.Relation })
+            .Select(l => Rules.Link(l, grantedBranches))
             .ToList();
 
         // The number first: a request sent to the wrong id answers 409, even when that document names the card already.
@@ -192,7 +195,9 @@ public static class DocumentPartyWriter
 
         if (Rules.IsAlreadyApplied(current, target))
         {
-            return Replayed(symbol, role, target, request, facts, read, result, name, logger, id);
+            var expectedCard = request.ExpectedContractorId is int expected ? cards.GetValueOrDefault(expected) : null;
+            var printedNip = Rules.PrintedNipOnReplay(symbol, role, expectedCard, cards.GetValueOrDefault(target));
+            return Replayed(sfera, symbol, role, target, printedNip, request, grantedBranches, facts, read, result, name, logger, id);
         }
 
         var conflicts = Rules.CheckExpected(facts, request, role, current);
@@ -258,6 +263,7 @@ public static class DocumentPartyWriter
         {
             result.Warnings.Add($"{name}: its supplier moves from the own company's card {Rules.Label(previousCard!)} (a placeholder) " +
                                 $"to {Rules.Label(targetCard!)}, NIP {targetCard!.Nip}, another taxpayer.");
+            result.Warnings.Add(Rules.OneWay(name));
         }
 
         result.Warnings.AddRange(Rules.Warnings(facts));
@@ -300,18 +306,22 @@ public static class DocumentPartyWriter
         logger.LogInformation(
             "[DocumentParty] Document {Id} ({Number}): {Role} {Before} -> {Target}; followed: {Followed}",
             id, facts.Number, role, current, target, string.Join(", ", result.FollowedRoles));
-        return Saved(sfera, id, symbol, role, target, current, applied.Planned, applied.FinancialParty, read, cards, change, result, name, logger);
+        return Saved(sfera, id, symbol, role, target, current, applied, read, cards, change, result, name, logger);
     }
 
     /// <summary>
     /// The role already names the card (a replay after a save): nothing is changed, but the document must still be
-    /// consistent, as after a save.
+    /// consistent, as after a save (<paramref name="printedNip"/>: <see cref="Rules.PrintedNipOnReplay"/>). The stock of a
+    /// PZ before the change is not known here, so the stock now is returned with a warning that it was not compared.
     /// </summary>
     private static Outcome Replayed(
+        Uchwyt sfera,
         string symbol,
         string role,
         int target,
+        string? printedNip,
         DocumentPartyRequest request,
+        IReadOnlyCollection<string> grantedBranches,
         Rules.DocumentFacts facts,
         FactsRead read,
         DocumentPartyDto result,
@@ -323,9 +333,26 @@ public static class DocumentPartyWriter
         result.After = result.Before;
         result.MainPartyAfter = result.MainPartyBefore;
         result.RemainingReferences = Rules.RemainingReferences(request.ExpectedContractorId, facts.Parties, facts.Settlements);
-        result.NotKept = Rules.NotKeptOnReplay(symbol, facts.Parties, read.Printed.ContractorId, facts.Settlements);
+        if (Rules.ChecksStock(symbol))
+        {
+            var stock = ReadStock(sfera, id, logger);
+            if (stock != null)
+            {
+                result.StockAfter = MapStock(stock, grantedBranches);
+            }
+
+            result.Warnings.Add(Rules.ReplayStockWarning(name, stock != null));
+        }
+
+        result.NotKept = Rules.NotKeptOnReplay(symbol, facts.Parties, read.Printed.ContractorId, facts.Settlements,
+            read.Printed.Nip, printedNip);
         if (result.NotKept.Count > 0)
         {
+            if (printedNip != null)
+            {
+                result.NotKept.Add(Rules.OneWay(name));
+            }
+
             logger.LogError("[DocumentParty] Document {Id} names contractor {Target} as its {Role} but is not consistent: {NotKept}",
                 id, target, role, string.Join(" | ", result.NotKept));
             var notKept = new Outcome
@@ -338,7 +365,8 @@ public static class DocumentPartyWriter
             return notKept;
         }
 
-        return new Outcome { Status = Status.Ok, Message = $"The {role} of {name} is already contractor {target}; nothing was changed", Result = result };
+        return new Outcome { Status = Status.Ok, Message = $"The {role} of {name} is already contractor {target}; nothing was changed" +
+                (Rules.ChecksStock(symbol) ? "; its stock was not compared (see warnings)" : string.Empty), Result = result };
     }
 
     /// <summary>
@@ -540,6 +568,21 @@ public static class DocumentPartyWriter
             });
         }
 
+        // Read again right before the save: a WZ entered in Subiekt since the first read is not a change of this save.
+        var stockBefore = change.StockBefore;
+        if (stockBefore != null)
+        {
+            stockBefore = ReadStock(sfera, facts.Id, logger);
+            if (stockBefore == null)
+            {
+                return Applied.Refusal(Refused($"{name} was not changed",
+                    new List<string> { $"{name}: its lots, receipts and the issues taken from them could not be read again right before " +
+                        "the save; nothing was saved." }, result));
+            }
+
+            result.StockBefore = MapStock(stockBefore, change.GrantedBranches);
+        }
+
         bool saved;
         try
         {
@@ -567,7 +610,7 @@ public static class DocumentPartyWriter
             return Applied.Refusal(Refused($"Nexo refused to save {name}; nothing was saved", reasons, result));
         }
 
-        return new Applied(null, planned, financialParty);
+        return new Applied(null, planned, financialParty, stockBefore);
     }
 
     /// <summary>
@@ -581,8 +624,7 @@ public static class DocumentPartyWriter
         string role,
         int target,
         int? current,
-        IReadOnlyDictionary<string, int?> planned,
-        int? financialParty,
+        Applied applied,
         FactsRead read,
         Dictionary<int, Rules.Contractor> cards,
         ChangeContext change,
@@ -614,27 +656,39 @@ public static class DocumentPartyWriter
             }
 
             result.RemainingReferences = Rules.RemainingReferences(current, saved.Parties, saved.Settlements);
-            result.NotKept = Rules.NotKept(symbol, role, target, planned, saved, financialParty, read.Net, read.Gross, read.Facts.Settlements,
+            result.NotKept = Rules.NotKept(symbol, role, target, applied.Planned, saved, applied.FinancialParty, read.Net, read.Gross, read.Facts.Settlements,
                 read.CustomerBankAccount, change.Kind == Rules.SupplierFromOwnCompany ? change.Target.Nip : null);
 
             // The stock of a PZ: every lot, receipt and issue taken from it as before, so each WZ still takes what it took.
-            if (change.StockBefore != null)
+            if (applied.StockBefore != null)
             {
                 var stockAfter = ReadStock(sfera, id, logger)
                                  ?? throw new InvalidOperationException("its lots, receipts and issues could not be read back");
                 result.StockAfter = MapStock(stockAfter, change.GrantedBranches);
-                result.NotKept.AddRange(Rules.StockChanges(change.StockBefore, stockAfter, change.GrantedBranches));
+                var stock = Rules.StockChanges(applied.StockBefore, stockAfter, change.GrantedBranches);
+                result.NotKept.AddRange(stock.Changed);
+                result.Warnings.AddRange(stock.TakenMeanwhile);
             }
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             var failed = new Outcome { Status = Status.NotKept, Message = $"{name} was saved, but reading it back failed", Result = result };
             failed.Errors.Add(DocumentDatesRules.ReadBackFailed(id, ServerError.Logged(logger, ex, $"[DocumentParty] Reading document {id} back")));
+            if (change.Kind == Rules.SupplierFromOwnCompany)
+            {
+                failed.Errors.Add(Rules.OneWay(name));
+            }
+
             return failed;
         }
 
         if (result.NotKept.Count > 0)
         {
+            if (change.Kind == Rules.SupplierFromOwnCompany)
+            {
+                result.NotKept.Add(Rules.OneWay(name));
+            }
+
             logger.LogError("[DocumentParty] Document {Id} saved but not kept: {NotKept}", id, string.Join(" | ", result.NotKept));
             var notKept = new Outcome
             {
@@ -817,7 +871,8 @@ public static class DocumentPartyWriter
     /// (<c>DokumentHandlowy.AutomatyczneWZ</c>, <c>…PZ</c>, <c>…KWZ</c>, <c>…KPZ</c>) and the trade document of an automatic
     /// WZ/PZ (<c>DokumentWZ.DokumentZrodlowy</c>, <c>DokumentPZ.DokumentZrodlowy</c>), its RW and DS documents
     /// (<c>Dokument.DokumentyRW</c>, <c>DokumentyDS</c>), the line it adds cost to
-    /// (<c>PozycjaDlaKtorejDokumentZwiekszaKoszt</c>), correction notes (<c>DokumentHandlowy.NotyKorygujace</c>) and the
+    /// (<c>PozycjaDlaKtorejDokumentZwiekszaKoszt</c>), the documents that add cost to its lines
+    /// (<c>PozycjaDokumentu.DokumentyZwiekszajaceKoszty</c>, e.g. a carrier's invoice on a PZ line), correction notes (<c>DokumentHandlowy.NotyKorygujace</c>) and the
     /// sale pickup (<c>OdbiorSprzedazy</c>). <see cref="Links.Count"/> counts them independently of the listing (notes and
     /// the pickup are counted, not listed). Null when any of it cannot be read.
     /// </summary>
@@ -852,6 +907,8 @@ public static class DocumentPartyWriter
             var tradeSource = documents.OfType<DokumentWZ>().Count(d => d.Id == id && d.DokumentZrodlowy != null)
                               + documents.OfType<DokumentPZ>().Count(d => d.Id == id && d.DokumentZrodlowy != null);
 
+            var addedCosts = documents.Where(d => d.Id == id).SelectMany(d => d.Pozycje).SelectMany(p => p.DokumentyZwiekszajaceKoszty);
+
             var listed = LinkRows(documents.Where(d => d.Id == id && d.DokumentPowiazany != null).Select(d => d.DokumentPowiazany), Rules.LinkedTo)
                 .Concat(LinkRows(documents.Where(d => d.DokumentPowiazany != null && d.DokumentPowiazany.Id == id), Rules.LinkedFrom))
                 .Concat(LinkRows(documents.Where(d => d.Id == id).SelectMany(d => d.DokumentyPowiazane), DocumentLinks.Related))
@@ -871,13 +928,15 @@ public static class DocumentPartyWriter
                 .Concat(LinkRows(documents.Where(d => d.Id == id).SelectMany(d => d.DokumentyDS), Rules.WarehouseDocument))
                 .Concat(LinkRows(documents.Where(d => d.Id == id && d.PozycjaDlaKtorejDokumentZwiekszaKoszt != null)
                     .Select(d => d.PozycjaDlaKtorejDokumentZwiekszaKoszt.Dokument), Rules.AddsCostTo))
+                .Concat(LinkRows(addedCosts, Rules.CostAddedBy))
                 .GroupBy(l => (l.Id, l.Relation))
                 .Select(g => g.First())
                 .OrderBy(l => l.Relation, StringComparer.Ordinal)
                 .ThenBy(l => l.Id)
                 .ToList();
             var count = counts.LinkedTo + counts.Related + counts.Realizes + counts.RealizedBy + counts.Associates + counts.AssociatedBy + linkedFrom
-                        + counts.WarehouseDocuments + counts.CostLine + counts.SalePickup + automatic + correctionNotes + tradeSource;
+                        + counts.WarehouseDocuments + counts.CostLine + counts.SalePickup + automatic + correctionNotes + tradeSource
+                        + addedCosts.Count();
             return new Links(listed, count);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -888,9 +947,16 @@ public static class DocumentPartyWriter
 
     private static List<Rules.LinkedDocument> LinkRows(IQueryable<Dokument> linked, string relation) =>
         linked
-            .Select(d => new LinkRow { Id = d.Id, Symbol = d.Symbol, Number = d.NumerWewnetrzny.PelnaSygnatura })
+            .Select(d => new LinkRow
+            {
+                Id = d.Id,
+                Symbol = d.Symbol,
+                Number = d.NumerWewnetrzny.PelnaSygnatura,
+                HasUnit = d.MiejsceWprowadzeniaId != null,
+                Branch = d.MiejsceWprowadzenia.Symbol,
+            })
             .ToList()
-            .Select(r => new Rules.LinkedDocument(r.Id, r.Symbol, r.Number, relation))
+            .Select(r => new Rules.LinkedDocument(r.Id, r.Symbol, r.Number, relation) { Unit = DocumentUnit.Of(r.HasUnit, r.Branch) })
             .ToList();
 
     /// <summary>Links on Nexo's opened copy, the same kinds <see cref="ReadLinks"/> counts; any, or a failure to read them, refuses.</summary>
@@ -907,6 +973,7 @@ public static class DocumentPartyWriter
                         + data.DokumentyRW.Count
                         + data.DokumentyDS.Count
                         + (data.PozycjaDlaKtorejDokumentZwiekszaKoszt != null ? 1 : 0)
+                        + data.Pozycje.Sum(p => p.DokumentyZwiekszajaceKoszty.Count)
                         + (data.OdbiorSprzedazy != null ? 1 : 0);
             count += data switch
             {
@@ -1487,10 +1554,14 @@ public static class DocumentPartyWriter
         public void Dispose() => owner.Dispose();
     }
 
-    /// <summary>What <see cref="Apply"/> ended with: an answer, or (null) the save, with Nexo's plan.</summary>
-    private sealed record Applied(Outcome? Answer, IReadOnlyDictionary<string, int?> Planned, int? FinancialParty)
+    /// <summary>What <see cref="Apply"/> ended with: an answer, or (null) the save, with Nexo's plan and a PZ's stock right before it.</summary>
+    private sealed record Applied(
+        Outcome? Answer,
+        IReadOnlyDictionary<string, int?> Planned,
+        int? FinancialParty,
+        IReadOnlyList<Rules.StockRecord>? StockBefore)
     {
-        public static Applied Refusal(Outcome answer) => new(answer, new Dictionary<string, int?>(), null);
+        public static Applied Refusal(Outcome answer) => new(answer, new Dictionary<string, int?>(), null, null);
     }
 
     private sealed record FactsRead(
@@ -1606,6 +1677,8 @@ public static class DocumentPartyWriter
         public int Id { get; set; }
         public string? Symbol { get; set; }
         public string? Number { get; set; }
+        public bool HasUnit { get; set; }
+        public string? Branch { get; set; }
     }
 
     private sealed class SettlementRow

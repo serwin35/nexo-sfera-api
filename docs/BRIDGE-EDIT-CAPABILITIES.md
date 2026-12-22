@@ -364,7 +364,7 @@ Locks. Each one refuses with 400 before the document is opened, and all of them 
 | Booked | `DokumentDoKsiegowania.StatusKsiegowy` 3–5. `StatusWysylki` 2 (sent to the office) is a warning. |
 | Closed period | Any of `DataWprowadzenia`, `DataWydaniaWystawienia` or `DataSprzedazy` on or before `DoSubiekt`, read through `PeriodLock`. This is every date, not only the one Nexo's lock follows, because the change rewrites the whole document. An unreadable lock refuses. A date on or before `Do` is a warning. |
 | Corrections | FS: `KorektyDokumentuSprzedazy` and `KorektyZbiorcze`. FZ: `KorektyDokumentuZakupu` and `KorektyZbiorcze`. WZ: `DokumentyKWZ`. PZ: `DokumentyKPZ`. |
-| Linked documents | Fails closed, read in SQL: `DokumentPowiazany` (a WZ points to its FS, a PZ to its FZ), documents whose `DokumentPowiazany` is this one, `DokumentyPowiazane`, `DokumentyRealizowane`, `DokumentyRealizujace`, `SkojarzeniaWKtorychGlowny`, `SkojarzeniaWKtorychSkojarzony`, and since gate B of #123 what Nexo cascades over: `DokumentHandlowy.AutomatyczneWZ`/`PZ`/`KWZ`/`KPZ`, `DokumentWZ`/`DokumentPZ.DokumentZrodlowy`, `Dokument.DokumentyRW`, `DokumentyDS`, `PozycjaDlaKtorejDokumentZwiekszaKoszt`, `DokumentHandlowy.NotyKorygujace` and `OdbiorSprzedazy` (`OfType<…>()` on `Dokumenty().Dane`, the shape `BankSettlementWriter` already uses). Counted and listed (`linkedDocuments`, relations `linked-to`, `linked-from`, `related`, `realizes`, `realized-by`, `associates`, `associated-by`, `automatic`, `automatic-of`, `warehouse-document`, `adds-cost-to`; correction notes and the sale pickup are counted, not listed); any refuses, and links that cannot be read refuse. Checked again on the opened copy. (`DocumentLinks.Read` is not used here: it ignores `DokumentPowiazany` and turns a collection that fails into an empty one.) |
+| Linked documents | Fails closed, read in SQL: `DokumentPowiazany` (a WZ points to its FS, a PZ to its FZ), documents whose `DokumentPowiazany` is this one, `DokumentyPowiazane`, `DokumentyRealizowane`, `DokumentyRealizujace`, `SkojarzeniaWKtorychGlowny`, `SkojarzeniaWKtorychSkojarzony`, and since gate B of #123 what Nexo cascades over: `DokumentHandlowy.AutomatyczneWZ`/`PZ`/`KWZ`/`KPZ`, `DokumentWZ`/`DokumentPZ.DokumentZrodlowy`, `Dokument.DokumentyRW`, `DokumentyDS`, `PozycjaDlaKtorejDokumentZwiekszaKoszt`, `DokumentHandlowy.NotyKorygujace` and `OdbiorSprzedazy`, and the other side of the added cost, `PozycjaDokumentu.DokumentyZwiekszajaceKoszty` (documents that add cost to a line of this one, e.g. a carrier's invoice on a PZ line [meta, SDK 63]) (`OfType<…>()` on `Dokumenty().Dane`, the shape `BankSettlementWriter` already uses). Counted and listed (`linkedDocuments`, relations `linked-to`, `linked-from`, `related`, `realizes`, `realized-by`, `associates`, `associated-by`, `automatic`, `automatic-of`, `warehouse-document`, `adds-cost-to`, `cost-added-by`; correction notes and the sale pickup are counted, not listed); any refuses, and links that cannot be read refuse. A linked document in a branch the API key was not granted is given by symbol and relation only, in `linkedDocuments` (`accessible: false`) and in the refusal, as `line-links` does. Checked again on the opened copy. (`DocumentLinks.Read` is not used here: it ignores `DokumentPowiazany` and turns a collection that fails into an empty one.) |
 | Cancelled | `StatusDokumentu.Uniewazniony`. |
 | Target card | Missing, inactive, `Nieokreslony` or `Jednorazowy`. |
 | Another taxpayer | The card the role names now and the target have different NIPs, or either has none, or the NIP is not a plausible tax id (see above), or the role is empty. Exception: the supplier of a PZ that names the own company (3.2.1). |
@@ -486,6 +486,16 @@ booking, cancelled, `MoznaZapisac`, Nexo's own refusal), 400 when:
 
 After the save, as in 3.2, plus the printed NIP (`PodmiotWybrany.NIP`) must be the target's (500 `notKept`).
 
+**One way.** After the save the supplier is not the own company, so the same-NIP rule holds again: the endpoint moves the
+supplier neither back to the placeholder nor on to another taxpayer. A wrong supplier, or a 500 `notKept` that has to be
+taken back, is corrected by hand in Subiekt. `warnings` says so (also with `validateOnly`), and so does `notKept`.
+
+**Retry.** A request for a card the PZ already names saves nothing. It still checks the printed card, the settlements and,
+unless `expectedContractorId` has the target's NIP, that the printed NIP is the target's, so a retry after a 500 for the
+printed NIP answers 500 again. The stock before the change is not known to a retry: `stockBefore` is empty, `stockAfter`
+is the stock now, and a warning says it was not compared. A 200 after a 500 does not confirm the stock: compare
+`stockAfter` with `stockBefore` of the 500, or read `lot-trace`.
+
 **Stock.** Lots (`Partia`) and stock movements (`Przychod`, `Rozchod`) name no contractor [meta: no `Podmiot` member on
 `Partia`, `Przychod`, `Rozchod`, `Przyjecie`, `Wydanie`], so a supplier change has nothing to carry there, and the line
 content guard of 3.2 keeps quantities and prices. That `Zapisz()` of a PZ whose header changed does not post its stock
@@ -494,11 +504,15 @@ bridge reads, in SQL and in the shapes `GET {id}/line-links` uses: the lots of i
 receipts into them (`Partia.Przychody`), and every `Rozchod` taken from them (`Przychod.Rozchody`, `Partia.Rozchody`),
 with the document that issued it and its cost (`stockBefore`; an issuing document in a branch the API key was not
 granted is shown without its id, number and cost, `documentAccessible: false`, as `line-links` does, and the `notKept`
-texts name it the same way; the comparison takes the records whole). After the save it reads them again (`stockAfter`); any
-record gone, new, or changed (quantity, date, warehouse, lot, receipt, issuing document, cost) is 500 `notKept`. On PZ
+texts name it the same way; the comparison takes the records whole). `stockBefore` is read again right before `Zapisz()`,
+and after the save the bridge reads the same again (`stockAfter`). A record gone or changed (quantity, date, warehouse,
+lot, receipt, issuing document, cost) is 500 `notKept`, and so is a new lot or receipt, another issue of a document that
+had taken from the PZ, and any new record next to a changed one. When every earlier record is unchanged, a new
+reservation, or an issue of a document that had taken nothing from the PZ, is a WZ or reservation made in Subiekt between
+the two reads: a warning, listed in full, and not a failure (`DocumentPartyRules.StockChanges`). On PZ
 MG/2026/12/79 that is lot 117985, receipt 118114 (6 units) and issues 145740 (2) and 145741 (4) of WZ MG/2026/12/28
 [bridge, `lot-trace`]: those issues stay valid only if they still take the same quantities from the same receipt.
-A reservation made in Subiekt between the read and the save also shows as a difference (500): read the PZ and
+A reservation turned into an issue, or removed, in that short time still shows as a change (500): read the PZ and
 `lot-trace` before anything else.
 
 **PW** is not included: a PW is an internal receipt with no supplier role in this endpoint (`SupportedSymbols`), and no
@@ -516,7 +530,7 @@ the issues already taken (as on PW: `cost-correction`), so it is its own gap.
 3. `PUT /api/documents/{id}/party` with `validateOnly: true`, `role: supplier`, the supplier's `contractorId`,
    `expectedContractorId` (the own company's card) and `expectedNumber`.
 4. A person reads `changeKind`, `before`/`after`, `followedRoles` (`seller`), `mainPartyAfter`, `warnings`,
-   `nexoMessages` and `stockBefore`.
+   `nexoMessages` and `stockBefore`. The supplier must be right: the endpoint does not take the change back.
 5. The same `PUT` once without `validateOnly`; then `GET`, `lot-trace` again, and the PZ in Subiekt.
 6. Only then the next PZ, and then the FZ from receipts (`POST purchase-invoice/from-receipts`).
 

@@ -445,6 +445,7 @@ public sealed class DocumentPartyRulesTests
     [InlineData(Rules.AutomaticOf)]
     [InlineData(Rules.WarehouseDocument)]
     [InlineData(Rules.AddsCostTo)]
+    [InlineData(Rules.CostAddedBy)]
     public void TheLinksNexoCascadesOverRefuseAPartyChange(string relation)
     {
         // Gate B of #123 (M1): the shared link reader lists these too, and PUT party (#120) refuses them as any other link.
@@ -1205,24 +1206,24 @@ public sealed class DocumentPartyRulesTests
 
         // Same records, other order, decimals written differently: unchanged.
         var same = Stock().AsEnumerable().Reverse().Select(r => r with { Quantity = r.Quantity * 1.000m }).ToList();
-        Assert.Empty(Rules.StockChanges(Stock(), same, NoBranches));
+        Assert.Empty(Rules.StockChanges(Stock(), same, NoBranches).Changed);
 
         var less = Stock();
         less[2] = less[2] with { Quantity = 1m };
         Assert.Contains("stock: (issue 9001 of line 159001, lot 7001, receipt 8001, quantity 2, 2026-12-11, warehouse MG, by WZ MG/2026/12/28 (id 130028), cost 40.00) is now (issue 9001 of line 159001, lot 7001, receipt 8001, quantity 1,",
-            Assert.Single(Rules.StockChanges(Stock(), less, NoBranches)));
+            Assert.Single(Rules.StockChanges(Stock(), less, NoBranches).Changed));
 
         var reposted = Stock();
         reposted[1] = reposted[1] with { Id = 8002, ReceiptId = 8002 };
         reposted[2] = reposted[2] with { ReceiptId = 8002 };
         reposted[3] = reposted[3] with { ReceiptId = 8002 };
-        var changes = Rules.StockChanges(Stock(), reposted, NoBranches);
+        var changes = Rules.StockChanges(Stock(), reposted, NoBranches).Changed;
         Assert.Equal(4, changes.Count);
         Assert.Contains(changes, c => c.StartsWith("stock: (receipt 8001 of line 159001", StringComparison.Ordinal) && c.EndsWith("is gone.", StringComparison.Ordinal));
         Assert.Contains(changes, c => c.StartsWith("stock: (receipt 8002 of line 159001", StringComparison.Ordinal) && c.EndsWith("is new.", StringComparison.Ordinal));
         Assert.Equal(2, changes.Count(c => c.Contains("receipt 8001", StringComparison.Ordinal) && c.Contains("is now", StringComparison.Ordinal)));
 
-        Assert.Contains("stock: (issue 9002 of line 159001", Assert.Single(Rules.StockChanges(Stock(), Stock().Take(3).ToList(), NoBranches)));
+        Assert.Contains("stock: (issue 9002 of line 159001", Assert.Single(Rules.StockChanges(Stock(), Stock().Take(3).ToList(), NoBranches).Changed));
     }
 
     [Fact]
@@ -1254,7 +1255,7 @@ public sealed class DocumentPartyRulesTests
         // The comparison takes the records whole; the messages name nothing of the other branch.
         var less = Stock();
         less[2] = less[2] with { Quantity = 1m };
-        var message = Assert.Single(Rules.StockChanges(Stock(), less, itOnly));
+        var message = Assert.Single(Rules.StockChanges(Stock(), less, itOnly).Changed);
         Assert.Contains("quantity 2, 2026-12-11, warehouse MG, by a document in a branch this API key was not granted) is now", message);
         foreach (var secret in new[] { "130028", "WZ MG/2026/12/28", "40.00", "cost" })
         {
@@ -1263,26 +1264,185 @@ public sealed class DocumentPartyRulesTests
 
         var costOnly = Stock();
         costOnly[2] = costOnly[2] with { Cost = 41m };
-        var costMessage = Assert.Single(Rules.StockChanges(Stock(), costOnly, itOnly));
+        var costMessage = Assert.Single(Rules.StockChanges(Stock(), costOnly, itOnly).Changed);
         Assert.EndsWith("changed in a field of a document in a branch this API key was not granted.", costMessage);
         Assert.DoesNotContain("41", costMessage);
-        Assert.Contains("is now", Assert.Single(Rules.StockChanges(Stock(), costOnly, NoBranches)));
+        Assert.Contains("is now", Assert.Single(Rules.StockChanges(Stock(), costOnly, NoBranches).Changed));
 
         // Only the issuing document's unit changed: a key without a branch limit is not told of another branch.
         var moved = Stock();
         moved[2] = moved[2] with { IssuingUnit = DocumentUnit.In("IT") };
-        Assert.EndsWith("changed the unit of the document that issued it.", Assert.Single(Rules.StockChanges(Stock(), moved, NoBranches)));
-        Assert.Contains("is now", Assert.Single(Rules.StockChanges(Stock(), moved, new[] { "DMs" })));
+        Assert.EndsWith("changed the unit of the document that issued it.", Assert.Single(Rules.StockChanges(Stock(), moved, NoBranches).Changed));
+        Assert.Contains("is now", Assert.Single(Rules.StockChanges(Stock(), moved, new[] { "DMs" }).Changed));
 
-        Assert.DoesNotContain("WZ MG/2026/12/28", string.Join("|", Rules.StockChanges(Stock(), Stock().Take(3).ToList(), itOnly)));
+        Assert.DoesNotContain("WZ MG/2026/12/28", string.Join("|", Rules.StockChanges(Stock(), Stock().Take(3).ToList(), itOnly).Changed));
 
         // The writer answers and describes the records redacted, and compares them whole.
         var code = File.ReadAllText(System.IO.Path.Combine(SourceRoot(), "Helpers", "DocumentPartyWriter.cs"));
         Assert.Contains("MapStock(stockBefore, grantedBranches)", code);
         Assert.Contains("MapStock(stockAfter, change.GrantedBranches)", code);
-        Assert.Contains("Rules.StockChanges(change.StockBefore, stockAfter, change.GrantedBranches)", code);
+        Assert.Contains("Rules.StockChanges(applied.StockBefore, stockAfter, change.GrantedBranches)", code);
         Assert.Contains("records.Select(record => Rules.RedactStock(record, grantedBranches))", code);
         Assert.Contains("Dokument.MiejsceWprowadzeniaId != null", code);
+    }
+
+    [Fact]
+    public void AStockIssueMadeMeanwhileIsReportedApartFromAChange()
+    {
+        // Another WZ, and a reservation, taken in Subiekt between the read and the save: every record read before is as it was.
+        var wz = new Rules.StockRecord(Rules.StockIssue, 9003, 159001, 7001, 8001, 1m, new DateTime(2026, 12, 22), "MG", 130500, "WZ MG/2026/12/99", 20m)
+            { IssuingUnit = DocumentUnit.In("DMs") };
+        var reservation = new Rules.StockRecord(Rules.StockReservation, 9004, 159001, 7001, 8001, 1m, new DateTime(2026, 12, 22), "MG", null, null, 20m);
+        var meanwhile = Rules.StockChanges(Stock(), Stock().Append(wz).Append(reservation).ToList(), NoBranches);
+        Assert.Empty(meanwhile.Changed);
+        Assert.Equal(2, meanwhile.TakenMeanwhile.Count);
+        Assert.Contains("stock: (issue 9003 of line 159001, lot 7001, receipt 8001, quantity 1, 2026-12-22, warehouse MG, by WZ MG/2026/12/99 (id 130500), cost 20.00) is new", meanwhile.TakenMeanwhile[0]);
+        Assert.Contains("(reservation 9004 of line 159001", meanwhile.TakenMeanwhile[1]);
+
+        // A limited key does not learn the new WZ of another branch.
+        var hidden = Assert.Single(Rules.StockChanges(Stock(), Stock().Append(wz).ToList(), new[] { "IT" }).TakenMeanwhile);
+        Assert.DoesNotContain("130500", hidden);
+        Assert.DoesNotContain("WZ MG/2026/12/99", hidden);
+    }
+
+    [Fact]
+    public void ANewStockRecordThatMayComeFromTheSaveIsAChange()
+    {
+        Rules.StockRecord Issue(int id, int? document, int receipt = 8001) =>
+            new(Rules.StockIssue, id, 159001, 7001, receipt, 1m, new DateTime(2026, 12, 22), "MG", document, "WZ", 20m) { IssuingUnit = DocumentUnit.In("DMs") };
+        void IsChange(params Rules.StockRecord[] added)
+        {
+            var differences = Rules.StockChanges(Stock(), Stock().Concat(added).ToList(), NoBranches);
+            Assert.Equal(added.Length, differences.Changed.Count);
+            Assert.Empty(differences.TakenMeanwhile);
+        }
+
+        // A new lot or receipt; another issue of a WZ that took from the PZ before; an issue whose document or receipt is not known.
+        IsChange(new Rules.StockRecord(Rules.StockLot, 7002, 159001, 7002, null, 6m, null, null, null, null, null));
+        IsChange(new Rules.StockRecord(Rules.StockReceipt, 8002, 159001, 7001, 8002, 6m, new DateTime(2026, 12, 11), "MG", null, null, null));
+        IsChange(Issue(9003, 130028));
+        IsChange(Issue(9003, null));
+        IsChange(Issue(9003, 130500, receipt: 8009));
+
+        // Next to a record that is gone, a new one may be the same goods posted again: both are changes.
+        var reissued = Stock().Take(3).Append(Issue(9003, 130500)).ToList();
+        var both = Rules.StockChanges(Stock(), reissued, NoBranches);
+        Assert.Equal(2, both.Changed.Count);
+        Assert.Empty(both.TakenMeanwhile);
+
+        // A reservation that became an issue (the same Rozchod) is one changed record, not one gone and one new.
+        var reserved = Stock();
+        reserved[3] = reserved[3] with { Kind = Rules.StockReservation, DocumentId = null, DocumentNumber = null, IssuingUnit = null };
+        var issued = Rules.StockChanges(reserved, Stock(), NoBranches);
+        Assert.Contains("stock: (reservation 9002 of line 159001", Assert.Single(issued.Changed));
+        Assert.Contains("is now (issue 9002 of line 159001", issued.Changed[0]);
+    }
+
+    [Fact]
+    public void TheStockIsReadAgainRightBeforeTheSave()
+    {
+        var code = File.ReadAllText(System.IO.Path.Combine(SourceRoot(), "Helpers", "DocumentPartyWriter.cs"));
+        var apply = code[code.IndexOf("private static Applied Apply(", StringComparison.Ordinal)..code.IndexOf("private static Outcome Saved(", StringComparison.Ordinal)];
+        var reread = apply.IndexOf("stockBefore = ReadStock(sfera, facts.Id, logger);", StringComparison.Ordinal);
+        Assert.True(reread > apply.IndexOf("if (request.ValidateOnly)", StringComparison.Ordinal));
+        Assert.True(reread < apply.IndexOf(".Zapisz();", StringComparison.Ordinal));
+        Assert.Contains("result.Warnings.AddRange(stock.TakenMeanwhile);", code);
+        Assert.Contains("result.NotKept.AddRange(stock.Changed);", code);
+    }
+
+    [Fact]
+    public void ARetryAfterAPrintedNipThatWasNotKeptIsNotAnsweredAsConsistent()
+    {
+        // The save answered 500 notKept because the PZ still prints the own company's NIP; the card id alone looks right.
+        var fields = new Rules.PartyFields(Kept, null, null, null, null, OwnCompany, null);
+        var none = Array.Empty<Rules.Settlement>();
+        var expected = Rules.PrintedNipOnReplay("PZ", Rules.Supplier, OwnCard(), Card());
+        Assert.Equal(Card().Nip, expected);
+        Assert.Contains("the printed contractor data (PodmiotWybrany) has NIP 6760000003, the new supplier's card has NIP 5260000005.",
+            Assert.Single(Rules.NotKeptOnReplay("PZ", fields, Kept, none, "6760000003", expected)));
+        Assert.Empty(Rules.NotKeptOnReplay("PZ", fields, Kept, none, "526-000-00-05", expected));
+
+        // The previous card is not known (expectedContractorId is optional with validateOnly, or its card was deleted): checked too.
+        Assert.Equal(Card().Nip, Rules.PrintedNipOnReplay("PZ", Rules.Supplier, null, Card()));
+
+        // Two cards of one taxpayer, and other documents: the save does not compare the printed NIP with the card, nor does a replay.
+        Assert.Null(Rules.PrintedNipOnReplay("PZ", Rules.Supplier, Other(), Card()));
+        Assert.Null(Rules.PrintedNipOnReplay("FS", Rules.Buyer, OwnCard(), Card()));
+        Assert.Null(Rules.PrintedNipOnReplay("PZ", Rules.Supplier, OwnCard(), null));
+    }
+
+    [Fact]
+    public void AReplayReturnsTheStockAndSaysItWasNotCompared()
+    {
+        var warning = Rules.ReplayStockWarning("PZ", read: true);
+        Assert.Contains("stockAfter is its stock now; it was not compared with the stock before the change", warning);
+        Assert.Contains("does not confirm the stock", warning);
+        Assert.Contains("could not be read", Rules.ReplayStockWarning("PZ", read: false));
+
+        var code = File.ReadAllText(System.IO.Path.Combine(SourceRoot(), "Helpers", "DocumentPartyWriter.cs"));
+        var replayed = code[code.IndexOf("private static Outcome Replayed(", StringComparison.Ordinal)..code.IndexOf("private static Applied Apply(", StringComparison.Ordinal)];
+        Assert.Contains("ReadStock(sfera, id, logger)", replayed);
+        Assert.Contains("result.StockAfter = MapStock(stock, grantedBranches);", replayed);
+        Assert.Contains("Rules.ReplayStockWarning(name, stock != null)", replayed);
+        Assert.Contains("read.Printed.Nip, printedNip)", replayed);
+
+        // The card the client expected is read too: it tells the own company from a duplicate card.
+        Assert.Contains("before.Values.Append(target).Append(request.ExpectedContractorId)", code);
+    }
+
+    [Fact]
+    public void AChangeThatWasNotKeptSaysTheEndpointDoesNotUndoIt()
+    {
+        var note = Rules.OneWay("PZ");
+        Assert.Contains("neither back to the own company nor on to another taxpayer", note);
+        Assert.Contains("in Subiekt", note);
+
+        // As the note says: the new supplier is not the own company, so both ways are refused.
+        var own = OwnCompanyCards();
+        foreach (var target in new[] { OwnCard(), Card(660) with { Nip = "7770000005" } })
+        {
+            Assert.Equal(Rules.SameTaxpayer, Rules.KindOf("PZ", Rules.Supplier, Card(), target, own));
+            Assert.Single(Rules.CheckSameTaxpayer("PZ", Rules.Supplier, Kept, Card(), target));
+        }
+
+        // Said on a replay that is not consistent, after the save, and when reading back fails.
+        var code = File.ReadAllText(System.IO.Path.Combine(SourceRoot(), "Helpers", "DocumentPartyWriter.cs"));
+        Assert.Equal(2, Regex.Matches(code, Regex.Escape("result.NotKept.Add(Rules.OneWay(name));")).Count);
+        Assert.Contains("failed.Errors.Add(Rules.OneWay(name));", code);
+    }
+
+    [Fact]
+    public void ALinkedDocumentOfAnotherBranchIsWithheld()
+    {
+        // As GET {id}/line-links: only the symbol and the relation of a document outside the key's branches.
+        var fz = new Rules.LinkedDocument(140100, "FZ", "FZ 7/12/2026", DocumentLinks.RealizedBy) { Unit = DocumentUnit.In("IT") };
+        var dmsOnly = new[] { "DMs" };
+        foreach (var granted in new[] { NoBranches, new[] { "IT" } })
+        {
+            var shown = Rules.Link(fz, granted);
+            Assert.Equal((140100, "FZ 7/12/2026", true), (shown.Id, shown.Number, shown.Accessible));
+        }
+
+        var hidden = Rules.Link(fz, dmsOnly);
+        Assert.Null(hidden.Id);
+        Assert.Null(hidden.Number);
+        Assert.False(hidden.Accessible);
+        Assert.Equal("FZ", hidden.Symbol);
+        Assert.Equal(DocumentLinks.RealizedBy, hidden.RelationType);
+
+        // No unit: no branch owns it. A unit that was not read: hidden.
+        Assert.True(Rules.Link(fz with { Unit = DocumentUnit.None }, dmsOnly).Accessible);
+        Assert.False(Rules.Link(fz with { Unit = null }, dmsOnly).Accessible);
+
+        var visible = new Rules.LinkedDocument(120002, "WZ", "WZ 40/12/2026", DocumentLinks.Related) { Unit = DocumentUnit.In("DMs") };
+        var error = Assert.Single(Rules.CheckDocument(PlaceholderPz(linked: new[] { fz, visible }), Rules.Supplier, dmsOnly));
+        Assert.Contains("it is linked to FZ in a branch this API key was not granted (realized-by), WZ 40/12/2026 (id 120002, related)", error);
+        Assert.DoesNotContain("140100", error);
+        Assert.DoesNotContain("7/12/2026", error);
+
+        var code = File.ReadAllText(System.IO.Path.Combine(SourceRoot(), "Helpers", "DocumentPartyWriter.cs"));
+        Assert.Contains("Rules.Link(l, grantedBranches)", code);
+        Assert.Contains("HasUnit = d.MiejsceWprowadzeniaId != null", code);
     }
 
     // ---- The writer ----

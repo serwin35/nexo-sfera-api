@@ -21,8 +21,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every PZ party change (both rules) reads the lots of its lines, their receipts and every issue or reservation taken
   from them before (`stockBefore`) and after the save (`stockAfter`); an issuing document in a branch the API key was
   not granted is shown without its id, number and cost (`documentAccessible: false`), there and in `notKept`, as
-  `line-links` does. A lot, receipt or issue gone, new or changed is
-  500 `notKept`, and stock that cannot be read refuses before the save.
+  `line-links` does. A lot, receipt or issue gone or changed, and a new record the save may have made, is 500 `notKept`;
+  an issue or reservation another document took meanwhile is a warning. The stock is read again right before the save,
+  and stock that cannot be read refuses.
+- A retry on a PZ that already names the card also checks the printed NIP (500 `notKept` when it is not the new
+  supplier's), and returns the stock as it is now (`stockAfter`) with a warning that it was not compared.
+- The change is one way: the endpoint moves the supplier neither back to the own company nor on to another taxpayer. The
+  answer says so (`warnings`, `notKept`); a wrong supplier is corrected by hand in Subiekt.
+- `linkedDocuments` and the refusal text of `PUT {id}/party` give a linked document in a branch the API key was not
+  granted without its id and number (`accessible: false`), as `line-links` does. `id` can now be null there.
+- Documents that add cost to a line (`PozycjaDokumentu.DokumentyZwiekszajaceKoszty`, e.g. a carrier's invoice on a PZ
+  line; relation `cost-added-by`) refuse a party change, and also `cancel` and `DELETE`, which share the link readers.
 - Not included: PW (no supplier role, no purchase invoice realizes it) and the net price of a PZ line (follow-up).
 
 ### Security (2026-12-22) - no exception text in responses (COD-3133)

@@ -7446,9 +7446,13 @@ public class DocumentsController : ControllerBase
     /// (<c>NabywcaSprzedawca</c>), a seller that would not follow the supplier, a buyer or recipient that would move, a PZ
     /// that does not print the own company's NIP, and printed data Nexo would not take from the target card. Every other
     /// refusal above still applies: an FZ linked to the PZ, a KPZ, the period lock, <c>MoznaZapisac</c>. A PZ's lots, their
-    /// receipts and every issue taken from them (<c>stockBefore</c>) are read again after the save (<c>stockAfter</c>);
-    /// any difference is 500 <c>notKept</c>. An issuing document in a branch the API key was not granted shows without
-    /// its id, number and cost (<c>documentAccessible: false</c>), there and in <c>notKept</c>, as in <c>line-links</c>.
+    /// receipts and every issue taken from them (<c>stockBefore</c>) are read again after the save (<c>stockAfter</c>); a
+    /// record gone or changed, or a new one the save may have made, is 500 <c>notKept</c>, and an issue or reservation
+    /// another document took meanwhile is a warning. The change is one way: the endpoint moves the supplier neither back to
+    /// the own company nor on to another taxpayer; that is corrected in Subiekt. A replay on a PZ checks the printed NIP and
+    /// returns the stock as it is now, with a warning that it was not compared with the stock before the change. An issuing document in a branch the API key was not granted shows without
+    /// its id, number and cost (<c>documentAccessible: false</c>), there and in <c>notKept</c>, as in <c>line-links</c>;
+    /// a linked document in such a branch is given by symbol and relation only (<c>accessible: false</c>).
     /// </para>
     /// </remarks>
     [HttpPut("{id}/party")]

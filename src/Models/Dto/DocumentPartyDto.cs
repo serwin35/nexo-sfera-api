@@ -69,16 +69,24 @@ public class DocumentPartyDto
     /// </summary>
     public List<string> RemainingReferences { get; set; } = new();
 
-    /// <summary>Documents Nexo links to this one; a linked document refuses the change and is listed here.</summary>
-    public List<RelatedDocumentDto> LinkedDocuments { get; set; } = new();
+    /// <summary>
+    /// Documents Nexo links to this one; a linked document refuses the change and is listed here, without its id and number
+    /// when it is in a branch the API key was not granted.
+    /// </summary>
+    public List<DocumentPartyLinkDto> LinkedDocuments { get; set; } = new();
 
     /// <summary>
     /// A PZ's stock before the change: the lots of its lines, the receipts into them, and every issue (e.g. a WZ) or
-    /// reservation taken from them. Empty for other documents.
+    /// reservation taken from them; read again right before a save. Empty for other documents, and on a replay
+    /// (<see cref="Changed"/> false), which cannot know the stock before the change.
     /// </summary>
     public List<DocumentPartyStockDto> StockBefore { get; set; } = new();
 
-    /// <summary>The same, read back after a save; it must equal <see cref="StockBefore"/>. Empty before a save.</summary>
+    /// <summary>
+    /// The same, read back after a save. Every record of <see cref="StockBefore"/> must be in it unchanged (else 500,
+    /// <see cref="NotKept"/>); an issue or reservation another document took meanwhile is in <see cref="Warnings"/>. On a
+    /// replay the stock as it is now, compared with nothing (<see cref="Warnings"/> says so). Empty before a save.
+    /// </summary>
     public List<DocumentPartyStockDto> StockAfter { get; set; } = new();
 
     /// <summary>Nexo's own info and warnings for the change, read from the entities when it can be saved.</summary>
@@ -88,6 +96,25 @@ public class DocumentPartyDto
 
     /// <summary>What Nexo did not keep after the save (with status 500).</summary>
     public List<string> NotKept { get; set; } = new();
+}
+
+/// <summary>
+/// A document linked to the changed one. Outside the API key's branches (<see cref="Accessible"/> false) only its symbol
+/// and relation are given, as in <c>GET {id}/line-links</c>.
+/// </summary>
+public class DocumentPartyLinkDto
+{
+    /// <summary>Null when <see cref="Accessible"/> is false.</summary>
+    public int? Id { get; set; }
+
+    /// <summary>Null when <see cref="Accessible"/> is false.</summary>
+    public string? Number { get; set; }
+
+    public string? Symbol { get; set; }
+    public string? RelationType { get; set; }
+
+    /// <summary>False: the document is in a branch this API key was not granted; its id and number are withheld.</summary>
+    public bool Accessible { get; set; } = true;
 }
 
 /// <summary>One party role of a document.</summary>

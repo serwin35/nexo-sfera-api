@@ -1229,7 +1229,13 @@ Wszystkie pozostałe odmowy zostają: FZ powiązana z PZ, KPZ, zablokowany okres
 Wymagane są dalej `expectedContractorId` (kartoteka własnej firmy, którą PZ wskazuje teraz) i `expectedNumber`.
 Partie i stany się nie zmieniają: dla każdej PZ (także przy zmianie między kartotekami tego samego NIP) most czyta partie
 jej pozycji, przychody i wszystkie rozchody z nich (np. WZ, które już wydały towar) przed zmianą (`stockBefore`) i po
-zapisie (`stockAfter`); każda różnica to `500` z `notKept`. Zmiana ceny pozycji PZ to osobna luka, tego endpoint nie robi.
+zapisie (`stockAfter`). Rekord, który zniknął albo się zmienił, i nowy, który mógł powstać przy zapisie, to `500`
+z `notKept`. Rozchód lub rezerwacja, które w międzyczasie zrobił inny dokument (np. WZ w Subiekcie), to tylko ostrzeżenie
+w `warnings`. Zmiana ceny pozycji PZ to osobna luka, tego endpoint nie robi.
+
+**Tej zmiany most nie cofa.** Po zapisie dostawcą jest prawdziwa firma, więc działa znowu reguła „ten sam NIP”: most
+odmówi powrotu na kartotekę własnej firmy i przejścia na innego podatnika. Zły dostawca → popraw PZ ręcznie w Subiekcie.
+Most pisze o tym w `warnings` (także przy `validateOnly`) i w `notKept`.
 
 ```bash
 curl -X PUT http://localhost:5000/api/documents/120001/party \
@@ -1251,7 +1257,9 @@ curl -X PUT http://localhost:5000/api/documents/120001/party \
   - dokument w księgowaniu lub zaksięgowany (`StatusKsiegowy` 3–5);
   - którakolwiek data dokumentu w okresie zablokowanym w nexo;
   - korekty, dokumenty powiązane w którąkolwiek stronę (lista w `linkedDocuments`, np. WZ do FS przez
-    `DokumentPowiazany`), także gdy powiązań nie da się odczytać;
+    `DokumentPowiazany`, albo faktura kosztowa doliczona do pozycji PZ: `cost-added-by`), także gdy powiązań nie da się
+    odczytać. Dokument z oddziału, którego klucz nie ma, jest na liście i w tekście odmowy bez id i numeru
+    (`accessible: false`);
   - kartoteka docelowa nieistniejąca, nieaktywna (nexo sam jej nie przyjmie), nieokreślona albo jednorazowa;
   - inny NIP kartoteki docelowej niż obecnej, brak NIP którejś z nich, pusta rola (poza wyjątkiem PZ na własnej firmie,
     patrz wyżej);
@@ -1285,8 +1293,10 @@ curl -X PUT http://localhost:5000/api/documents/120001/party \
 - Po zapisie role, dane kontrahenta, sumy, numer rachunku bankowego kontrahenta, kontrahent i rachunek spłaty
   rozrachunku są odczytane z bazy. Coś niezgodne
   z planem → `500` z `notKept`. Rola, która już wskazuje kartotekę → `200` z `changed: false` (bezpieczne ponowienie);
-  gdy jednak dokument jest niespójny (dane drukowane innej kartoteki, rozrachunek na innym kontrahencie) → `500`
-  z `notKept`.
+  gdy jednak dokument jest niespójny (dane drukowane innej kartoteki, rozrachunek na innym kontrahencie, a na PZ
+  przeniesionej z własnej firmy także drukowany NIP inny niż nowego dostawcy) → `500` z `notKept`. Przy ponowieniu na PZ
+  `stockAfter` to stan obecny, `stockBefore` jest puste, a ostrzeżenie mówi, że stanów nie porównano: `200` po
+  wcześniejszym `500` nie potwierdza stanów. Porównaj je z `stockBefore` z tamtej odpowiedzi albo z `lot-trace`.
 - Pierwsze użycie: najpierw `validateOnly`, człowiek czyta odpowiedź, potem jeden zapis i `GET`
   (`docs/BRIDGE-EDIT-CAPABILITIES.md`, 3.2).
 - Klient sprawdza `GET /api/documents/capabilities` → `documentPartyRoles`, `documentPartyFields`,
