@@ -16,6 +16,13 @@ public class DocumentPartyDto
     /// <summary>The card the role named before the change, as Nexo reads it.</summary>
     public int? PreviousContractorId { get; set; }
 
+    /// <summary>
+    /// The rule the change follows: <c>same-taxpayer</c> (two cards with the same NIP) or
+    /// <c>supplier-from-own-company</c> (the supplier of a PZ moves from the own company's card, a placeholder, to the real
+    /// supplier). Null when the request was refused before the cards were compared, and on a replay.
+    /// </summary>
+    public string? ChangeKind { get; set; }
+
     /// <summary>true: checked only, nothing saved.</summary>
     public bool ValidateOnly { get; set; }
 
@@ -65,6 +72,15 @@ public class DocumentPartyDto
     /// <summary>Documents Nexo links to this one; a linked document refuses the change and is listed here.</summary>
     public List<RelatedDocumentDto> LinkedDocuments { get; set; } = new();
 
+    /// <summary>
+    /// A PZ's stock before the change: the lots of its lines, the receipts into them, and every issue (e.g. a WZ) or
+    /// reservation taken from them. Empty for other documents.
+    /// </summary>
+    public List<DocumentPartyStockDto> StockBefore { get; set; } = new();
+
+    /// <summary>The same, read back after a save; it must equal <see cref="StockBefore"/>. Empty before a save.</summary>
+    public List<DocumentPartyStockDto> StockAfter { get; set; } = new();
+
     /// <summary>Nexo's own info and warnings for the change, read from the entities when it can be saved.</summary>
     public List<string> NexoMessages { get; set; } = new();
 
@@ -101,6 +117,39 @@ public class DocumentPartyHistoryDto
     public string? Name { get; set; }
     public string? Nip { get; set; }
     public string? Address { get; set; }
+}
+
+/// <summary>
+/// One stock record of a PZ's line: its lot (<c>Partia</c>), a receipt into it (<c>Przychod</c>), or an issue or
+/// reservation taken from it (<c>Rozchod</c>).
+/// </summary>
+public class DocumentPartyStockDto
+{
+    /// <summary><c>lot</c>, <c>receipt</c>, <c>issue</c> or <c>reservation</c>.</summary>
+    public string Kind { get; set; } = string.Empty;
+
+    /// <summary>The record's id (<c>Partia.Id</c>, <c>Przychod.Id</c>, <c>Rozchod.Id</c>).</summary>
+    public int Id { get; set; }
+
+    /// <summary>The PZ line (<c>PozycjaDokumentu.Id</c>) whose lot it belongs to.</summary>
+    public int LineId { get; set; }
+
+    public int? LotId { get; set; }
+
+    /// <summary>The receipt an issue or reservation takes from (<c>Rozchod.PrzychodZrodlowy</c>).</summary>
+    public int? ReceiptId { get; set; }
+
+    public decimal Quantity { get; set; }
+    public DateTime? Date { get; set; }
+    public string? WarehouseSymbol { get; set; }
+
+    /// <summary>The document that issued it (an issue only).</summary>
+    public int? DocumentId { get; set; }
+
+    public string? DocumentNumber { get; set; }
+
+    /// <summary>The issue's stock cost (<c>Rozchod.KosztMagazynowy</c>).</summary>
+    public decimal? Cost { get; set; }
 }
 
 /// <summary>A settlement (<c>Rozrachunek</c>) of the document, its contractor and its repayment bank account.</summary>

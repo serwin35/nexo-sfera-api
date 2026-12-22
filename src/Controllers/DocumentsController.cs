@@ -812,7 +812,9 @@ public class DocumentsController : ControllerBase
     /// <c>PUT {id}/payment-terms</c> changes to a deferred payment; a bridge without the entry has no such endpoint.
     /// <c>documentPartyRoles</c> maps each document symbol to the party roles <c>PUT {id}/party</c> moves to another
     /// contractor card (the first is the document's main contractor), and <c>documentPartyFields</c> lists its body fields;
-    /// a bridge without them has no such endpoint (404). <c>documentRemoval</c> maps <c>cancel</c> and <c>delete</c> to the
+    /// a bridge without them has no such endpoint (404). <c>documentPartyFromOwnCompany</c> maps a symbol to the roles that
+    /// also move from the own company's card (a placeholder) to another taxpayer (<c>PZ: [supplier]</c>); a bridge without
+    /// it moves a role only between cards with the same NIP. <c>documentRemoval</c> maps <c>cancel</c> and <c>delete</c> to the
     /// document symbols <c>POST {id}/cancel</c> and <c>DELETE {id}</c> take, and <c>documentRemovalFields</c> lists their
     /// body fields; both are listed only while <c>DocumentRemoval:Enabled</c> is true, and a bridge without them answers
     /// 404 on both endpoints.
@@ -851,6 +853,7 @@ public class DocumentsController : ControllerBase
             ExplicitDocumentNumber = ExplicitDocumentNumber.SupportedEndpoints,
             DocumentPartyRoles = DocumentPartyRules.SupportedRoles,
             DocumentPartyFields = DocumentPartyRules.SupportedFields,
+            DocumentPartyFromOwnCompany = DocumentPartyRules.FromOwnCompanyRoles,
             DocumentRemoval = removalEnabled ? DocumentRemovalRules.SupportedSymbols : null,
             DocumentRemovalFields = removalEnabled ? DocumentRemovalRules.SupportedFields : null,
             InvoiceForm = InvoiceForm.SupportedEndpoints,
@@ -7413,7 +7416,8 @@ public class DocumentsController : ControllerBase
     /// <summary>
     /// Moves one party role of a saved document to another card of the same taxpayer (same NIP): the buyer, recipient or
     /// payer of an FS, the recipient, buyer or payer of a WZ, the seller of an FZ, the supplier of a PZ (e.g. off a duplicate
-    /// card before it is deleted).
+    /// card before it is deleted). One exception: the supplier of a PZ entered on the own company's card (a placeholder)
+    /// moves to the real supplier, another taxpayer.
     /// </summary>
     /// <remarks>
     /// Typed (<see cref="DocumentPartyWriter"/>), in one <c>ExecuteWithLockAsync</c>: SQL facts, checks, Nexo's own party
@@ -7434,6 +7438,17 @@ public class DocumentsController : ControllerBase
     /// no such document, or one in a branch the API key was not granted. 500: <c>Zapisz()</c> threw (read the document
     /// before retrying), or the document was saved (or, on a replay, already names the card) but a role, the printed
     /// contractor data, the totals or a settlement's contractor or repayment account is not as planned (<c>notKept</c>).
+    /// <para>
+    /// The exception (<c>changeKind: supplier-from-own-company</c>, capabilities <c>documentPartyFromOwnCompany</c>): role
+    /// <c>supplier</c> of a PZ whose supplier now is the own company (Nexo's <c>PodmiotMojaFirma</c> card, or a card with
+    /// its NIP, read from Nexo) moves to an active card with a valid NIP (a Polish NIP with its check digit or an EU VAT
+    /// number) that is neither an own company card nor carries its NIP. Also refused: a PZ with a separate seller
+    /// (<c>NabywcaSprzedawca</c>), a seller that would not follow the supplier, a buyer or recipient that would move, a PZ
+    /// that does not print the own company's NIP, and printed data Nexo would not take from the target card. Every other
+    /// refusal above still applies: an FZ linked to the PZ, a KPZ, the period lock, <c>MoznaZapisac</c>. A PZ's lots, their
+    /// receipts and every issue taken from them (<c>stockBefore</c>) are read again after the save (<c>stockAfter</c>);
+    /// any difference is 500 <c>notKept</c>.
+    /// </para>
     /// </remarks>
     [HttpPut("{id}/party")]
     [StatesSaved]

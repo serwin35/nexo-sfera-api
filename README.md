@@ -1210,6 +1210,27 @@ pozostałe pola zależne od kartoteki.
 Na FZ kontrahentem jest **sprzedawca** (`seller`). „Dostawca” na FZ to w nexo osobny „inny dostawca”; most go nie zmienia
 i odmawia `supplier` na FZ.
 
+**Wyjątek: PZ wprowadzona na własną firmę.** PZ przyjęta przed fakturą zakupu bywa zapisana z dostawcą „zaślepką”:
+kartoteką własnej firmy (w nexo `PodmiotMojaFirma`, albo kartoteka z tym samym NIP). Wtedy `role: supplier` na PZ
+przenosi dostawcę na kartotekę prawdziwego dostawcy, czyli **innego podatnika** (`changeKind: supplier-from-own-company`
+w odpowiedzi, `documentPartyFromOwnCompany` w `capabilities`). Własną firmę most czyta z nexo; nie ma w kodzie żadnego
+id ani NIP. Na takiej PZ nexo czyta sprzedawcę i dostawcę z `Podmiot`, a nabywcę i odbiorcę z `MojaFirma`
+(odczyt PZ MG/2026/12/79): sprzedawca przechodzi razem z dostawcą, nabywca i odbiorca zostają własną firmą.
+Dodatkowe odmowy `400`:
+
+- kartoteka docelowa to kartoteka własnej firmy, ma NIP własnej firmy, nie ma NIP albo NIP jest niepoprawny (NIP z cyfrą
+  kontrolną albo numer VAT UE);
+- własna firma nie ma poprawnego NIP;
+- PZ ma osobnego sprzedawcę (`NabywcaSprzedawca`), który nie poszedłby za dostawcą; nexo nie przeniósłby sprzedawcy albo
+  ruszyłby nabywcę lub odbiorcę;
+- PZ nie drukuje NIP własnej firmy albo nexo nie wydrukowałby danych i NIP nowej kartoteki.
+
+Wszystkie pozostałe odmowy zostają: FZ powiązana z PZ, KPZ, zablokowany okres, rozrachunek, `MoznaZapisac` nexo itd.
+Wymagane są dalej `expectedContractorId` (kartoteka własnej firmy, którą PZ wskazuje teraz) i `expectedNumber`.
+Partie i stany się nie zmieniają: dla każdej PZ (także przy zmianie między kartotekami tego samego NIP) most czyta partie
+jej pozycji, przychody i wszystkie rozchody z nich (np. WZ, które już wydały towar) przed zmianą (`stockBefore`) i po
+zapisie (`stockAfter`); każda różnica to `500` z `notKept`. Zmiana ceny pozycji PZ to osobna luka, tego endpoint nie robi.
+
 ```bash
 curl -X PUT http://localhost:5000/api/documents/120001/party \
   -H "Content-Type: application/json" \
@@ -1232,7 +1253,9 @@ curl -X PUT http://localhost:5000/api/documents/120001/party \
   - korekty, dokumenty powiązane w którąkolwiek stronę (lista w `linkedDocuments`, np. WZ do FS przez
     `DokumentPowiazany`), także gdy powiązań nie da się odczytać;
   - kartoteka docelowa nieistniejąca, nieaktywna (nexo sam jej nie przyjmie), nieokreślona albo jednorazowa;
-  - inny NIP kartoteki docelowej niż obecnej, brak NIP którejś z nich, pusta rola;
+  - inny NIP kartoteki docelowej niż obecnej, brak NIP którejś z nich, pusta rola (poza wyjątkiem PZ na własnej firmie,
+    patrz wyżej);
+  - przy PZ: partii, przychodów albo rozchodów z jej partii nie da się odczytać;
   - każda odmowa nexo.
 - Nexo przy zmianie kontrahenta może zmienić także inne rzeczy. Odmowa `400`, gdy:
   - zmieniłby wartości, walutę, kursy, sposób liczenia, transakcję, poziom cen, flagi VAT, wyliczanie VAT, przyczynę
@@ -1253,7 +1276,9 @@ curl -X PUT http://localhost:5000/api/documents/120001/party \
   - `before`/`after`: każda rola z kartoteką i polem źródłowym;
   - `mainPartyBefore`/`mainPartyAfter`: dane kontrahenta drukowane na dokumencie (nazwa, NIP, adres); przy
     `validateOnly` `mainPartyAfter` pokazuje, co wydrukowałby nexo;
+  - `changeKind`: `same-taxpayer` albo `supplier-from-own-company`;
   - `followedRoles`, `settlements` (kontrahent i rachunek spłaty rozrachunku przed i po), `nexoMessages`, `warnings`;
+  - `stockBefore`/`stockAfter` (tylko PZ): partie, przychody, rozchody i rezerwacje z partii PZ, z dokumentem, który wydał;
   - `remainingReferences`: pola dokumentu, które nadal wskazują starą kartotekę. Przenieś je, zanim usuniesz duplikat.
 - Po zapisie role, dane kontrahenta, sumy, numer rachunku bankowego kontrahenta, kontrahent i rachunek spłaty
   rozrachunku są odczytane z bazy. Coś niezgodne
@@ -1262,7 +1287,8 @@ curl -X PUT http://localhost:5000/api/documents/120001/party \
   z `notKept`.
 - Pierwsze użycie: najpierw `validateOnly`, człowiek czyta odpowiedź, potem jeden zapis i `GET`
   (`docs/BRIDGE-EDIT-CAPABILITIES.md`, 3.2).
-- Klient sprawdza `GET /api/documents/capabilities` → `documentPartyRoles`, `documentPartyFields`.
+- Klient sprawdza `GET /api/documents/capabilities` → `documentPartyRoles`, `documentPartyFields`,
+  `documentPartyFromOwnCompany`.
 
 ### Unieważnienie i usunięcie dokumentu (`cancel`, `DELETE`)
 

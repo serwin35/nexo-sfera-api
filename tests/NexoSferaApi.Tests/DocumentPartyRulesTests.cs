@@ -964,6 +964,265 @@ public sealed class DocumentPartyRulesTests
         Assert.Contains("settlement 9001 names contractor 501; the document's financial party is contractor 502", errors[1]);
     }
 
+    // ---- The PZ supplier entered on the own company's card (a placeholder) ----
+
+    /// <summary>The own company's NIP in these cases (a valid check digit).</summary>
+    private const string OwnNip = "676-000-00-03";
+
+    /// <summary>
+    /// Nexo's own company card (<c>PodmiotMojaFirma</c>). As on PZ MG/2026/12/79 (id 120299) in production, the placeholder
+    /// supplier is that card itself: the PZ's <c>Podmiot</c> and <c>MojaFirma</c> name the same card.
+    /// </summary>
+    private static Rules.Contractor OwnCard(int id = OwnCompany, string? nip = OwnNip) =>
+        new(id, "MF", "Moja Firma Sp. z o.o.", nip, true, false, false);
+
+    private static IReadOnlyList<Rules.Contractor> OwnCompanyCards(params Rules.Contractor[] cards) =>
+        cards.Length == 0 ? new[] { OwnCard() } : cards;
+
+    /// <summary>A PZ whose supplier (and seller, read from it) is the own company, unsettled, no payments.</summary>
+    private static Rules.DocumentFacts PlaceholderPz(
+        int? seller = null,
+        int corrections = 0,
+        IReadOnlyList<Rules.LinkedDocument>? linked = null,
+        DateTime? subiektLock = null,
+        bool canceled = false) =>
+        Fs("PZ", canceled: canceled, settlements: Array.Empty<Rules.Settlement>(), payments: Array.Empty<Rules.Payment>(),
+            corrections: corrections, linked: linked, subiektLock: subiektLock,
+            parties: new Rules.PartyFields(OwnCompany, null, seller, null, null, OwnCompany, null));
+
+    [Fact]
+    public void OnAPzEnteredOnTheOwnCompanyTheSupplierAndTheSellerAreTheOwnCompany()
+    {
+        // The live read of PZ MG/2026/12/79: seller and supplier from Podmiot, buyer and recipient from MojaFirma, one card.
+        var parties = PlaceholderPz().Parties;
+        Assert.Equal(new Rules.RoleParty(Rules.Supplier, OwnCompany, "Podmiot"), Rules.Party("PZ", Rules.Supplier, parties));
+        Assert.Equal(new Rules.RoleParty(Rules.Seller, OwnCompany, "Podmiot"), Rules.Party("PZ", Rules.Seller, parties));
+        Assert.Equal(new Rules.RoleParty(Rules.Buyer, OwnCompany, "MojaFirma"), Rules.Party("PZ", Rules.Buyer, parties));
+        Assert.Equal(new Rules.RoleParty(Rules.Recipient, OwnCompany, "MojaFirma"), Rules.Party("PZ", Rules.Recipient, parties));
+        Assert.Equal(OwnCompany, Rules.FinancialParty("PZ", parties));
+    }
+
+    [Fact]
+    public void OnlyAPzSupplierThatIsTheOwnCompanyFollowsTheException()
+    {
+        var own = OwnCompanyCards();
+        Assert.Equal(Rules.SupplierFromOwnCompany, Rules.KindOf("PZ", Rules.Supplier, OwnCard(), Card(), own));
+
+        // Another card with the own company's NIP is the own company too.
+        Assert.Equal(Rules.SupplierFromOwnCompany, Rules.KindOf("PZ", Rules.Supplier, OwnCard(9, "PL6760000003"), Card(), own));
+
+        Assert.Equal(Rules.SameTaxpayer, Rules.KindOf("FS", Rules.Buyer, OwnCard(), Card(), own));
+        Assert.Equal(Rules.SameTaxpayer, Rules.KindOf("FZ", Rules.Seller, OwnCard(), Card(), own));
+        Assert.Equal(Rules.SameTaxpayer, Rules.KindOf("PZ", Rules.Seller, OwnCard(), Card(), own));
+        Assert.Equal(Rules.SameTaxpayer, Rules.KindOf("PZ", Rules.Supplier, Other(), Card(), own));
+        Assert.Equal(Rules.SameTaxpayer, Rules.KindOf("PZ", Rules.Supplier, null, Card(), own));
+
+        // Nexo's own company could not be read: nothing is taken for it.
+        Assert.Equal(Rules.SameTaxpayer, Rules.KindOf("PZ", Rules.Supplier, OwnCard(), Card(), null));
+
+        // A card of the own company that carries an implausible NIP is the own company only as the PodmiotMojaFirma card itself.
+        Assert.Equal(Rules.SameTaxpayer, Rules.KindOf("PZ", Rules.Supplier, OwnCard(9, "BRAK"), Card(), OwnCompanyCards(OwnCard(nip: "BRAK"))));
+
+        // Another card with the own company's NIP stays a same-taxpayer change, as before.
+        Assert.Equal(Rules.SameTaxpayer, Rules.KindOf("PZ", Rules.Supplier, OwnCard(), Card() with { Nip = "6760000003" }, own));
+        Assert.Empty(Rules.CheckSameTaxpayer("PZ", Rules.Supplier, OwnCompany, OwnCard(), Card() with { Nip = "6760000003" }));
+    }
+
+    [Fact]
+    public void TheOwnCompanyIsReadFromNexoNotWrittenInTheCode()
+    {
+        var code = File.ReadAllText(System.IO.Path.Combine(SourceRoot(), "Helpers", "DocumentPartyWriter.cs"))
+                   + File.ReadAllText(System.IO.Path.Combine(SourceRoot(), "Helpers", "DocumentPartyRules.cs"));
+        Assert.Contains(".OfType<PodmiotMojaFirma>()", code);
+        foreach (var literal in new[] { "100001", "8811500574", "881-150-05-74" })
+        {
+            Assert.DoesNotContain(literal, code);
+        }
+    }
+
+    [Fact]
+    public void ThePlaceholderSupplierMovesToAnActiveCardOfAnotherTaxpayer()
+    {
+        Assert.Empty(Rules.CheckSupplierFromOwnCompany(PlaceholderPz(), OwnCard(), Card(), OwnCompanyCards()));
+        Assert.Empty(Rules.CheckSupplierFromOwnCompany(PlaceholderPz(), OwnCard(), Card() with { Nip = "DE 123 456 789" }, OwnCompanyCards()));
+    }
+
+    [Fact]
+    public void ATargetWithoutAValidNipOrOfTheOwnCompanyIsRefused()
+    {
+        Assert.Contains("has no NIP; the supplier moves from the own company only to a card with a valid NIP",
+            Assert.Single(Rules.CheckSupplierFromOwnCompany(PlaceholderPz(), OwnCard(), Card() with { Nip = " - " }, OwnCompanyCards())));
+
+        foreach (var nip in new[] { "BRAK", "5260000000", "1111111111" })
+        {
+            Assert.Contains($"has NIP \"{nip}\", which is neither a Polish NIP with a valid check digit nor an EU VAT number",
+                Assert.Single(Rules.CheckSupplierFromOwnCompany(PlaceholderPz(), OwnCard(), Card() with { Nip = nip }, OwnCompanyCards())));
+        }
+
+        // A second own company card, with a NIP of its own.
+        var second = OwnCard(3, "851-000-00-03");
+        var errors = Rules.CheckSupplierFromOwnCompany(PlaceholderPz(), OwnCard(), second, OwnCompanyCards(OwnCard(), second));
+        Assert.Equal(2, errors.Count);
+        Assert.Contains("contractor 3 (MF, Moja Firma Sp. z o.o.) is Nexo's own company card (PodmiotMojaFirma)", errors[0]);
+        Assert.Contains("carries the own company's NIP 851-000-00-03; it is not a supplier", errors[1]);
+    }
+
+    [Fact]
+    public void AnOwnCompanyWithoutAValidNipRefuses()
+    {
+        var error = Assert.Single(Rules.CheckSupplierFromOwnCompany(PlaceholderPz(), OwnCard(nip: null), Card(), OwnCompanyCards(OwnCard(nip: null))));
+        Assert.Contains("no own company card (PodmiotMojaFirma) has a valid NIP", error);
+    }
+
+    [Fact]
+    public void APzWithASeparateSellerKeepsItsSupplier()
+    {
+        Assert.Contains("its seller is a separate card (NabywcaSprzedawca, contractor 660), which would not follow the supplier",
+            Assert.Single(Rules.CheckSupplierFromOwnCompany(PlaceholderPz(seller: 660), OwnCard(), Card(), OwnCompanyCards())));
+    }
+
+    [Fact]
+    public void TheExceptionKeepsEveryRefusalOfTheDocument()
+    {
+        // The writer runs CheckDocument for every change, before it chooses the rule; these hold on a placeholder PZ too.
+        Assert.Empty(Rules.CheckDocument(PlaceholderPz(), Rules.Supplier, NoBranches));
+
+        var fz = new Rules.LinkedDocument(140100, "FZ", "FZ 7/12/2026", DocumentLinks.RealizedBy);
+        Assert.Contains("it is linked to FZ 7/12/2026 (id 140100, realized-by)",
+            Assert.Single(Rules.CheckDocument(PlaceholderPz(linked: new[] { fz }), Rules.Supplier, NoBranches)));
+        Assert.Contains("it has 1 correction(s)",
+            Assert.Single(Rules.CheckDocument(PlaceholderPz(corrections: 1), Rules.Supplier, NoBranches)));
+        Assert.Contains(Rules.CheckDocument(PlaceholderPz(subiektLock: new DateTime(2026, 12, 31)), Rules.Supplier, NoBranches),
+            e => e.Contains("is in a locked period", StringComparison.Ordinal));
+        Assert.Contains("it is cancelled",
+            Assert.Single(Rules.CheckDocument(PlaceholderPz(canceled: true), Rules.Supplier, NoBranches)));
+
+        var code = File.ReadAllText(System.IO.Path.Combine(SourceRoot(), "Helpers", "DocumentPartyWriter.cs"));
+        Assert.True(code.IndexOf("Rules.CheckDocument(facts, role, grantedBranches)", StringComparison.Ordinal)
+                    < code.IndexOf("Rules.KindOf(symbol, role, previousCard, targetCard, ownCompany)", StringComparison.Ordinal));
+        Assert.Contains("Rules.CheckTarget(targetCard, target)", code);
+        Assert.Contains("canSave == false", code);
+    }
+
+    [Fact]
+    public void AnotherSupplierOfAPzNamesTheException()
+    {
+        var error = Assert.Single(Rules.CheckSameTaxpayer("PZ", Rules.Supplier, 602, Other(602, "7770000005"), Card()));
+        Assert.Contains("unless the PZ names the own company (Nexo's PodmiotMojaFirma card, or a card with its NIP)", error);
+        Assert.Contains("could not be read", Rules.OwnCompanyUnreadable("PZ", Rules.Supplier, null));
+        Assert.Null(Rules.OwnCompanyUnreadable("PZ", Rules.Supplier, OwnCompanyCards()));
+        Assert.Null(Rules.OwnCompanyUnreadable("FS", Rules.Buyer, null));
+    }
+
+    private static Dictionary<string, int?> PzRoles(int seller, int buyer, int recipient, int supplier) =>
+        new(StringComparer.Ordinal) { [Rules.Seller] = seller, [Rules.Buyer] = buyer, [Rules.Recipient] = recipient, [Rules.Supplier] = supplier };
+
+    [Fact]
+    public void TheSellerFollowsTheSupplierAndTheOwnCompanyStaysBuyer()
+    {
+        var before = PzRoles(OwnCompany, OwnCompany, OwnCompany, OwnCompany);
+        var after = PzRoles(Kept, OwnCompany, OwnCompany, Kept);
+        var plan = Rules.CheckPlanned("PZ", Rules.Supplier, OwnCompany, Kept, Rules.Roles("PZ"), before, after);
+        Assert.Empty(plan.Errors);
+        Assert.Equal(new[] { Rules.Seller }, plan.Followed);
+        Assert.Empty(Rules.CheckOwnCompanyPlan("PZ", Kept, before, after));
+
+        Assert.Contains("its seller would be contractor 1, not contractor 502",
+            Assert.Single(Rules.CheckOwnCompanyPlan("PZ", Kept, before, PzRoles(OwnCompany, OwnCompany, OwnCompany, Kept))));
+
+        // CheckPlanned alone takes a buyer that moved from the own company to the target for a role that followed.
+        var buyerMoved = PzRoles(Kept, Kept, OwnCompany, Kept);
+        Assert.Empty(Rules.CheckPlanned("PZ", Rules.Supplier, OwnCompany, Kept, Rules.Roles("PZ"), before, buyerMoved).Errors);
+        Assert.Contains("Nexo would move its buyer from contractor 1 to contractor 502; on a PZ it is the own company (MojaFirma) and stays",
+            Assert.Single(Rules.CheckOwnCompanyPlan("PZ", Kept, before, buyerMoved)));
+    }
+
+    [Fact]
+    public void ThePrintedSupplierMovesFromTheOwnCompanyToTheTarget()
+    {
+        var own = Rules.OwnCompanyNips(OwnCompanyCards());
+        var before = new Rules.Printed(OwnCompany, "MOJA FIRMA SPÓŁKA Z O.O.", "6760000003", "ul. Długa 1, 00-001 Warszawa");
+        var after = new Rules.Printed(Kept, "KOWALSKI SPÓŁKA Z O.O.", "526-000-00-05", "ul. Krótka 2, 00-002 Warszawa");
+
+        var moved = Rules.CheckPrintedSupplierFromOwnCompany("PZ", before, after, own, Card());
+        Assert.Empty(moved.Errors);
+        Assert.Contains("the printed supplier changes from the own company \"MOJA FIRMA SPÓŁKA Z O.O.\", NIP 6760000003",
+            Assert.Single(moved.Warnings));
+
+        // The regular check refuses exactly this: another printed NIP.
+        Assert.Single(Rules.CheckPrinted("PZ", before, after).Errors);
+
+        Assert.Contains("Nexo would print NIP 7770000005 (PodmiotWybrany), contractor 502 (K0502, Kowalski Sp. z o.o.) has NIP 5260000005",
+            Assert.Single(Rules.CheckPrintedSupplierFromOwnCompany("PZ", before, after with { Nip = "7770000005" }, own, Card()).Errors));
+        Assert.Contains("Nexo would print the data of contractor 601 (PodmiotWybrany), not of contractor 502",
+            Assert.Single(Rules.CheckPrintedSupplierFromOwnCompany("PZ", before, after with { ContractorId = 601 }, own, Card()).Errors));
+        Assert.Contains("it prints NIP 7770000005 (PodmiotWybrany), not the own company's",
+            Assert.Single(Rules.CheckPrintedSupplierFromOwnCompany("PZ", before with { Nip = "7770000005" }, after, own, Card()).Errors));
+        Assert.Equal(2, Rules.CheckPrintedSupplierFromOwnCompany("PZ", before, null, own, Card()).Errors.Count);
+    }
+
+    [Fact]
+    public void TheSavedPrintedNipMustBeTheNewSuppliers()
+    {
+        var planned = Rules.Effective("PZ", new Rules.PartyFields(Kept, null, null, null, null, OwnCompany, null));
+        Rules.SavedState Pz(string? nip) =>
+            new(new Rules.PartyFields(Kept, null, null, null, null, OwnCompany, null), Kept, 1000m, 1230m, Array.Empty<Rules.Settlement>())
+            {
+                MainHistoryNip = nip,
+            };
+
+        Assert.Empty(Rules.NotKept("PZ", Rules.Supplier, Kept, planned, Pz("5260000005"), Kept, 1000m, 1230m,
+            Array.Empty<Rules.Settlement>(), null, "526-000-00-05"));
+        Assert.Contains("the printed contractor data (PodmiotWybrany) has NIP 6760000003, the new supplier's card has NIP 526-000-00-05.",
+            Assert.Single(Rules.NotKept("PZ", Rules.Supplier, Kept, planned, Pz("6760000003"), Kept, 1000m, 1230m,
+                Array.Empty<Rules.Settlement>(), null, "526-000-00-05")));
+
+        // Without an expected NIP (a same-taxpayer change) the printed NIP is not read back, as before.
+        Assert.Empty(Rules.NotKept("PZ", Rules.Supplier, Kept, planned, Pz("6760000003"), Kept, 1000m, 1230m,
+            Array.Empty<Rules.Settlement>(), null));
+    }
+
+    /// <summary>
+    /// The stock of a PZ line as on PZ MG/2026/12/79 in production: one lot of 6, its receipt, and two issues of WZ
+    /// MG/2026/12/28 that took all 6.
+    /// </summary>
+    private static List<Rules.StockRecord> Stock() => new()
+    {
+        new(Rules.StockLot, 7001, 159001, 7001, null, 6m, null, null, null, null, null),
+        new(Rules.StockReceipt, 8001, 159001, 7001, 8001, 6m, new DateTime(2026, 12, 11), "MG", null, null, null),
+        new(Rules.StockIssue, 9001, 159001, 7001, 8001, 2m, new DateTime(2026, 12, 11), "MG", 130028, "WZ MG/2026/12/28", 40m),
+        new(Rules.StockIssue, 9002, 159001, 7001, 8001, 4m, new DateTime(2026, 12, 11), "MG", 130028, "WZ MG/2026/12/28", 80m),
+    };
+
+    [Fact]
+    public void TheStockOfAPzMustNotMoveWithItsSupplier()
+    {
+        Assert.True(Rules.ChecksStock("PZ"));
+        Assert.False(Rules.ChecksStock("FS"));
+        Assert.False(Rules.ChecksStock("WZ"));
+
+        // Same records, other order, decimals written differently: unchanged.
+        var same = Stock().AsEnumerable().Reverse().Select(r => r with { Quantity = r.Quantity * 1.000m }).ToList();
+        Assert.Empty(Rules.StockChanges(Stock(), same));
+
+        var less = Stock();
+        less[2] = less[2] with { Quantity = 1m };
+        Assert.Contains("stock: (issue 9001 of line 159001, lot 7001, receipt 8001, quantity 2, 2026-12-11, warehouse MG, by WZ MG/2026/12/28 (id 130028), cost 40.00) is now (issue 9001 of line 159001, lot 7001, receipt 8001, quantity 1,",
+            Assert.Single(Rules.StockChanges(Stock(), less)));
+
+        var reposted = Stock();
+        reposted[1] = reposted[1] with { Id = 8002, ReceiptId = 8002 };
+        reposted[2] = reposted[2] with { ReceiptId = 8002 };
+        reposted[3] = reposted[3] with { ReceiptId = 8002 };
+        var changes = Rules.StockChanges(Stock(), reposted);
+        Assert.Equal(4, changes.Count);
+        Assert.Contains(changes, c => c.StartsWith("stock: (receipt 8001 of line 159001", StringComparison.Ordinal) && c.EndsWith("is gone.", StringComparison.Ordinal));
+        Assert.Contains(changes, c => c.StartsWith("stock: (receipt 8002 of line 159001", StringComparison.Ordinal) && c.EndsWith("is new.", StringComparison.Ordinal));
+        Assert.Equal(2, changes.Count(c => c.Contains("receipt 8001", StringComparison.Ordinal) && c.Contains("is now", StringComparison.Ordinal)));
+
+        Assert.Contains("stock: (issue 9002 of line 159001", Assert.Single(Rules.StockChanges(Stock(), Stock().Take(3).ToList())));
+    }
+
     // ---- The writer ----
 
     /// <summary>

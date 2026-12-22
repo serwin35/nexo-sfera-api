@@ -37,6 +37,14 @@ namespace NexoSferaApi.Helpers;
 /// moved. After the save the roles, the printed contractor data, the totals and each settlement's contractor and
 /// repayment account are read back in SQL.
 /// </para>
+/// <para>
+/// The one exception to the same NIP (<see cref="Rules.SupplierFromOwnCompany"/>, chosen by <see cref="Rules.KindOf"/>):
+/// the supplier of a PZ that names the own company (Nexo's <c>PodmiotMojaFirma</c> cards, read in SQL, or a card with
+/// their NIP) moves to the real supplier, a card of another taxpayer with a valid NIP. Then the seller must follow, the
+/// buyer and recipient (<c>MojaFirma</c>) must stay, and the printed data must move from the own company's NIP to the
+/// target's, before the save and in the read-back. A PZ's stock (lots, receipts, every issue and reservation taken from
+/// them) is read before every change and must be the same after the save.
+/// </para>
 /// <para>Must run on the SDK thread.</para>
 /// </remarks>
 public static class DocumentPartyWriter
@@ -196,14 +204,59 @@ public static class DocumentPartyWriter
         var errors = Rules.CheckDocument(facts, role, grantedBranches);
         var targetCard = cards.GetValueOrDefault(target);
         errors.AddRange(Rules.CheckTarget(targetCard, target));
+        var previousCard = current is int previous ? cards.GetValueOrDefault(previous) : null;
+
+        // The own company is Nexo's own (PodmiotMojaFirma), read only where a role may move from it: never an id or a NIP
+        // written here.
+        var ownCompany = Rules.FromOwnCompanyRoles.TryGetValue(symbol, out var ownCompanyRoles) && ownCompanyRoles.Contains(role)
+            ? ReadOwnCompany(sfera, logger)
+            : null;
+        var kind = Rules.SameTaxpayer;
         if (targetCard != null)
         {
-            errors.AddRange(Rules.CheckSameTaxpayer(symbol, role, current, current is int previous ? cards.GetValueOrDefault(previous) : null, targetCard));
+            kind = Rules.KindOf(symbol, role, previousCard, targetCard, ownCompany);
+            result.ChangeKind = kind;
+            if (kind == Rules.SupplierFromOwnCompany)
+            {
+                errors.AddRange(Rules.CheckSupplierFromOwnCompany(facts, previousCard!, targetCard, ownCompany!));
+            }
+            else
+            {
+                var sameTaxpayer = Rules.CheckSameTaxpayer(symbol, role, current, previousCard, targetCard);
+                errors.AddRange(sameTaxpayer);
+                if (sameTaxpayer.Count > 0 && Rules.OwnCompanyUnreadable(symbol, role, ownCompany) is { } unreadable)
+                {
+                    errors.Add(unreadable);
+                }
+            }
+        }
+
+        // A PZ's lots, their receipts and the issues taken from them: compared after the save, and shown before it.
+        List<Rules.StockRecord>? stockBefore = null;
+        if (Rules.ChecksStock(symbol))
+        {
+            stockBefore = ReadStock(sfera, id, logger);
+            if (stockBefore == null)
+            {
+                errors.Add($"{name}: its lots, receipts and the issues taken from them could not be read, so it cannot be shown " +
+                           "that the change leaves them as they are; nothing was changed.");
+            }
+            else
+            {
+                result.StockBefore = MapStock(stockBefore);
+            }
         }
 
         if (errors.Count > 0)
         {
             return Refused($"{name} was not changed", errors, result);
+        }
+
+        var change = new ChangeContext(kind, previousCard, targetCard!, ownCompany == null ? Array.Empty<string>() : Rules.OwnCompanyNips(ownCompany), stockBefore);
+        if (kind == Rules.SupplierFromOwnCompany)
+        {
+            result.Warnings.Add($"{name}: its supplier moves from the own company's card {Rules.Label(previousCard!)} (a placeholder) " +
+                                $"to {Rules.Label(targetCard!)}, NIP {targetCard!.Nip}, another taxpayer.");
         }
 
         result.Warnings.AddRange(Rules.Warnings(facts));
@@ -229,7 +282,7 @@ public static class DocumentPartyWriter
         Applied applied;
         try
         {
-            applied = Apply(sfera, opened, request, symbol, role, target, current, read, cards, result, name, logger);
+            applied = Apply(sfera, opened, request, symbol, role, target, current, read, cards, change, result, name, logger);
         }
         finally
         {
@@ -246,7 +299,7 @@ public static class DocumentPartyWriter
         logger.LogInformation(
             "[DocumentParty] Document {Id} ({Number}): {Role} {Before} -> {Target}; followed: {Followed}",
             id, facts.Number, role, current, target, string.Join(", ", result.FollowedRoles));
-        return Saved(sfera, id, symbol, role, target, current, applied.Planned, applied.FinancialParty, read, cards, result, name, logger);
+        return Saved(sfera, id, symbol, role, target, current, applied.Planned, applied.FinancialParty, read, cards, change, result, name, logger);
     }
 
     /// <summary>
@@ -301,6 +354,7 @@ public static class DocumentPartyWriter
         int? current,
         FactsRead read,
         Dictionary<int, Rules.Contractor> cards,
+        ChangeContext change,
         DocumentPartyDto result,
         string name,
         ILogger logger)
@@ -372,6 +426,10 @@ public static class DocumentPartyWriter
         errors.AddRange(plan.Errors);
         result.FollowedRoles = plan.Followed;
         result.Warnings.AddRange(plan.Warnings);
+        if (change.Kind == Rules.SupplierFromOwnCompany)
+        {
+            errors.AddRange(Rules.CheckOwnCompanyPlan(name, target, nexoBefore, planned));
+        }
 
         try
         {
@@ -396,7 +454,9 @@ public static class DocumentPartyWriter
             var printed = PrintedOf(data);
             foreach (var check in new[]
                      {
-                         Rules.CheckPrinted(name, read.Printed, printed),
+                         change.Kind == Rules.SupplierFromOwnCompany
+                             ? Rules.CheckPrintedSupplierFromOwnCompany(name, read.Printed, printed, change.OwnCompanyNips, change.Target)
+                             : Rules.CheckPrinted(name, read.Printed, printed),
                          Rules.CheckPrinted(name, read.RecipientPrinted, RecipientPrintedOf(data), Rules.RecipientPrinted),
                          Rules.CheckPrinted(name, read.PayerPrinted, PayerPrintedOf(data), Rules.PayerPrinted),
                      })
@@ -524,6 +584,7 @@ public static class DocumentPartyWriter
         int? financialParty,
         FactsRead read,
         Dictionary<int, Rules.Contractor> cards,
+        ChangeContext change,
         DocumentPartyDto result,
         string name,
         ILogger logger)
@@ -534,6 +595,7 @@ public static class DocumentPartyWriter
             var saved = new Rules.SavedState(Fields(row), row.MainHistoryContractorId, row.Net, row.Gross, ReadSettlements(sfera, id))
             {
                 CustomerBankAccount = AccountKey(row.CustomerAccountId, row.CustomerAccountCompact, row.CustomerAccountNumber),
+                MainHistoryNip = row.MainHistoryNip,
             };
             result.MainPartyAfter = History(row);
 
@@ -552,7 +614,16 @@ public static class DocumentPartyWriter
 
             result.RemainingReferences = Rules.RemainingReferences(current, saved.Parties, saved.Settlements);
             result.NotKept = Rules.NotKept(symbol, role, target, planned, saved, financialParty, read.Net, read.Gross, read.Facts.Settlements,
-                read.CustomerBankAccount);
+                read.CustomerBankAccount, change.Kind == Rules.SupplierFromOwnCompany ? change.Target.Nip : null);
+
+            // The stock of a PZ: every lot, receipt and issue taken from it as before, so each WZ still takes what it took.
+            if (change.StockBefore != null)
+            {
+                var stockAfter = ReadStock(sfera, id, logger)
+                                 ?? throw new InvalidOperationException("its lots, receipts and issues could not be read back");
+                result.StockAfter = MapStock(stockAfter);
+                result.NotKept.AddRange(Rules.StockChanges(change.StockBefore, stockAfter));
+            }
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -970,6 +1041,134 @@ public static class DocumentPartyWriter
     }
 
     /// <summary>
+    /// Nexo's own company cards (<c>PodmiotMojaFirma</c>, the query shape <c>BankSettlementWriter</c> and Nexo's own
+    /// <c>OperacjaBankowaBO</c> use), read in SQL; null when they cannot be read, so that no card is taken for the own company.
+    /// </summary>
+    private static List<Rules.Contractor>? ReadOwnCompany(Uchwyt sfera, ILogger logger)
+    {
+        try
+        {
+            return sfera.Podmioty().Dane.Wszystkie()
+                .OfType<PodmiotMojaFirma>()
+                .Select(p => new
+                {
+                    p.Id,
+                    Symbol = p.Sygnatura.PelnaSygnatura,
+                    p.NazwaSkrocona,
+                    p.NIP,
+                    p.Aktywny,
+                    p.Jednorazowy,
+                    p.Nieokreslony,
+                })
+                .ToList()
+                .Select(p => new Rules.Contractor(p.Id, p.Symbol, p.NazwaSkrocona, p.NIP, p.Aktywny, p.Jednorazowy, p.Nieokreslony))
+                .ToList();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            logger.LogWarning(ex, "[DocumentParty] Reading the own company cards (PodmiotMojaFirma) failed");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The stock of the document's receiving lines, read in SQL in the shapes <c>GET {id}/line-links</c> uses: the lots
+    /// (<c>Przyjecie.Partie</c>), the receipts into them (<c>Partia.Przychody</c>), and every <c>Rozchod</c> taken from
+    /// them, through the receipts (<c>Przychod.Rozchody</c>) and the lots (<c>Partia.Rozchody</c>), each once, with the
+    /// document that issued it. Null when any of it cannot be read.
+    /// </summary>
+    internal static List<Rules.StockRecord>? ReadStock(Uchwyt sfera, int id, ILogger logger)
+    {
+        try
+        {
+            var lines = sfera.Dokumenty().Dane.Wszystkie()
+                .Where(d => d.Id == id)
+                .SelectMany(d => d.Pozycje)
+                .Where(p => p.Przyjecie != null);
+            var lots = lines
+                .SelectMany(p => p.Przyjecie.Partie.Select(lot => new { LineId = p.Id, lot.Id, lot.Ilosc }))
+                .ToList()
+                .Select(l => new Rules.StockRecord(Rules.StockLot, l.Id, l.LineId, l.Id, null, l.Ilosc, null, null, null, null, null));
+            var receipts = lines
+                .SelectMany(p => p.Przyjecie.Partie.SelectMany(lot => lot.Przychody.Select(r => new
+                {
+                    LineId = p.Id,
+                    LotId = lot.Id,
+                    r.Id,
+                    r.Ilosc,
+                    r.Data,
+                    Warehouse = r.Magazyn.Symbol,
+                })))
+                .ToList()
+                .Select(r => new Rules.StockRecord(Rules.StockReceipt, r.Id, r.LineId, r.LotId, r.Id, r.Ilosc, r.Data, r.Warehouse, null, null, null));
+            var takenFromReceipts = lines
+                .SelectMany(p => p.Przyjecie.Partie.SelectMany(lot => lot.Przychody.SelectMany(r => r.Rozchody.Select(x => new StockTakenRow
+                {
+                    LineId = p.Id,
+                    LotId = (int?)x.Partia.Id,
+                    ReceiptId = (int?)x.PrzychodZrodlowy.Id,
+                    Id = x.Id,
+                    Quantity = x.Ilosc,
+                    Date = x.Data,
+                    Warehouse = x.Magazyn.Symbol,
+                    Cost = x.KosztMagazynowy,
+                    DocumentId = (int?)x.Wydanie.PozycjaDokumentu.Dokument.Id,
+                    DocumentNumber = x.Wydanie.PozycjaDokumentu.Dokument.NumerWewnetrzny.PelnaSygnatura,
+                    Issued = x.Wydanie != null,
+                }))))
+                .ToList();
+            var takenFromLots = lines
+                .SelectMany(p => p.Przyjecie.Partie.SelectMany(lot => lot.Rozchody.Select(x => new StockTakenRow
+                {
+                    LineId = p.Id,
+                    LotId = (int?)x.Partia.Id,
+                    ReceiptId = (int?)x.PrzychodZrodlowy.Id,
+                    Id = x.Id,
+                    Quantity = x.Ilosc,
+                    Date = x.Data,
+                    Warehouse = x.Magazyn.Symbol,
+                    Cost = x.KosztMagazynowy,
+                    DocumentId = (int?)x.Wydanie.PozycjaDokumentu.Dokument.Id,
+                    DocumentNumber = x.Wydanie.PozycjaDokumentu.Dokument.NumerWewnetrzny.PelnaSygnatura,
+                    Issued = x.Wydanie != null,
+                })))
+                .ToList();
+            var taken = takenFromReceipts.Concat(takenFromLots)
+                .GroupBy(x => x.Id)
+                .Select(g => g.First())
+                .Select(x => new Rules.StockRecord(x.Issued ? Rules.StockIssue : Rules.StockReservation, x.Id, x.LineId, x.LotId, x.ReceiptId,
+                    x.Quantity, x.Date, x.Warehouse, x.Issued ? x.DocumentId : null, x.Issued ? x.DocumentNumber : null, x.Cost));
+            return lots.Concat(receipts).Concat(taken)
+                .OrderBy(r => r.LineId)
+                .ThenBy(r => r.Kind, StringComparer.Ordinal)
+                .ThenBy(r => r.Id)
+                .ToList();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            logger.LogWarning(ex, "[DocumentParty] Reading the stock of document {Id} failed", id);
+            return null;
+        }
+    }
+
+    private static List<DocumentPartyStockDto> MapStock(IEnumerable<Rules.StockRecord> records) =>
+        records.Select(r => new DocumentPartyStockDto
+            {
+                Kind = r.Kind,
+                Id = r.Id,
+                LineId = r.LineId,
+                LotId = r.LotId,
+                ReceiptId = r.ReceiptId,
+                Quantity = r.Quantity,
+                Date = r.Date,
+                WarehouseSymbol = r.Warehouse,
+                DocumentId = r.DocumentId,
+                DocumentNumber = r.DocumentNumber,
+                Cost = r.Cost,
+            })
+            .ToList();
+
+    /// <summary>
     /// Every role as Nexo itself reads it on its copy of the document (<c>DokumentPodmiotExtensions</c>). A role Nexo
     /// cannot read is a refusal in <paramref name="errors"/>.
     /// </summary>
@@ -1295,6 +1494,32 @@ public static class DocumentPartyWriter
     }
 
     internal sealed record Links(List<Rules.LinkedDocument> Documents, int Count);
+
+    /// <summary>
+    /// The rule the change follows (<see cref="Rules.KindOf"/>), the cards it moves between, the own company's NIPs, and a
+    /// PZ's stock before the change (null for other documents).
+    /// </summary>
+    private sealed record ChangeContext(
+        string Kind,
+        Rules.Contractor? Previous,
+        Rules.Contractor Target,
+        IReadOnlyList<string> OwnCompanyNips,
+        IReadOnlyList<Rules.StockRecord>? StockBefore);
+
+    private sealed class StockTakenRow
+    {
+        public int LineId { get; set; }
+        public int? LotId { get; set; }
+        public int? ReceiptId { get; set; }
+        public int Id { get; set; }
+        public decimal Quantity { get; set; }
+        public DateTime Date { get; set; }
+        public string? Warehouse { get; set; }
+        public decimal Cost { get; set; }
+        public bool Issued { get; set; }
+        public int? DocumentId { get; set; }
+        public string? DocumentNumber { get; set; }
+    }
 
     private sealed class PartyRow
     {

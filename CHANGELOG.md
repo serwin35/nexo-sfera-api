@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-22) - PZ supplier from the own company's card
+- `PUT /api/documents/{id}/party` with `role: supplier` on a PZ now also moves the supplier from the own company's card
+  (a placeholder used until the purchase invoice arrives) to the real supplier, a card of another taxpayer. The own
+  company is read from Nexo on every request (`PodmiotMojaFirma` cards, or a card with their NIP); no id or NIP is in
+  the code. The answer says which rule applied (`changeKind`: `same-taxpayer` or `supplier-from-own-company`), and
+  `GET /api/documents/capabilities` lists `documentPartyFromOwnCompany: { PZ: [supplier] }`. No new request field.
+- Refused (400) on top of every existing refusal (linked FZ, KPZ, period lock, settlement, `MoznaZapisac`, ...): a target
+  that is an own company card, carries the own company's NIP, or has no valid NIP (Polish check digit or EU VAT); an own
+  company without a valid NIP; a PZ with a separate seller (`NabywcaSprzedawca`); a seller that would not follow the
+  supplier, a buyer or recipient that would move; a PZ that does not print the own company's NIP, or printed data Nexo
+  would not take from the target. The printed NIP is read back after the save (500 `notKept`).
+- Every PZ party change (both rules) reads the lots of its lines, their receipts and every issue or reservation taken
+  from them before (`stockBefore`) and after the save (`stockAfter`); a lot, receipt or issue gone, new or changed is
+  500 `notKept`, and stock that cannot be read refuses before the save.
+- Not included: PW (no supplier role, no purchase invoice realizes it) and the net price of a PZ line (follow-up).
+
 ### Security (2026-12-22) - no exception text in responses (COD-3133)
 - A technical error no longer sends the text of its exception (SQL, paths, connection details) or its stack trace to the
   client. `errors` of a 500 is `["Internal bridge error; see the bridge log, traceId: <id>"]`; the status and the shape of
