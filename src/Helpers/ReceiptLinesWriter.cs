@@ -416,7 +416,7 @@ public static class ReceiptLinesWriter
         applyErrors.AddRange(Rules.HeaderErrors(headerBefore, Header(header)));
         if (amountToPay is decimal pay)
         {
-            applyErrors.AddRange(Rules.TotalErrors(result.TotalNetAfter.Value, result.TotalGrossAfter.Value, pay, after));
+            applyErrors.AddRange(Rules.TotalErrors(headerBefore.Totals, result.TotalNetAfter.Value, result.TotalGrossAfter.Value, pay, after));
         }
         else
         {
@@ -564,7 +564,8 @@ public static class ReceiptLinesWriter
             else
             {
                 errors.AddRange(Rules.CheckSaved(planned, plannedNet, plannedGross, saved, totals.Net, totals.Gross, idsBefore));
-                errors.AddRange(Rules.TotalErrors(totals.Net, totals.Gross, totals.AmountToPay, saved).Select(e => "saved: " + e));
+                errors.AddRange(Rules.TotalErrors(totals.Header.Totals, totals.Net, totals.Gross, totals.AmountToPay, saved)
+                    .Select(e => "saved: " + e));
                 errors.AddRange(Rules.HeaderErrors(headerBefore, totals.Header).Select(e => "saved: " + e));
             }
 
@@ -694,6 +695,7 @@ public static class ReceiptLinesWriter
             BookingSendStatus = row.BookingSendStatus,
             CalculatesVat = row.WyliczVAT,
             CalculatesAmountToPay = row.WyliczKwoteDoZaplaty,
+            Totals = header.Header.Totals,
         };
         return new Facts(id, entity, document, counts ?? Unread, header.Header.IssueDate, header.Header.EntryDate, header.Header.Warehouse,
             header.Net, header.Gross);
@@ -786,6 +788,7 @@ public static class ReceiptLinesWriter
                 Currency = d.Waluta == null ? null : d.Waluta.Symbol,
                 d.WyliczVAT,
                 d.WyliczKwoteDoZaplaty,
+                Totals = (Guid?)d.OperacjePrzeliczaniaDokumentu,
                 Net = (decimal?)d.Wartosc.NettoPoRabacie,
                 Gross = (decimal?)d.Wartosc.BruttoPoRabacie,
                 AmountToPay = (decimal?)d.KwotaDoZaplaty,
@@ -795,7 +798,10 @@ public static class ReceiptLinesWriter
             ? null
             : new HeaderRead(
                 new Rules.HeaderState(row.Number, row.DataWydaniaWystawienia, row.DataWprowadzenia, row.Warehouse,
-                    row.StatusDokumentuId, row.PodmiotId, row.Currency, row.WyliczVAT, row.WyliczKwoteDoZaplaty),
+                    row.StatusDokumentuId, row.PodmiotId, row.Currency, row.WyliczVAT, row.WyliczKwoteDoZaplaty)
+                {
+                    Totals = TotalsOf(row.Totals),
+                },
                 row.Net ?? 0m,
                 row.Gross ?? 0m,
                 row.AmountToPay ?? 0m);
@@ -1192,7 +1198,19 @@ public static class ReceiptLinesWriter
         SdkMember.Read<int?>(() => header.PodmiotId, null),
         SdkMember.Text(() => header.Waluta.Symbol),
         SdkMember.Read<bool?>(() => header.WyliczVAT, null),
-        SdkMember.Read<bool?>(() => header.WyliczKwoteDoZaplaty, null));
+        SdkMember.Read<bool?>(() => header.WyliczKwoteDoZaplaty, null))
+    {
+        Totals = TotalsOf(SdkMember.Read<Guid?>(() => header.OperacjePrzeliczaniaDokumentu, null)),
+    };
+
+    /// <summary>
+    /// How Nexo totals the receipt, from its plug-in id (<c>Dokument.OperacjePrzeliczaniaDokumentu</c>): from the lines
+    /// (<c>OdPozycji_ID</c>) or per VAT rate (<c>WStawkach_ID</c>); anything else is unknown (refused).
+    /// </summary>
+    private static Rules.TotalsMethod TotalsOf(Guid? plugin) =>
+        plugin == OperacjePrzeliczaniaDokumentu.OdPozycji_ID ? Rules.TotalsMethod.Lines
+        : plugin == OperacjePrzeliczaniaDokumentu.WStawkach_ID ? Rules.TotalsMethod.PerRate
+        : Rules.TotalsMethod.Unknown;
 
     /// <summary>The lines before, the expected-lines snapshot, and the issues of lines with anything taken.</summary>
     private static void Describe(ReceiptLinesDto result, IReadOnlyList<Rules.LineFacts> lines, IReadOnlyList<ReceiptLineOperation> operations,

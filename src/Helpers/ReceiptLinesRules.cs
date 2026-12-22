@@ -127,6 +127,19 @@ public static class ReceiptLinesRules
     public const string Currency = "PLN";
 
     /// <summary>How a linked document bears on the receipt's lines.</summary>
+    /// <summary>
+    /// How Nexo totals the receipt (<c>Dokument.OperacjePrzeliczaniaDokumentu</c>, <c>PodsumowanieDokumentu</c>):
+    /// <see cref="Lines"/> (<c>OdPozycji_ID</c>) sums the lines' gross values; <see cref="PerRate"/> (<c>WStawkach_ID</c>)
+    /// sums the net per VAT rate and rounds each rate's gross, so its gross total may differ from the lines' sum by a grosz
+    /// or more (PZ MG/2026/12/107: 2999.29, lines 2999.30). <see cref="Unknown"/>: unread or another plug-in (refused).
+    /// </summary>
+    public enum TotalsMethod
+    {
+        Unknown,
+        Lines,
+        PerRate,
+    }
+
     public enum LinkKind
     {
         /// <summary>
@@ -177,6 +190,9 @@ public static class ReceiptLinesRules
 
         /// <summary><c>DokumentPZ.WyliczKwoteDoZaplaty</c>: Nexo calculates the amount to pay. False (the default) refuses.</summary>
         public bool CalculatesAmountToPay { get; init; }
+
+        /// <summary>How Nexo totals the receipt; <see cref="TotalsMethod.Unknown"/> (the default) refuses.</summary>
+        public TotalsMethod Totals { get; init; }
     }
 
     /// <summary>
@@ -256,7 +272,11 @@ public static class ReceiptLinesRules
         int? SupplierId,
         string? Currency,
         bool? CalculatesVat,
-        bool? CalculatesAmountToPay);
+        bool? CalculatesAmountToPay)
+    {
+        /// <summary>How Nexo totals the receipt (<c>OperacjePrzeliczaniaDokumentu</c>); it must not move either.</summary>
+        public TotalsMethod Totals { get; init; }
+    }
 
     /// <summary>A planned change of a line: its quantity and net price after it (either may be the current one).</summary>
     public sealed record PlannedChange(int LineId, decimal Quantity, decimal PriceNet, bool QuantityChanges, bool PriceChanges);
@@ -564,6 +584,12 @@ public static class ReceiptLinesRules
         {
             errors.Add($"{name} does not calculate its amount to pay from its lines (DokumentPZ.WyliczKwoteDoZaplaty is off); only " +
                        "a receipt Nexo calculates is changed here.");
+        }
+
+        if (document.Totals == TotalsMethod.Unknown)
+        {
+            errors.Add($"{name}: how Nexo totals it (Dokument.OperacjePrzeliczaniaDokumentu) could not be read or is neither from " +
+                       "the lines nor per VAT rate, so its gross total cannot be checked.");
         }
 
         if (document.BookingLocked)
@@ -910,15 +936,20 @@ public static class ReceiptLinesRules
         Compare(errors, "currency", before.Currency, after.Currency);
         Compare(errors, "VAT calculation (WyliczVAT)", before.CalculatesVat, after.CalculatesVat);
         Compare(errors, "amount to pay calculation (WyliczKwoteDoZaplaty)", before.CalculatesAmountToPay, after.CalculatesAmountToPay);
+        Compare(errors, "totals method (OperacjePrzeliczaniaDokumentu)", before.Totals, after.Totals);
         return errors;
     }
 
     /// <summary>
-    /// The receipt's totals against its lines (a PZ has no VAT tables; Nexo sums its lines): the net and gross totals are the
-    /// sums of the lines' net and gross values, and the amount to pay (<c>KwotaDoZaplaty</c>, calculated:
-    /// <c>WyliczKwoteDoZaplaty</c>) is the gross total.
+    /// The receipt's totals against its lines, as Nexo totals it (<paramref name="method"/>,
+    /// <c>OperacjePrzeliczaniaDokumentu</c>): the net total is the sum of the lines' net values either way; the gross total
+    /// is the sum of the lines' gross values (<see cref="TotalsMethod.Lines"/>) or, per VAT rate, the sum of each rate's
+    /// net rounded to its gross (<see cref="TotalsMethod.PerRate"/>: Σ round(rate net × (1 + rate), 2)); the amount to pay
+    /// (<c>KwotaDoZaplaty</c>, calculated: <c>WyliczKwoteDoZaplaty</c>) is the gross total. An unknown method or a line
+    /// without a readable rate (per rate) refuses.
     /// </summary>
-    public static List<string> TotalErrors(decimal netTotal, decimal grossTotal, decimal amountToPay, IReadOnlyList<LineState> lines)
+    public static List<string> TotalErrors(TotalsMethod method, decimal netTotal, decimal grossTotal, decimal amountToPay,
+        IReadOnlyList<LineState> lines)
     {
         var errors = new List<string>();
         var net = lines.Sum(l => l.ValueNet);
@@ -927,10 +958,36 @@ public static class ReceiptLinesRules
             errors.Add($"The receipt's net total would be {Number(netTotal)}, its lines add up to {Number(net)}.");
         }
 
-        var gross = lines.Sum(l => l.ValueGross);
-        if (grossTotal != gross)
+        switch (method)
         {
-            errors.Add($"The receipt's gross total would be {Number(grossTotal)}, its lines add up to {Number(gross)}.");
+            case TotalsMethod.Lines:
+                var gross = lines.Sum(l => l.ValueGross);
+                if (grossTotal != gross)
+                {
+                    errors.Add($"The receipt's gross total would be {Number(grossTotal)}, its lines add up to {Number(gross)} " +
+                               "(Nexo totals it from the lines).");
+                }
+
+                break;
+            case TotalsMethod.PerRate when lines.Any(l => l.VatRate is null):
+                errors.Add("The receipt's gross total cannot be checked: a line has no VAT rate that can be read (Nexo totals it " +
+                           "per VAT rate).");
+                break;
+            case TotalsMethod.PerRate:
+                var perRate = lines
+                    .GroupBy(l => (Vat: l.Vat ?? string.Empty, Rate: l.VatRate!.Value))
+                    .Sum(g => GrossOf(g.Sum(l => l.ValueNet), g.Key.Rate));
+                if (grossTotal != perRate)
+                {
+                    errors.Add($"The receipt's gross total would be {Number(grossTotal)}, its lines' net per VAT rate gives " +
+                               $"{Number(perRate)} (Nexo totals it per VAT rate).");
+                }
+
+                break;
+            default:
+                errors.Add("The receipt's gross total cannot be checked: how Nexo totals it (OperacjePrzeliczaniaDokumentu) is not " +
+                           "known.");
+                break;
         }
 
         if (amountToPay != grossTotal)

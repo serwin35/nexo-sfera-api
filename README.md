@@ -1533,8 +1533,10 @@ tymczasowe) stało się prawdziwą dostawą, gdy przyjdzie faktura. Szczegóły,
   ilościowym; PZ bez pozycji.
 - Kopia nexo po otwarciu musi mieć te same pozycje, powiązania, KPZ i płatności co odczyt SQL. Po przeliczeniu musi mieć
   dokładnie plan: pozostałe pozycje bez zmian, zmienione i nowe z planowaną ilością i ceną, netto = ilość × cena, brutto
-  = netto × (1 + stawka VAT), po jednej nowej na `add`, nagłówek bez zmian, suma netto i brutto = suma pozycji, kwota do
-  zapłaty = brutto.
+  = netto × (1 + stawka VAT), po jednej nowej na `add`, nagłówek bez zmian, suma netto = suma pozycji, suma brutto
+  według sposobu przeliczania dokumentu (`OperacjePrzeliczaniaDokumentu`): od pozycji = suma brutto pozycji, w stawkach
+  = suma zaokrągleń netto każdej stawki (np. PZ MG/2026/12/107: 2999,29 przy 2999,30 na pozycjach); nieznany sposób →
+  odmowa; kwota do zapłaty = brutto.
 - Stan magazynowy (`stockBefore`, `stockAfter`: partie, przyjęcia, wydania, rezerwacje, koszty dostawy) jest czytany
   przed zmianą, ponownie tuż przed `Zapisz()` (wydanie wprowadzone w Subiekcie w międzyczasie: plan liczony od nowa,
   różnica jako ostrzeżenie) i po zapisie. Po zapisie: wydania i rezerwacje bez zmian, przyjęcia i koszt zmienionych

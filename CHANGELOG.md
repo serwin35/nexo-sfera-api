@@ -24,7 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   prices above 10 000 000, unknown or ambiguous products, missing units, a changed line whose receipts or delivery cost
   do not match it, stock not free (net per product of what the change adds back) or held by quantity reservations,
   links, KPZ or payments made between the SQL read and Nexo's copy, any difference on the copy (gross = net × (1 + VAT
-  rate) per line, totals and amount to pay = sums of the lines). 409 on `expectedNumber`/`expectedLines`.
+  rate) per line, net total = Σ lines, gross total = Σ lines or Σ per VAT rate as `OperacjePrzeliczaniaDokumentu` says,
+  amount to pay = gross; an unreadable method refuses). 409 on `expectedNumber`/`expectedLines`.
   `capabilities`: `receiptLineEdit`, `receiptLineEditOperations`, `receiptLineEditFields`. Gap 2 narrowed to lines of
   other documents.
 - Stock in the shape of `party` (PR #148): `stockBefore` (read before the change and again right before `Zapisz()`; an

@@ -906,8 +906,12 @@ SQL read-back of the lines, totals, header and stock. Guards:
 - On the copy, after the operations: untouched lines identical (product, quantity, unit, VAT and its rate, price,
   values), changed and new lines exactly as planned with net value = quantity × price and gross value = net × (1 + VAT
   rate), each ± 0.005; one new line per `add` and nothing else (e.g. no deposit line); header (number, dates, warehouse,
-  status, supplier, currency, `WyliczVAT`, `WyliczKwoteDoZaplaty`) unchanged; net and gross totals = Σ of the lines;
-  amount to pay (`KwotaDoZaplaty`) = gross total.
+  status, supplier, currency, `WyliczVAT`, `WyliczKwoteDoZaplaty`, how Nexo totals it) unchanged; net total = Σ of the
+  lines' net; gross total as Nexo totals the receipt (`Dokument.OperacjePrzeliczaniaDokumentu`): from the lines
+  (`OdPozycji_ID`) = Σ of the lines' gross, per VAT rate (`WStawkach_ID`) = Σ over the rates of round(rate net × (1 +
+  rate), 2), which may differ from the lines' sum by a grosz or more (PZ MG/2026/12/107: 2999.29, lines 2999.30; 249 of
+  1447 multi-line net PZ read on 22.12 total per rate); another or an unreadable method refuses; amount to pay
+  (`KwotaDoZaplaty`) = gross total.
 - Right before `Zapisz()` the stock is read again and the plan made again with what is taken now (an issue entered in
   Subiekt meanwhile): if it no longer fits, nothing is saved; if it does, the difference is a warning. This read is what
   the read-back compares with (`stockBefore`).
@@ -1092,7 +1096,8 @@ Whether Nexo's JPK generator takes exactly `DataWprowadzenia` was not read from 
   allows a quantity change on a partly issued line, whether it adds lines of its own (deposits), and what it does to the
   stock on a save: whether a changed line's receipt and lot keep their ids (issues point at them), whether its cost is
   rewritten in `KosztPierwotny` or added as a correction with a higher `Lp` (both pass), and whether a PZ line's gross is
-  net × (1 + rate) and its totals the sums of its lines (no VAT tables on a PZ); the copy and read-back checks refuse or
+  net × (1 + rate) and its gross total the lines' sum or the per-rate sum as `OperacjePrzeliczaniaDokumentu` says (PZ
+  totalled per rate: PZ MG/2026/12/107, 2999.29 against 2999.30 on its lines); the copy and read-back checks refuse or
   report whatever differs. Before the first production write, try it on a copy of the database (the list is in PR
   #149); then `validateOnly` on PZ 09/82 after the `lot-swap`.
 - Everything marked [unverified] above.

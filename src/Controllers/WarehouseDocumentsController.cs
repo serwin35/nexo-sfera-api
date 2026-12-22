@@ -454,7 +454,9 @@ public class WarehouseDocumentsController : ControllerBase
     /// the recycle bin, a service, or without the unit named; stock the change takes out (net per product) that is not free
     /// (on the receipt's day and now) or that quantity reservations hold; anything linked, corrected or paid between the SQL
     /// read and the opening; any difference between Nexo's copy and the plan (other lines, header, net and gross per line,
-    /// totals, amount to pay, a discount on a new line); a plan that no longer fits the stock read right before the save;
+    /// totals as Nexo totals the receipt (<c>OperacjePrzeliczaniaDokumentu</c>: from the lines or per VAT rate; another or
+    /// an unreadable method refuses), amount to pay, a discount on a new line); a plan that no longer fits the stock read
+    /// right before the save;
     /// and whatever Nexo refuses. The issues of a line are listed in <c>linesBefore[].issues</c>, with the
     /// <c>cost-correction</c> range they need once moved (<c>POST /api/inventory/lot-swap</c>) and repriced; the stock in
     /// <c>stockBefore</c> and <c>stockAfter</c> (an issuing document of another branch without its id, number and cost).

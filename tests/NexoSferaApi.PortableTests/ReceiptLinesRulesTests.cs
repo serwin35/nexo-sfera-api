@@ -48,13 +48,14 @@ namespace NexoSferaApi.PortableTests
         private static Rules.DocumentFacts Document(
             IReadOnlyList<Rules.Linked>? links = null, IReadOnlyList<Rules.Linked>? corrections = null, string currency = "PLN",
             bool gross = false, byte? booking = null, int? payments = 0, int? settlements = 0, bool vat = true, bool amountToPay = true,
-            byte? sent = null) =>
+            byte? sent = null, Rules.TotalsMethod totals = Rules.TotalsMethod.Lines) =>
             new(114778, "PZ", "PZ MG/2026/09/82", false, currency, gross, booking, booking is 3 or 4 or 5,
                 corrections ?? Array.Empty<Rules.Linked>(), links ?? Array.Empty<Rules.Linked>(), payments, settlements)
             {
                 CalculatesVat = vat,
                 CalculatesAmountToPay = amountToPay,
                 BookingSendStatus = sent,
+                Totals = totals,
             };
 
         [Fact]
@@ -414,10 +415,75 @@ namespace NexoSferaApi.PortableTests
             // 31.22 → 38.40 gross, 10.15 → 12.48 gross.
             var lines = new[] { State(1, "A", 1m, 31.22m), State(null, "B", 1m, 10.15m) };
 
-            Assert.Empty(Rules.TotalErrors(41.37m, 50.88m, 50.88m, lines));
-            Assert.Contains(Rules.TotalErrors(41.38m, 50.88m, 50.88m, lines), e => e.Contains("net total", StringComparison.Ordinal));
-            Assert.Contains(Rules.TotalErrors(41.37m, 50.89m, 50.89m, lines), e => e.Contains("gross total", StringComparison.Ordinal));
-            Assert.Contains(Rules.TotalErrors(41.37m, 50.88m, 41.37m, lines), e => e.Contains("amount to pay", StringComparison.Ordinal));
+            const Rules.TotalsMethod method = Rules.TotalsMethod.Lines;
+            Assert.Empty(Rules.TotalErrors(method, 41.37m, 50.88m, 50.88m, lines));
+            Assert.Contains(Rules.TotalErrors(method, 41.38m, 50.88m, 50.88m, lines), e => e.Contains("net total", StringComparison.Ordinal));
+            Assert.Contains(Rules.TotalErrors(method, 41.37m, 50.89m, 50.89m, lines), e => e.Contains("gross total", StringComparison.Ordinal));
+            Assert.Contains(Rules.TotalErrors(method, 41.37m, 50.88m, 41.37m, lines), e => e.Contains("amount to pay", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void The_gross_total_follows_the_document_s_method_per_rate()
+        {
+            // PZ MG/2026/12/107 (GET 22.12): 1095.25 → 1347.16 and 1343.20 → 1652.14 gross, 23%. The lines add up to 2999.30;
+            // Nexo, summing per rate (OperacjePrzeliczaniaDokumentu.WStawkach_ID), has 2438.45 × 1.23 = 2999.29.
+            var lines = new[] { State(164923, "RBPUDBS01375_42", 1m, 1095.25m), State(164924, "RBPUDRH01225", 4m, 335.80m) };
+            Assert.Equal(2999.30m, lines.Sum(l => l.ValueGross));
+
+            Assert.Empty(Rules.TotalErrors(Rules.TotalsMethod.PerRate, 2438.45m, 2999.29m, 2999.29m, lines));
+            Assert.Contains(Rules.TotalErrors(Rules.TotalsMethod.PerRate, 2438.45m, 2999.30m, 2999.30m, lines),
+                e => e.Contains("gross total", StringComparison.Ordinal) && e.Contains("2999.29", StringComparison.Ordinal));
+            Assert.Empty(Rules.TotalErrors(Rules.TotalsMethod.Lines, 2438.45m, 2999.30m, 2999.30m, lines));
+            Assert.Contains(Rules.TotalErrors(Rules.TotalsMethod.Lines, 2438.45m, 2999.29m, 2999.29m, lines),
+                e => e.Contains("gross total", StringComparison.Ordinal));
+
+            // A gross total that is simply wrong is refused either way.
+            Assert.Contains(Rules.TotalErrors(Rules.TotalsMethod.PerRate, 2438.45m, 2999.50m, 2999.50m, lines),
+                e => e.Contains("gross total", StringComparison.Ordinal));
+            Assert.Contains(Rules.TotalErrors(Rules.TotalsMethod.Lines, 2438.45m, 2999.50m, 2999.50m, lines),
+                e => e.Contains("gross total", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void Two_lines_of_ten_oh_two_differ_by_the_method()
+        {
+            // 10.02 × 1.23 = 12.3246 → 12.32 per line, 24.64 for both; per rate 20.04 × 1.23 = 24.6492 → 24.65.
+            var lines = new[] { State(1, "A", 1m, 10.02m), State(2, "B", 1m, 10.02m) };
+
+            Assert.Empty(Rules.TotalErrors(Rules.TotalsMethod.Lines, 20.04m, 24.64m, 24.64m, lines));
+            Assert.Empty(Rules.TotalErrors(Rules.TotalsMethod.PerRate, 20.04m, 24.65m, 24.65m, lines));
+            Assert.NotEmpty(Rules.TotalErrors(Rules.TotalsMethod.Lines, 20.04m, 24.65m, 24.65m, lines));
+            Assert.NotEmpty(Rules.TotalErrors(Rules.TotalsMethod.PerRate, 20.04m, 24.64m, 24.64m, lines));
+        }
+
+        [Fact]
+        public void Per_rate_sums_each_rate_apart()
+        {
+            // 10.02 at 23% twice → 24.65; 10.05 at 8% → 10.85 (10.854); 3.00 at 0% "zw" → 3.00.
+            var lines = new[]
+            {
+                State(1, "A", 1m, 10.02m),
+                State(2, "B", 1m, 10.02m),
+                new Rules.LineState(3, "C", 1m, "szt.", "8", 10.05m, 10.05m, 10.85m) { VatRate = 0.08m },
+                new Rules.LineState(4, "D", 1m, "szt.", "zw", 3.00m, 3.00m, 3.00m) { VatRate = 0m },
+            };
+
+            Assert.Empty(Rules.TotalErrors(Rules.TotalsMethod.PerRate, 33.09m, 38.50m, 38.50m, lines));
+            Assert.NotEmpty(Rules.TotalErrors(Rules.TotalsMethod.PerRate, 33.09m, 38.49m, 38.49m, lines));
+        }
+
+        [Fact]
+        public void An_unknown_totals_method_or_rate_refuses()
+        {
+            var lines = new[] { State(1, "A", 1m, 10.02m) };
+
+            Assert.Contains(Rules.TotalErrors(Rules.TotalsMethod.Unknown, 10.02m, 12.32m, 12.32m, lines),
+                e => e.Contains("OperacjePrzeliczaniaDokumentu", StringComparison.Ordinal));
+            Assert.Contains(Rules.CheckDocument(Document(totals: Rules.TotalsMethod.Unknown)),
+                e => e.Contains("OperacjePrzeliczaniaDokumentu", StringComparison.Ordinal));
+            Assert.Empty(Rules.CheckDocument(Document(totals: Rules.TotalsMethod.PerRate)));
+            Assert.NotEmpty(Rules.TotalErrors(Rules.TotalsMethod.PerRate, 10.02m, 12.32m, 12.32m,
+                new[] { lines[0] with { VatRate = null } }));
         }
 
         [Fact]
@@ -429,6 +495,7 @@ namespace NexoSferaApi.PortableTests
             Assert.Single(Rules.HeaderErrors(before, before with { SupplierId = 43 }));
             Assert.Single(Rules.HeaderErrors(before, before with { CalculatesVat = false }));
             Assert.Single(Rules.HeaderErrors(before, before with { CalculatesAmountToPay = false }));
+            Assert.Single(Rules.HeaderErrors(before with { Totals = Rules.TotalsMethod.PerRate }, before with { Totals = Rules.TotalsMethod.Lines }));
         }
 
         [Theory]
