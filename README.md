@@ -1864,6 +1864,11 @@ każdej karty magazynu stan na **koniec** dnia `date`, policzony z ruchu magazyn
   `Przelicz`) dla magazynu i zakresu dat; zwraca dokumenty, którym zmienił się koszt: `documentId`, `documentNumber`
   i `correction` z częściami `WartoscKosztu` w PLN (`goodsIssued`, `goodsReceived`, `packagingIssued`,
   `packagingReceived`, `services`, `additional`, `toRecognize`; plus podnosi koszt dokumentu). Zapis tylko z `apply`.
+- Wszystkie trzy, także bez `apply`, wymagają klucza całej firmy: bez oddziałów albo takiego, którego `DefaultBranch` +
+  `AllowedBranches` obejmują wszystkie jednostki z `GET /api/organization/branches`, jak przy rozliczaniu istniejącej
+  operacji bankowej. Oddziały mają wspólne dostawy i KK, więc te operacje zmieniają i pokazują dokumenty każdego
+  oddziału. Klucz z częścią oddziałów dostaje `403` z nazwą brakujących, zanim most cokolwiek policzy; `403` jest też,
+  gdy jednostek nie da się odczytać. Nowy oddział w Nexo trzeba dopisać do `AllowedBranches` klucza.
 - Zapis (`apply: true`) wszystkich trzech: tylko z `Inventory:LotSwapEnabled=true` i tylko na bazach z listy
   `Inventory:LotSwapDatabases` (domyślnie pusta, czyli wszędzie tylko symulacja; najpierw kopia bazy). Każdy zapis
   w logu mostu (`LOT SWAP`, `RETURNED REISSUE`, `COST CORRECTION`).

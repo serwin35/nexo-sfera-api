@@ -116,7 +116,7 @@ number *contained* the one asked for (`FS 2024/07/7` could answer `FS 2024/07/77
 | `POST /api/orders/supplier`, `POST /api/orders/offers` | ZD, commercial offer | dynamic |
 | `POST /api/offers`, `POST {id}/accept`, `POST {id}/close` | Offers (OE) | dynamic |
 | `POST /api/assembly/assemble` (alias `montaz`), `disassemble` (alias `demontaz`), `from-order-line`, `realize`, `DELETE {id}` | ZPM/ZPR | mixed |
-| `POST /api/inventory/lot-swap`, `lot-swap/returned-reissue`, `cost-correction` | Delivery swaps and KK, behind `Inventory:LotSwapEnabled` | yes |
+| `POST /api/inventory/lot-swap`, `lot-swap/returned-reissue`, `cost-correction` | Delivery swaps and KK, behind `Inventory:LotSwapEnabled`; only for a key of the whole company (403 otherwise, dry run included) | yes |
 
 ### 1.6 Payments and KSeF
 

@@ -196,6 +196,11 @@ SELECT ro.Id, ro.Data, ro.Ilosc, ro.PrzychodZrodlowy_Id, ro.Wydanie_Id, ro.Rezer
 /// delivery is not free on its day). Swapping the later issue to a newer delivery frees the old one.
 /// The document, its date and quantity do not change; its warehouse cost follows the new delivery.
 /// Without <c>apply=true</c> nothing is called on the executor: the answer only says what would change.
+/// <para>
+/// Every action, dry run included, needs a key of the whole company (<see cref="RequestBranch.CoversCompany"/>; 403
+/// otherwise): the branches share the warehouse's deliveries and KKs, so it changes, and answers with, documents of any
+/// branch.
+/// </para>
 /// </remarks>
 [ApiController]
 [Route("api/inventory")]
@@ -203,6 +208,12 @@ SELECT ro.Id, ro.Data, ro.Ilosc, ro.PrzychodZrodlowy_Id, ro.Wydanie_Id, ro.Rezer
 [Tags("Inventory")]
 public class InventoryLotSwapController : ControllerBase
 {
+    private const string LotSwapNeedsCompanyKey =
+        "A lot swap changes deliveries and cost corrections (KK) that every branch shares, so only a key of the whole company runs one";
+
+    private const string CostCorrectionNeedsCompanyKey =
+        "A cost correction (KK) covers the documents of every branch in the warehouse, so only a key of the whole company runs one";
+
     private readonly ISferaService _sferaService;
     private readonly ILogger<InventoryLotSwapController> _logger;
     private readonly IConfiguration _configuration;
@@ -234,6 +245,32 @@ public class InventoryLotSwapController : ControllerBase
         return $"Writes are not allowed on database '{database ?? "?"}' (Inventory:LotSwapDatabases); dry runs work everywhere";
     }
 
+    /// <summary>
+    /// Null when the request's API key acts for the whole company, else the refusal (403). Call it first in the action,
+    /// so a limited key learns nothing from a later 400/404. Units that cannot be read refuse a limited key too.
+    /// </summary>
+    private async Task<string?> CompanyWideRefusalAsync(string why)
+    {
+        var grantedBranches = RequestBranch.Granted(User);
+        if (grantedBranches.Count == 0)
+        {
+            return null;
+        }
+
+        List<string?>? units = null;
+        try
+        {
+            units = await _sferaService.ExecuteWithLockAsync(() =>
+                OrganizationUnits.ReadAll(_sferaService.GetSfera()).Select(u => u.Symbol).ToList());
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Could not read the company's branches; the lot swap or cost correction is refused");
+        }
+
+        return RequestBranch.CompanyWideRefusal(why, grantedBranches, units);
+    }
+
     /// <summary>Move an issue from one delivery to another (dry run unless apply=true).</summary>
     /// <remarks>Off unless <c>Inventory:LotSwapEnabled=true</c>: each apply changes an existing production document's
     /// warehouse issue and needs the owner's order for that document. Document cost fields
@@ -241,8 +278,14 @@ public class InventoryLotSwapController : ControllerBase
     [HttpPost("lot-swap")]
     [ConfigurationFlag("Inventory:LotSwapEnabled")]
     [ProducesResponseType(typeof(ApiResponse<LotSwapResultDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<LotSwapResultDto>), StatusCodes.Status403Forbidden)]
     public async Task<ActionResult<ApiResponse<LotSwapResultDto>>> SwapLot([FromBody] LotSwapRequest request)
     {
+        if (await CompanyWideRefusalAsync(LotSwapNeedsCompanyKey) is { } refused)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, ApiResponse<LotSwapResultDto>.Error(refused));
+        }
+
         if (request == null || request.IssueId <= 0 || request.ToReceiptId <= 0 || request.Quantity <= 0)
         {
             return BadRequest(ApiResponse<LotSwapResultDto>.Error("issueId, toReceiptId and a positive quantity are required"));
@@ -501,9 +544,15 @@ public class InventoryLotSwapController : ControllerBase
     [HttpPost("lot-swap/returned-reissue")]
     [ConfigurationFlag("Inventory:LotSwapEnabled")]
     [ProducesResponseType(typeof(ApiResponse<ReturnedReissueSwapResultDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<ReturnedReissueSwapResultDto>), StatusCodes.Status403Forbidden)]
     public async Task<ActionResult<ApiResponse<ReturnedReissueSwapResultDto>>> SwapReturnedReissue(
         [FromBody] ReturnedReissueSwapRequest request)
     {
+        if (await CompanyWideRefusalAsync(LotSwapNeedsCompanyKey) is { } refused)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, ApiResponse<ReturnedReissueSwapResultDto>.Error(refused));
+        }
+
         if (request == null || request.ReturnedIssueId <= 0 || request.ReissueIssueId <= 0)
         {
             return BadRequest(ApiResponse<ReturnedReissueSwapResultDto>.Error("returnedIssueId and reissueIssueId are required"));
@@ -844,13 +893,20 @@ public class InventoryLotSwapController : ControllerBase
     /// <summary>
     /// Nexo's "korekta kosztów magazynowych" (KK) for a warehouse and a date range: <c>Przelicz</c> finds every
     /// document whose warehouse cost changed (e.g. after a lot swap) and adds a cost correction to its positions;
-    /// the documents themselves are not edited. Dry run (calculate, do not save) unless apply=true.
+    /// the documents themselves are not edited. Dry run (calculate, do not save) unless apply=true. Both need a key of
+    /// the whole company, checked before anything is calculated (<see cref="CompanyWideRefusalAsync"/>).
     /// </summary>
     [HttpPost("cost-correction")]
     [ConfigurationFlag("Inventory:LotSwapEnabled")]
     [ProducesResponseType(typeof(ApiResponse<CostCorrectionResultDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<CostCorrectionResultDto>), StatusCodes.Status403Forbidden)]
     public async Task<ActionResult<ApiResponse<CostCorrectionResultDto>>> CorrectCosts([FromBody] CostCorrectionRequest request)
     {
+        if (await CompanyWideRefusalAsync(CostCorrectionNeedsCompanyKey) is { } refused)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, ApiResponse<CostCorrectionResultDto>.Error(refused));
+        }
+
         if (request == null || request.DateFrom == default || request.DateTo == default || request.DateTo < request.DateFrom)
         {
             return BadRequest(ApiResponse<CostCorrectionResultDto>.Error("dateFrom and dateTo (dateTo >= dateFrom) are required"));
