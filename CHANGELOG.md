@@ -25,6 +25,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   warehouse documents) is now only in the log; it becomes a 4xx with its text in COD-1462.
 - New project `tests/NexoSferaApi.PortableTests` (net8.0, no SDK, any OS) with a guard that reads all of `src`.
 
+### Fixed (2026-12-22) - stock, reserved and available counted once (COD-5215)
+**Contract change** in `GET /api/warehouses/stock/{symbol}`, `GET /api/inventory/stock` (and `stock/low`),
+`GET /api/inventory/stock/product/{id}`, `GET /api/inventory/summary` and `GET /api/inventory/valuation`.
+
+- The bridge took the physical stock (`StanMagazynowy.IloscDostepna`) for the free one and added reservations and
+  allocations to it, so reserved goods counted twice: DMSUDKP00106 with 6 on the shelf and 2 reserved came out as a stock
+  of 8 with 6 available. The four counters are independent (SDK 63.0.0.9652 IL); one rule (`StockFigures`) now reads them:
+
+  | Field (`warehouses/stock` / `inventory/stock`) | Before | Now |
+  |---|---|---|
+  | `quantity` / `stockQuantity` | `IloscDostepna` + `IloscZarezerwowanaIlosciowo` + `IloscZadysponowana` | `IloscDostepna` (physical stock) |
+  | `reserved` | `IloscZarezerwowanaIlosciowo` only | the three fields below added up |
+  | `reservedQuantity` | `IloscZarezerwowanaIlosciowo` + `IloscZadysponowana` | the three fields below added up |
+  | `available` / `availableQuantity` | `IloscDostepna` | stock - reserved, below zero when Nexo's counters hold back more than there is |
+  | `reservedByQuantity` (new, both) | - | `IloscZarezerwowanaIlosciowo` |
+  | `reservedForDeliveries` (new, both) | - | `IloscZarezerwowanaDostawowo` |
+  | `allocated` (new, both) | - | `IloscZadysponowana` |
+
+  DMSUDKP00106 (6 / 2 / 0 / 0): `quantity` 8 → 6, `reserved` 2 → 2, `available` 6 → 4.
+- **`reserved` and `reservedQuantity` changed their meaning**: both are now everything that holds goods back, delivery
+  reservations included. A client that needs quantity reservations alone reads `reservedByQuantity`. Always
+  `quantity = reserved + available`. The new fields are in every row, 0 when nothing is reserved.
+- `summary`: the three totals follow the table. `valuation`: value of the physical stock; it used to add reserved and
+  allocated goods to it, so `totalValue` and `categoryBreakdown` drop, and `productCount` no longer counts products that
+  have reservations but no stock.
+- Unchanged: `productsInStock`, `productsOutOfStock`, `productsLowStock`, `lowStock=true`, the stock check before a save
+  and `availableStock` of assembly components are measured on `IloscDostepna`, as before.
+- Release: WolfFire's change for these fields goes to production before the bridge.
+
 ### Fixed (2026-12-19) - MM in one step, all or nothing (COD-5232)
 - `POST /api/warehouse-documents/mm` never worked (always 500: `DaneDomyslne.PrzesuniecieMiedzymagazynowe` does not
   exist) and would have made only the MMW, so the goods would leave the source warehouse and reach the target one only
