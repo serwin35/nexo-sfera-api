@@ -42,6 +42,7 @@ public sealed class ExceptionLeakGuardTests
         ("Helpers/DocumentSettlementWriter.cs", new[] { "Compensate", "Compensate", "SettleCorrection" }),
         ("Helpers/DocumentSkojarzenie.cs", new[] { "Associate", "Remove" }),
         ("Helpers/ExplicitDocumentNumber.cs", new[] { "Reserve" }),
+        ("Helpers/KsefInboxLinkWriter.cs", new[] { "LinkWithNexo", "Apply" }),
         ("Helpers/PriceListCreator.cs", new[] { "TrySetStatus" }),
         ("Helpers/ProductCreator.cs", new[] { "AddComponents" }),
         ("Helpers/ProductWriter.cs", new[] { "SetText", "ApplyEan", "ApplyWeight", "ApplySupplier", "ApplyRecordPrice", "ApplyVolume" }),
