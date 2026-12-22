@@ -46,6 +46,12 @@ public class PaymentDto
     public string? ExternalReference { get; set; }
 
     /// <summary>
+    /// BP, BW: the VAT part of the amount of a split payment (<c>OperacjaBankowa.KwotaVAT</c>). Absent when Nexo holds none.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? VatAmount { get; set; }
+
+    /// <summary>
     /// BP, BW: the part of the amount not settled yet (the operation's own <c>Rozrachunek.KwotaPozostala</c>; the whole
     /// amount when Nexo holds no settlement for it). After a dry run: what would stay unsettled.
     /// </summary>

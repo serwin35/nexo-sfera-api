@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-22) - VAT amount of a split payment on BP and BW (COD-5473)
+- `POST /api/payments/bank/bp|bw` take `vatAmount`, greater than 0 and less than `amount`, and store it in
+  `OperacjaBankowa.KwotaVAT`. Nexo makes the operation a split payment when that is the contractor's default kind of
+  receipt or disbursement, and refused every such BP and BW ("Kwota VAT musi być większa od zera"), as the bridge could
+  not send the amount. `vatAmount` on any other operation, on a KP or on a KW is a 400.
+- A split payment without `vatAmount` is a 400 with `code: "vat_amount_required"` (new `ApiResponse.code`, absent when
+  there is none), in a dry run and in a save. The bridge decides by the operation's kind (`JestPodzielonaPlatnoscia`), the
+  condition of Nexo's own check (`OperacjaBankowaBO.WalidujKwoteVAT`), not by Nexo's message.
+- **Changed for one case:** a BW that is a split payment, sent without `vatAmount` while the VAT account has a positive
+  balance, was saved with a VAT amount Nexo made up, min(amount, that balance) (`AktualizujKwoteVAT`). It is now refused
+  with the same code. Every other request without `vatAmount` works and answers as before.
+- `vatAmount` in the answer of a save and of a dry run, in `GET /api/payments/bank` and `/bank/{id}`; absent when Nexo
+  holds none. `GET /api/documents/capabilities` → `bankSettlementOptions` lists it.
+- Nexo adds two linked transfers for the VAT amount when it saves a split payment, unless the company's bank parameters
+  turn them off (`TworzOperacjeBankowaNaWartoscVATDlaPP`), as in Subiekt. The bridge neither stops nor reports them.
 ### Security (2026-12-22) - cost corrections and lot swaps only for a key of the whole company (COD-5329)
 - `POST /api/inventory/cost-correction` never looked at the API key's branches: a key limited to some of them read the
   numbers and amounts of every branch's documents (`documentNumber` since #138) and, with `apply`, changed their
