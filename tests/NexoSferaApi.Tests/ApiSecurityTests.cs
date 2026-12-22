@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.DependencyInjection;
+using NexoSferaApi.Configuration;
 using NexoSferaApi.Filters;
 using NexoSferaApi.Middleware;
 using Xunit;
@@ -254,50 +255,71 @@ public sealed class ApiSecurityTests(NexoApiFactory factory) : IClassFixture<Nex
         }
     }
 
+    /// <summary>
+    /// A publish output (CI: NEXO_PUBLISH_DIR) carries the repository's appsettings.json and the secrets template, never
+    /// the host's secrets file or the local-development file. The source files are checked by the portable
+    /// HostSettingsTests.
+    /// </summary>
     [Fact]
-    public void ConfigurationFilesKeepSecurityFlagsDisabled()
+    public void ThePublishOutputCarriesNoSecretsAndNoDevelopmentSettings()
     {
-        var sourceRoot = new DirectoryInfo(factory.Services.GetRequiredService<IWebHostEnvironment>().ContentRootPath);
-        foreach (var file in Directory.EnumerateFiles(sourceRoot.FullName, "appsettings*.json"))
-        {
-            using var document = JsonDocument.Parse(File.ReadAllText(file));
-            AssertFlagDisabled(document.RootElement, "Diagnostics", "Enabled");
-            AssertFlagDisabled(document.RootElement, "Diagnostics", "WriteEnabled");
-            AssertFlagDisabled(document.RootElement, "Settings", "ConnectionWriteEnabled");
-            AssertFlagDisabled(document.RootElement, "Swagger", "Enabled");
-            AssertFlagDisabled(document.RootElement, "DocumentRemoval", "Enabled");
-
-            if (document.RootElement.TryGetProperty("ApiKeys", out var apiKeys)
-                && apiKeys.TryGetProperty("Keys", out var keys))
-            {
-                var sfera = document.RootElement.GetProperty("Sfera");
-                Assert.Equal(string.Empty, sfera.GetProperty("NexoLogin").GetString());
-                Assert.Equal(string.Empty, sfera.GetProperty("NexoPassword").GetString());
-
-                foreach (var key in keys.EnumerateArray())
-                {
-                    Assert.False(key.GetProperty("IsActive").GetBoolean());
-                    Assert.Equal(string.Empty, key.GetProperty("Key").GetString());
-                    Assert.Equal(string.Empty, key.GetProperty("NexoLogin").GetString());
-                    Assert.Equal(string.Empty, key.GetProperty("NexoPassword").GetString());
-                }
-            }
-        }
-
         var publishDirectory = Environment.GetEnvironmentVariable("NEXO_PUBLISH_DIR");
         Assert.False(string.IsNullOrWhiteSpace(publishDirectory), "CI must set NEXO_PUBLISH_DIR to the publish output path.");
-        var publishedSettings = Directory.EnumerateFiles(Path.GetFullPath(publishDirectory!), "appsettings*.json").ToArray();
-        Assert.NotEmpty(publishedSettings);
+        var published = Directory.EnumerateFiles(Path.GetFullPath(publishDirectory!), "appsettings*.json")
+            .Select(Path.GetFileName)
+            .ToArray();
 
-        foreach (var file in publishedSettings)
+        Assert.Contains("appsettings.json", published);
+        Assert.Contains(HostSettings.SecretsTemplateFileName, published);
+        Assert.DoesNotContain(HostSettings.SecretsFileName, published);
+        Assert.DoesNotContain("appsettings.Development.json", published);
+
+        foreach (var file in published)
         {
-            using var document = JsonDocument.Parse(File.ReadAllText(file));
+            using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(Path.GetFullPath(publishDirectory!), file!)));
             AssertFlagDisabled(document.RootElement, "Diagnostics", "Enabled");
             AssertFlagDisabled(document.RootElement, "Diagnostics", "WriteEnabled");
-            AssertFlagDisabled(document.RootElement, "Settings", "ConnectionWriteEnabled");
-            AssertFlagDisabled(document.RootElement, "Swagger", "Enabled");
-            AssertFlagDisabled(document.RootElement, "DocumentRemoval", "Enabled");
+            if (file != HostSettings.SecretsTemplateFileName)
+            {
+                Assert.False(document.RootElement.TryGetProperty("Sfera", out _), $"{file} holds Sfera");
+                Assert.False(document.RootElement.TryGetProperty("ApiKeys", out _), $"{file} holds ApiKeys");
+            }
         }
+    }
+
+    /// <summary>The startup log and GET /api/settings/info show every switch that opens or hides an endpoint.</summary>
+    [Fact]
+    public void EveryEndpointSwitchIsInTheConfigurationSummary()
+    {
+        var keys = GetControllerEndpoints()
+            .Select(endpoint => endpoint.Metadata.GetMetadata<ControllerActionDescriptor>()!)
+            .SelectMany(action => action.ControllerTypeInfo.GetCustomAttributes(true).Concat(action.MethodInfo.GetCustomAttributes(true)))
+            .OfType<ConfigurationFlagAttribute>()
+            .Select(flag => flag.ConfigurationKey)
+            .Concat(new[] { "Diagnostics:Enabled", "Swagger:Enabled" })
+            .Distinct()
+            .ToArray();
+
+        Assert.NotEmpty(keys);
+        Assert.All(keys, key => Assert.Contains(key, HostSettings.FeatureFlags));
+    }
+
+    [Fact]
+    public async Task SettingsInfoShowsTheEffectiveSwitchesWithoutSecrets()
+    {
+        var response = await _authenticatedClient.GetAsync("/api/settings/info");
+        var json = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.DoesNotContain(NexoApiFactory.ApiKey, json);
+        Assert.DoesNotContain(NexoApiFactory.BranchesApiKey, json);
+        using var document = JsonDocument.Parse(json);
+        var configuration = document.RootElement.GetProperty("data").GetProperty("configuration");
+        Assert.Equal("Testing", configuration.GetProperty("environment").GetString());
+        var flags = configuration.GetProperty("flags");
+        Assert.All(HostSettings.FeatureFlags, key => Assert.True(flags.TryGetProperty(key, out _), key));
+        Assert.Equal(JsonValueKind.False, flags.GetProperty("Swagger:Enabled").ValueKind);
+        Assert.Equal(JsonValueKind.Array, configuration.GetProperty("lists").GetProperty("Inventory:LotSwapDatabases").ValueKind);
     }
 
     [Fact]

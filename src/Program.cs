@@ -22,9 +22,12 @@ AssemblyLoadContext.Default.Resolving += (context, assemblyName) =>
 // Synchronize SDK DLLs from nexo installation before loading any assemblies
 try
 {
-    var tempConfig = new ConfigurationBuilder()
+    // The Sfera section (NexoInstallPath, AutoSyncSdk, SdkFallbackToken...) lives in the host's secrets file.
+    var tempConfigBuilder = new ConfigurationBuilder()
         .SetBasePath(AppContext.BaseDirectory)
-        .AddJsonFile("appsettings.json", optional: true)
+        .AddJsonFile("appsettings.json", optional: true);
+    HostSettings.AddSecretsFile(tempConfigBuilder, reloadOnChange: false);
+    var tempConfig = tempConfigBuilder
         .AddEnvironmentVariables()
         .Build();
 
@@ -68,6 +71,10 @@ if (!builder.Environment.IsEnvironment("Testing"))
 {
     EF6Initializer.Initialize();
 }
+
+// Host-only secrets (the Sfera connection and the API keys) override appsettings.json; environment variables and the
+// command line still override them (HostSettings).
+HostSettings.AddSecretsFile(builder.Configuration);
 
 // Add environment variables as configuration source with custom prefix mapping
 builder.Configuration
@@ -279,6 +286,25 @@ builder.Services.AddCors(options =>
 });
 
 var app = builder.Build();
+
+// Outside Development and Testing the host's secrets file is required: stop with its path and the missing keys.
+var startupRefusal = HostSettings.StartupRefusal(app.Configuration, app.Environment);
+if (startupRefusal != null)
+{
+    app.Logger.LogCritical("{StartupRefusal}", startupRefusal);
+    await app.DisposeAsync();
+    Environment.ExitCode = 1;
+    return;
+}
+
+// The same summary as GET /api/settings/info: environment, files in use, switches, lists and log levels; no secrets.
+var configurationSummary = HostSettings.Describe(app.Configuration, app.Environment);
+app.Logger.LogInformation("Configuration: {ConfigurationSummary}",
+    System.Text.Json.JsonSerializer.Serialize(configurationSummary));
+foreach (var warning in HostSettings.StartupWarnings(configurationSummary))
+{
+    app.Logger.LogWarning("{ConfigurationWarning}", warning);
+}
 
 // The SDK sync ran before the host and logged to the console only; its release check goes to the host's log too.
 NexoSdkSynchronizer.LogBuildCheck(app.Logger);

@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (2026-12-22) - configuration split: settings in the repository, secrets on the host
+- `src/appsettings.json` is tracked and ships with every build. It holds every setting that is not a secret, with the
+  production values: logging at `Information` (`Microsoft.AspNetCore` at `Warning`), Kestrel `http://0.0.0.0:5000`,
+  Diagnostics off, `Settings:ConnectionWriteEnabled`, `Swagger:Enabled`, `DocumentRemoval:Enabled`,
+  `Ksef:InboxLinkEnabled` and `Inventory:LotSwapEnabled` on, `Inventory:LotSwapDatabases` = `Nexo_DMservice`.
+  `src/appsettings.template.json` is gone.
+- New host-only `appsettings.Secrets.json` next to `appsettings.json`: the `Sfera` section and `ApiKeys`, nothing else.
+  Git-ignored, never in a publish output or release (csproj `CopyToPublishDirectory="Never"`), shape in
+  `src/appsettings.Secrets.template.json`. Loaded after `appsettings.json` and `appsettings.{Environment}.json`;
+  environment variables and the command line still override it. The SDK sync before the host reads it too.
+- Outside Development and Testing the bridge does not start without that file or without `Sfera:Server`,
+  `Sfera:Database`, an active `ApiKeys:Keys` entry (and `Sfera:SqlLogin`/`SqlPassword` without Windows authentication).
+  The critical log line names the file's path and the missing keys, never a value. Exit code 1.
+- `appsettings.Development.json` is for local development only and never published; production runs as `Production`.
+  One-time steps on the host: README "Wdrożenie na hoście".
+- `GET /api/settings/info` adds `configuration`: environment, the configuration files in use (in load order), every
+  feature switch (`HostSettings.FeatureFlags`) as a boolean, `Inventory:LotSwapDatabases`, the log levels. No secret,
+  no connection string, no path. The startup log prints the same summary (`Configuration: {...}`) and warns when an
+  `appsettings.{Environment}.json` overrides the repository's file outside Development.
+- `PUT /api/settings/connection` (still behind `Settings:ConnectionWriteEnabled`) writes the `Sfera` section of
+  `appsettings.Secrets.json` in every environment, keeping its other keys, the API keys and the spelling of existing
+  keys, and swaps the file in atomically. It no longer depends on `Development`, never writes `appsettings.json`, no
+  longer drops `DefaultWarehouse`/`DefaultBranch`/SDK keys, and no longer echoes passwords back as
+  `environmentVariables` (field removed). `requiresRestart` is now `true`: the connection pool keeps the settings it
+  started with, so a reconnect alone did not apply a change.
+- `scripts/build-release.ps1` ships the repository's `appsettings.json` instead of copying the template over it, and
+  refuses an output folder that holds `appsettings.Secrets.json` (a running installation). `scripts/configure.ps1`
+  writes `src/appsettings.Secrets.json` (Sfera + ApiKeys only) and asks before replacing it.
+- Tests: `HostSettingsTests` (portable): layer order with the real host builder, the startup refusal, the summary
+  without secrets, the secrets-file write, and the repository's files (no secrets, pinned production switches, template
+  placeholders, publish exclusion, `.gitignore`). `ApiSecurityTests`: the publish output, every `[ConfigurationFlag]`
+  in the summary, `GET /api/settings/info`.
+
 ### Security (2026-12-22) - no exception text in responses (COD-3133)
 - A technical error no longer sends the text of its exception (SQL, paths, connection details) or its stack trace to the
   client. `errors` of a 500 is `["Internal bridge error; see the bridge log, traceId: <id>"]`; the status and the shape of

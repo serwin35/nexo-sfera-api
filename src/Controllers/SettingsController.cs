@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
@@ -64,7 +65,8 @@ public class SettingsController : ControllerBase
     }
 
     /// <summary>
-    /// Get API health and version info
+    /// Get API health and version info, with the effective configuration: the environment, the configuration files in
+    /// use, every feature switch and list, and the log levels. No secrets, no connection strings.
     /// </summary>
     [HttpGet("info")]
     [ProducesResponseType(typeof(ApiResponse<ApiInfoDto>), StatusCodes.Status200OK)]
@@ -80,7 +82,8 @@ public class SettingsController : ControllerBase
             Environment = _environment.EnvironmentName,
             DotNetVersion = Environment.Version.ToString(),
             ServerTime = DateTime.UtcNow,
-            IsConnected = _sferaService.IsConnected
+            IsConnected = _sferaService.IsConnected,
+            Configuration = HostSettings.Describe(_configuration, _environment)
         };
 
         return Ok(ApiResponse<ApiInfoDto>.Ok(dto));
@@ -154,8 +157,8 @@ public class SettingsController : ControllerBase
     }
 
     /// <summary>
-    /// Update connection settings (requires app restart or reconnect)
-    /// Writes to appsettings.json in Development, returns instructions in Production
+    /// Update connection settings: writes the Sfera section of appsettings.Secrets.json in the bridge's folder (the
+    /// host-only secrets file), keeping its other keys and the API keys. Applies after a restart of the service.
     /// </summary>
     [HttpPut("connection")]
     [ConfigurationFlag("Settings:ConnectionWriteEnabled")]
@@ -180,77 +183,40 @@ public class SettingsController : ControllerBase
             return BadRequest(ApiResponse<object>.Error("SQL Login is required when not using Windows auth"));
         }
 
-        // In Development, update appsettings.json
-        if (_environment.IsDevelopment())
+        // Never appsettings.json: it is tracked in the repository and every deploy replaces it.
+        try
         {
-            try
+            var values = new Dictionary<string, JsonNode?>
             {
-                var appSettingsPath = Path.Combine(_environment.ContentRootPath, "appsettings.json");
-                var json = System.IO.File.ReadAllText(appSettingsPath);
-                var jsonDoc = System.Text.Json.JsonDocument.Parse(json);
-
-                using var stream = new MemoryStream();
-                using var writer = new System.Text.Json.Utf8JsonWriter(stream, new System.Text.Json.JsonWriterOptions { Indented = true });
-
-                writer.WriteStartObject();
-
-                foreach (var property in jsonDoc.RootElement.EnumerateObject())
-                {
-                    if (property.Name == "Sfera")
-                    {
-                        writer.WritePropertyName("Sfera");
-                        writer.WriteStartObject();
-                        writer.WriteString("Server", request.Server);
-                        writer.WriteString("Database", request.Database);
-                        writer.WriteBoolean("UseWindowsAuth", request.UseWindowsAuth);
-                        writer.WriteString("SqlLogin", request.UseWindowsAuth ? null : request.SqlLogin);
-                        writer.WriteString("SqlPassword", request.UseWindowsAuth ? null : request.SqlPassword);
-                        writer.WriteString("NexoLogin", request.NexoLogin ?? _sferaSettings.CurrentValue.NexoLogin);
-                        writer.WriteString("NexoPassword", request.NexoPassword ?? _sferaSettings.CurrentValue.NexoPassword);
-                        writer.WriteString("Product", request.Product ?? _sferaSettings.CurrentValue.Product);
-                        writer.WriteEndObject();
-                    }
-                    else
-                    {
-                        property.WriteTo(writer);
-                    }
-                }
-
-                writer.WriteEndObject();
-                writer.Flush();
-
-                var newJson = System.Text.Encoding.UTF8.GetString(stream.ToArray());
-                System.IO.File.WriteAllText(appSettingsPath, newJson);
-
-                result.Updated = true;
-                result.Message = "Settings updated. Use /api/settings/connection/reconnect to apply changes.";
-                result.RequiresRestart = false;
-
-                _logger.LogInformation("Connection settings updated via API");
-            }
-            catch (Exception ex)
-            {
-                result.Updated = false;
-                result.Message = $"Failed to update settings: {ServerError.Logged(_logger, ex, "Failed to update settings file")}";
-            }
-        }
-        else
-        {
-            // In Production, return environment variable instructions
-            result.Updated = false;
-            result.RequiresRestart = true;
-            result.Message = "In Production, update settings using environment variables and restart the service.";
-            result.EnvironmentVariables = new Dictionary<string, string>
-            {
-                { "SFERA_SERVER", request.Server },
-                { "SFERA_DATABASE", request.Database },
-                { "SFERA_USE_WINDOWS_AUTH", request.UseWindowsAuth.ToString().ToLower() },
-                { "SFERA_SQL_LOGIN", request.SqlLogin ?? "" },
-                { "SFERA_SQL_PASSWORD", request.SqlPassword ?? "" },
-                { "SFERA_NEXO_LOGIN", request.NexoLogin ?? "" },
-                { "SFERA_NEXO_PASSWORD", request.NexoPassword ?? "" },
-                { "SFERA_PRODUCT", request.Product ?? "Subiekt" }
+                ["Server"] = request.Server,
+                ["Database"] = request.Database,
+                ["UseWindowsAuth"] = request.UseWindowsAuth,
+                ["SqlLogin"] = request.UseWindowsAuth ? null : request.SqlLogin,
+                ["SqlPassword"] = request.UseWindowsAuth ? null : request.SqlPassword,
             };
+            // Not sent = unchanged.
+            if (request.NexoLogin != null) values["NexoLogin"] = request.NexoLogin;
+            if (request.NexoPassword != null) values["NexoPassword"] = request.NexoPassword;
+            if (request.Product != null) values["Product"] = request.Product;
+
+            if (!HostSettings.UpdateSecretsSection(
+                    Path.Combine(_environment.ContentRootPath, HostSettings.SecretsFileName), "Sfera", values))
+            {
+                return BadRequest(ApiResponse<object>.Error(
+                    $"{HostSettings.SecretsFileName} does not hold a JSON object; fix it on the host"));
+            }
+
+            result.Updated = true;
+            result.RequiresRestart = true;
+            result.Message = $"Saved to {HostSettings.SecretsFileName}. Restart the bridge service to apply it: the "
+                + "connection pool keeps the settings it started with.";
+
+            _logger.LogInformation("Connection settings updated via API in {SecretsFile}", HostSettings.SecretsFileName);
+        }
+        catch (Exception ex)
+        {
+            result.Updated = false;
+            result.Message = $"Failed to update settings: {ServerError.Logged(_logger, ex, "Failed to update settings file")}";
         }
 
         return Ok(ApiResponse<UpdateSettingsResultDto>.Ok(result));
@@ -286,6 +252,9 @@ public class ApiInfoDto
     public string DotNetVersion { get; set; } = string.Empty;
     public DateTime ServerTime { get; set; }
     public bool IsConnected { get; set; }
+
+    /// <summary>The effective configuration without secrets (HostSettings.Describe).</summary>
+    public ConfigurationSummary Configuration { get; set; } = new();
 }
 
 public class ConnectionTestResultDto
@@ -312,7 +281,6 @@ public class UpdateSettingsResultDto
     public bool Updated { get; set; }
     public string Message { get; set; } = string.Empty;
     public bool RequiresRestart { get; set; }
-    public Dictionary<string, string>? EnvironmentVariables { get; set; }
 }
 
 #endregion

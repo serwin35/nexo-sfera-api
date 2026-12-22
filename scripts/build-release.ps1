@@ -3,8 +3,10 @@
     Buduje NexoSferaApi jako samodzielny plik .exe gotowy do dystrybucji.
 
 .DESCRIPTION
-    Skrypt publikuje aplikację jako self-contained win-x64, kopiuje plik
-    konfiguracyjny i pakuje wszystko do archiwum ZIP.
+    Skrypt publikuje aplikację jako self-contained win-x64 i pakuje wszystko do archiwum ZIP.
+    Konfiguracja: appsettings.json z repo (stan produkcji, bez sekretów) jest w paczce;
+    appsettings.Secrets.template.json pokazuje kształt pliku sekretów. Paczka nigdy nie zawiera
+    appsettings.Secrets.json (sekrety hosta) ani appsettings.Development.json (tylko lokalny development).
 
 .PARAMETER Version
     Numer wersji do umieszczenia w nazwie ZIP (np. "1.2.3").
@@ -84,6 +86,12 @@ if (-not $SkipSdkCheck) {
 
 # ── Czyszczenie dist/ ─────────────────────────────────────────────────────────
 Write-Step "Czyszczenie folderu wyjściowego..."
+# Folder z appsettings.Secrets.json to działająca instalacja (sekrety hosta): nigdy go nie czyścimy.
+if (Test-Path (Join-Path $OutputDir "appsettings.Secrets.json")) {
+    Write-Fail "$OutputDir zawiera appsettings.Secrets.json - to folder działającej usługi, nie folder builda."
+    Write-Host "  Zbuduj do pustego folderu i skopiuj pliki do usługi bez appsettings.Secrets.json." -ForegroundColor Yellow
+    exit 1
+}
 if (Test-Path $OutputDir) {
     Remove-Item $OutputDir -Recurse -Force
     Write-Ok "Wyczyszczono: $OutputDir"
@@ -115,22 +123,18 @@ if ($LASTEXITCODE -ne 0) {
 }
 Write-Ok "Kompilacja zakończona sukcesem"
 
-# ── Plik konfiguracyjny ───────────────────────────────────────────────────────
-Write-Step "Kopiowanie pliku konfiguracyjnego..."
-$templateSrc = Join-Path $srcDir "appsettings.template.json"
-$configDest  = Join-Path $OutputDir "appsettings.json"
-
-if (Test-Path $templateSrc) {
-    Copy-Item $templateSrc $configDest -Force
-    Write-Ok "Skopiowano appsettings.template.json → appsettings.json"
-    Write-Warn "Pamiętaj: skonfiguruj appsettings.json przed uruchomieniem!"
-} else {
-    Write-Warn "Brak appsettings.template.json — plik konfiguracyjny nie został skopiowany"
+# ── Konfiguracja ──────────────────────────────────────────────────────────────
+Write-Step "Sprawdzanie konfiguracji w paczce..."
+if (-not (Test-Path (Join-Path $OutputDir "appsettings.json"))) {
+    Write-Fail "Publish nie dał appsettings.json (src\appsettings.json z repo)"
+    exit 1
 }
+Write-Ok "appsettings.json z repo (bez sekretów) jest w paczce"
 
 # ── Usunięcie nadmiarowych plików ─────────────────────────────────────────────
+# appsettings.Development.json i appsettings.Secrets.json nie trafiają do publish (csproj); to tylko druga zapora.
 Write-Step "Porządkowanie folderu dist/..."
-$toRemove = @("*.pdb", "appsettings.Development.json", "web.config")
+$toRemove = @("*.pdb", "appsettings.Development.json", "appsettings.Secrets.json", "web.config")
 foreach ($pattern in $toRemove) {
     Get-ChildItem $OutputDir -Filter $pattern -ErrorAction SilentlyContinue | Remove-Item -Force
 }
@@ -168,14 +172,14 @@ Write-Host ""
 if ($exeFile) {
     Write-Host "  Plik exe:    dist\$($exeFile.Name)" -ForegroundColor White
 }
-Write-Host "  Konfiguracja: dist\appsettings.json" -ForegroundColor White
+Write-Host "  Konfiguracja: dist\appsettings.json (z repo) + appsettings.Secrets.json na hoście" -ForegroundColor White
 if (-not $NoZip) {
     Write-Host "  Archiwum:    $zipName" -ForegroundColor White
 }
 Write-Host ""
 Write-Host "  Kroki po buildzie:" -ForegroundColor Yellow
-Write-Host "    1. Edytuj dist\appsettings.json (serwer SQL, login Nexo, klucze API)" -ForegroundColor Yellow
-Write-Host "    2. Uruchom dist\NexoSferaApi.exe" -ForegroundColor Yellow
-Write-Host "    3. API dostępne pod: http://localhost:5000" -ForegroundColor Yellow
-Write-Host "    4. Swagger UI:       http://localhost:5000/swagger" -ForegroundColor Yellow
+Write-Host "    1. Skopiuj dist\ do folderu usługi; appsettings.Secrets.json usługi zostaje nietknięty" -ForegroundColor Yellow
+Write-Host "       (pierwsza instalacja: appsettings.Secrets.template.json -> appsettings.Secrets.json i uzupełnij)" -ForegroundColor Yellow
+Write-Host "    2. Usługa działa z ASPNETCORE_ENVIRONMENT=Production (README: Wdrożenie na hoście)" -ForegroundColor Yellow
+Write-Host "    3. Sprawdź GET http://localhost:5000/api/settings/info (configuration)" -ForegroundColor Yellow
 Write-Host ""

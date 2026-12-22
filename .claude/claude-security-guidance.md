@@ -20,6 +20,15 @@ operator, warehouse, branch) from the API key claims on every request. Treat the
   (`ServerError.Details`, `Logged`, `Mcp`) and is logged with it; a refusal from Nexo goes through `SdkRejection.Text` in a
   method listed in `ExceptionLeakGuardTests.RejectionSites`. `dotnet test tests/NexoSferaApi.PortableTests` checks it.
 
+## Configuration
+
+- `src/appsettings.json` is tracked and shipped: no password, API key, token, server name or connection string in it.
+  Those live only in the host's `appsettings.Secrets.json` (sections `Sfera` and `ApiKeys`; git-ignored, never
+  published). A new secret setting goes there and into `appsettings.Secrets.template.json` as an empty placeholder.
+- Code never writes `appsettings.json` at runtime; `PUT /api/settings/connection` writes the secrets file only
+  (`HostSettings.UpdateSecretsSection`). The configuration summary (`HostSettings.Describe`, `GET /api/settings/info`,
+  startup log) carries booleans, names and lists only.
+
 ## Writes
 
 - A write sets only SDK members that exist; check them with typed readers and writers like `ProductWriter`, not with `dynamic`.
