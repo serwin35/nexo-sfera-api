@@ -35,7 +35,7 @@ fields through a typed helper (`Helpers/*Reader.cs`): a wrong member name is the
 | Relations | `DokumentyRealizowane`, `DokumentyRealizujace`, `DokumentyPowiazane`, `DokumentPowiazany` | |
 | Notes | `Uwagi`, `Tytul`, `Podtytul` | |
 | Split payment | `WymagaPodzielonejPlatnosci`, `NettoPodlegajacePodzielonejPlatnosci` | |
-| KSeF | `NumerKSeFDokumentu`, `DataWystawieniaNadanaPrzezKSEF`; DokumentHandlowy: `RodzajFakturyKsef`, `TerminPrzeslaniaDoKsef`, `AwariaKSeF` | |
+| KSeF | `DokumentyElektroniczne[].NumerKSeF`, `ReczniePowiazanyDokumentElektroniczny.NumerKSeF`, `NumerKSeFDokumentu.Numer`, `DaneUsunietychDokumentowElektronicznych[].NumerKSeF`, `DataWystawieniaNadanaPrzezKSEF`; DokumentHandlowy: `RodzajFakturyKsef`, `TerminPrzeslaniaDoKsef`, `AwariaKSeF` | the KSeF number, in this order (`DocumentKsefNumber`); `NumerKSeFDokumentu` is only a number typed by hand on a **purchase** document, never set on an FS |
 
 | Header / audit | `Naglowek` (`NaglowekEncji`): `Utworzono`, `Zmieniono`, `Usunieto`, `Wydrukowano` (`DateTimeOffset`), `*OperatorNazwa` | the only creation / modification time; `Rozrachunek.Naglowek.Zmieniono` moves on payments |
 | Cancelled | `StatusDokumentu.Uniewazniony` (bool) | also `Zamkniety`/`Zaakceptowany` (`bool?`), `Mnemonik`, `Nazwa` |
@@ -161,7 +161,8 @@ on `RachunekBankowy`: `NumerRachunku`, `NazwaBanku`, `Glowny`.
 ## Finance documents (KP/KW/BP/BW) and settling
 `PrzeplywFinansowy` (base of `OperacjaKasowa`/`OperacjaBankowa`): `Kwota`, `Wplyw` (direction), `Tytul`, `Data`.
 `OperacjaKasowa`: `Stanowisko`, `Podmiot` (`PodmiotHistoria`; set with `IOperacjaKasowa.UstawPodmiot(Podmiot)`), `Opis`,
-`Rodzaj`, `Osoba`. `OperacjaBankowa`: `Rachunek`, `Kontrahent`, `RodzajOperacji`, `DataEfektywna`.
+`Rodzaj`, `Osoba`. `OperacjaBankowa`: `Rachunek`, `Kontrahent`, `RodzajOperacji`, `DataEfektywna`, `KwotaVAT` (split
+payment only: `JestPodzielonaPlatnoscia()`, `RodzajOperacji.TypOperacjiBankowej` 6 or 7), `OperacjaBankowaNaKwoteVAT`.
 Settling (SDK sample "Dodawanie dokumentów finansowych"): `bp.Rozrachunek.Rozlicz(naleznosc, kwota)` before `Zapisz()`;
 `IOperacjaKasowa/IOperacjaBankowa.Rozrachunek` is `IRozrachunek : IRozliczenie` (`Rozlicz(Rozrachunek, decimal)`,
 `Rozlicz(PozycjaHarmonogramuRozrachunku, decimal)`), `Rozrachunkowa` (whether the operation creates a settlement).

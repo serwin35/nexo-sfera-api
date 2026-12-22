@@ -278,6 +278,8 @@ public class KsefStatusDto
     /// <c>NiePodlegaWysylce</c>, <c>PrzyjetoWKsef</c>.
     /// </summary>
     public string? Status { get; set; }
+
+    /// <summary>The number KSeF gave the invoice (<see cref="Helpers.DocumentKsefNumber"/>), sales and purchase; null without one.</summary>
     public string? KsefNumber { get; set; }
     public DateTime? SendDate { get; set; }
     public DateTime? AcceptanceDate { get; set; }
@@ -563,7 +565,7 @@ public class DocumentCapabilitiesDto
     /// </summary>
     public IReadOnlyList<string> BankSettlement { get; set; } = Array.Empty<string>();
 
-    /// <summary>Optional request fields of <see cref="BankSettlement"/>: <c>allowUnsettledRemainder</c>.</summary>
+    /// <summary>Optional request fields of <see cref="BankSettlement"/>: <c>allowUnsettledRemainder</c>, <c>vatAmount</c>.</summary>
     public IReadOnlyList<string> BankSettlementOptions { get; set; } = Array.Empty<string>();
 
     /// <summary>

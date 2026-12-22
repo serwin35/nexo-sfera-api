@@ -100,6 +100,15 @@ public class CreatePaymentRequest
     public bool AllowUnsettledRemainder { get; set; }
 
     /// <summary>
+    /// BP and BW that are a split payment (podzielona płatność) only: the VAT part of <see cref="Amount"/>, greater than 0
+    /// and less than it, stored in the operation's <c>KwotaVAT</c>. Nexo makes the operation a split payment when that is
+    /// the contractor's default kind of receipt or disbursement (<c>Podmiot.DomyslnyRodzajWplatyBankowej</c>,
+    /// <c>DomyslnyRodzajWyplatyBankowej</c>), and then requires the amount: without it the request is refused with
+    /// <c>code</c> <c>vat_amount_required</c>. Any other operation refuses it.
+    /// </summary>
+    public decimal? VatAmount { get; set; }
+
+    /// <summary>
     /// BP and BW only: the client's own reference of the payment (for example the source system's payment id), stored in
     /// the bank operation's <c>TNR</c>. A reference that a bank operation already carries is refused with 409 and that
     /// operation, nothing saved; <c>GET /api/payments/bank?externalReference=</c> finds it.

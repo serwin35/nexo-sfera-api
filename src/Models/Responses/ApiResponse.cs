@@ -10,6 +10,13 @@ public class ApiResponse<T>
     public List<string>? Errors { get; set; }
 
     /// <summary>
+    /// A stable code of the refusal, for clients that act on it instead of the message. Only the endpoints that say so set
+    /// it (<c>POST /api/payments/bank/bp|bw</c>: <c>vat_amount_required</c>); absent everywhere else.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Code { get; set; }
+
+    /// <summary>
     /// Whether Nexo saved what the request writes, on the endpoints that say so (<c>POST /api/customers</c>,
     /// <c>PUT /api/customers/{id}</c>, <c>PUT /api/documents/{id}/party</c>, <c>POST /api/documents/{id}/cancel</c>,
     /// <c>DELETE /api/documents/{id}</c>, <c>POST /api/warehouse-documents/mm</c>, <c>POST /api/ksef/inbox/{id}/link</c>): true = saved (with 500: saved, but not as requested; fix the card in Subiekt),

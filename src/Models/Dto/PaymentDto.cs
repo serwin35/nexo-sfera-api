@@ -46,6 +46,12 @@ public class PaymentDto
     public string? ExternalReference { get; set; }
 
     /// <summary>
+    /// BP, BW: the VAT part of the amount of a split payment (<c>OperacjaBankowa.KwotaVAT</c>). Absent when Nexo holds none.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? VatAmount { get; set; }
+
+    /// <summary>
     /// BP, BW: the part of the amount not settled yet (the operation's own <c>Rozrachunek.KwotaPozostala</c>; the whole
     /// amount when Nexo holds no settlement for it). After a dry run: what would stay unsettled.
     /// </summary>
@@ -254,7 +260,8 @@ public class ContractorBalanceDto
 }
 
 /// <summary>
-/// Inventory/stock item DTO
+/// Inventory/stock item DTO. Always <c>StockQuantity = ReservedQuantity + AvailableQuantity</c>; the rule is
+/// <see cref="Helpers.StockFigures"/>.
 /// </summary>
 public class InventoryItemDto
 {
@@ -267,19 +274,30 @@ public class InventoryItemDto
     public string? WarehouseName { get; set; }
 
     /// <summary>
-    /// Current stock quantity
+    /// Physical stock (<c>IloscDostepna</c>), reserved goods included
     /// </summary>
     public decimal StockQuantity { get; set; }
 
     /// <summary>
-    /// Reserved quantity
+    /// Everything that holds goods back: <see cref="ReservedByQuantity"/> + <see cref="ReservedForDeliveries"/> +
+    /// <see cref="Allocated"/>
     /// </summary>
     public decimal ReservedQuantity { get; set; }
 
     /// <summary>
-    /// Available quantity (stock - reserved)
+    /// Free to issue: <see cref="StockQuantity"/> - <see cref="ReservedQuantity"/>. Below zero when Nexo's counters hold
+    /// back more than there is
     /// </summary>
     public decimal AvailableQuantity { get; set; }
+
+    /// <summary>Quantity reservations (<c>IloscZarezerwowanaIlosciowo</c>).</summary>
+    public decimal ReservedByQuantity { get; set; }
+
+    /// <summary>Reservations of particular deliveries (<c>IloscZarezerwowanaDostawowo</c>).</summary>
+    public decimal ReservedForDeliveries { get; set; }
+
+    /// <summary>Taken by documents being issued right now (<c>IloscZadysponowana</c>).</summary>
+    public decimal Allocated { get; set; }
 
     /// <summary>
     /// On order quantity (incoming)

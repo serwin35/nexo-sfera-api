@@ -424,7 +424,9 @@ public class PaymentsController : ControllerBase
     /// <c>settlements</c>: [{documentId, amount}], each an FS or KFS receivable of the contractor, at most its open
     /// balance, adding up to <c>amount</c>; <c>bankAccountId</c> or <c>bankAccountSymbol</c> and <c>contractorId</c> or
     /// <c>contractorNIP</c> are then required. <c>externalReference</c> is stored in <c>TNR</c>; <c>dryRun</c> checks and
-    /// saves nothing. 201: created, read back from Nexo (<c>settledDocuments</c> with each document's open balance). 200: dry
+    /// saves nothing. <c>vatAmount</c>: the VAT part of a split payment, required when Nexo makes the operation one (the
+    /// contractor's default kind), refused otherwise; without it 400 has <c>code</c> <c>vat_amount_required</c>, in a dry
+    /// run too. 201: created, read back from Nexo (<c>settledDocuments</c> with each document's open balance). 200: dry
     /// run. 400: refused, nothing saved. 409: <c>externalReference</c> is already on the bank operation in <c>data</c>.
     /// </remarks>
     [HttpPost("bank/bp")]
@@ -507,7 +509,9 @@ public class PaymentsController : ControllerBase
 
             if (!outcome.Success)
             {
-                return BadRequest(ApiResponse<PaymentDto>.Error(outcome.Message, outcome.Errors));
+                var refused = ApiResponse<PaymentDto>.Error(outcome.Message, outcome.Errors);
+                refused.Code = outcome.Code;
+                return BadRequest(refused);
             }
 
             if (outcome.DryRun)
@@ -525,6 +529,7 @@ public class PaymentsController : ControllerBase
                             Id = operationId,
                             Type = income ? PaymentType.BP : PaymentType.BW,
                             Amount = request.Amount,
+                            VatAmount = request.VatAmount,
                             NexoMessages = outcome.NexoMessages,
                         },
                         $"{outcome.Message}; reading it back failed, see GET /api/payments/bank/{operationId}"));
@@ -582,14 +587,11 @@ public class PaymentsController : ControllerBase
                 return StatusCode(500, ApiResponse<PaymentDto>.Error($"Error settling bank operation {id}"));
             }
 
-            if (!RequestBranch.CoversCompany(grantedBranches, units, out var missing))
+            if (RequestBranch.CompanyWideRefusal(
+                    "A bank operation belongs to no branch in Nexo, so only a key of the whole company settles an existing one",
+                    grantedBranches, units) is { } refusal)
             {
-                var reason = missing.Count > 0
-                    ? $"it is not granted {string.Join(", ", missing)}"
-                    : "the company's branches could not be read";
-                return StatusCode(StatusCodes.Status403Forbidden, ApiResponse<PaymentDto>.Error(
-                    "A bank operation belongs to no branch in Nexo, so only a key of the whole company settles an existing " +
-                    $"one; this API key is limited to {string.Join(", ", grantedBranches)} and {reason}."));
+                return StatusCode(StatusCodes.Status403Forbidden, ApiResponse<PaymentDto>.Error(refusal));
             }
         }
 
