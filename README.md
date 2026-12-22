@@ -1510,6 +1510,27 @@ curl -X POST "http://localhost:5000/api/ksef/inbox/import-pending?maxCount=50" -
 
 `POST /api/ksef/receive/{numerKSeF}` pobiera pojedynczą fakturę po numerze KSeF.
 
+#### Powiązanie e-Faktury z istniejącą FZ/KFZ (`POST /api/ksef/inbox/{id}/link`)
+
+Gdy FZ już jest (np. z PZ przez `POST /api/documents/purchase-invoice/from-receipts`), e-Faktury z bufora nie importuje
+się drugi raz, tylko wiąże z tą FZ, tak jak „Powiąż ręcznie” w Subiekcie (`IDokumentImportowanyEFaktury.Powiaz`).
+Domyślnie wyłączone: wymaga `"Ksef": { "InboxLinkEnabled": true }` w ustawieniach mostu (inaczej 404).
+
+- Bez `apply` i `validateOnly`: suchy przebieg, tylko odczyt i sprawdzenia, nic nie otwiera.
+- `validateOnly: true`: nexo wiąże w pamięci i waliduje (komunikaty nexo w odpowiedzi), nic nie zapisuje.
+- `apply: true` (wymaga `expectedDocumentNumber` i `expectedKsefNumber`): jeden `Zapisz()`, potem odczyt z bazy:
+  FZ wskazuje e-Fakturę (`ReczniePowiazanyDokumentElektronicznyId`), e-Faktura ma status `ProcessedManually`.
+- Odmowa (400, wszystkie powody naraz): inny NIP sprzedawcy, inny numer faktury (bez względu na wielkość liter i spacje),
+  brutto różne o więcej niż 0,01 (KFZ: zmiana brutto z tabeli VAT), inna waluta, korekta do FZ albo faktura do KFZ,
+  dokument nie FZ/KFZ albo unieważniony, cokolwiek już powiązane po którejkolwiek stronie, status e-Faktury, którego
+  nexo nie wiąże, e-Faktura spoza produkcyjnego KSeF. 409: `expectedDocumentNumber` albo `expectedKsefNumber` się nie
+  zgadza. 200 z `alreadyLinked: true`: już powiązane z tym dokumentem.
+
+```bash
+curl -X POST http://localhost:5000/api/ksef/inbox/1234/link -H "Authorization: Bearer your-api-key" \
+  -H "Content-Type: application/json" -d '{ "documentId": 5678 }'
+```
+
 ### RW realizujące zamówienie od klienta
 
 ```bash

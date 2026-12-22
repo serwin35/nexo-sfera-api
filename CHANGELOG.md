@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-22) - link a received e-invoice to an existing FZ/KFZ
+- `POST /api/ksef/inbox/{id}/link` with `{ documentId, expectedDocumentNumber, expectedKsefNumber, apply, validateOnly }`
+  links an e-invoice received from KSeF (the buffer's `DokumentElektroniczny`) to the FZ, or for a correction the KFZ,
+  that already holds it, as Subiekt's "Powiąż ręcznie" does, instead of importing it as a second document. Off unless
+  `Ksef:InboxLinkEnabled` is true (404). Typed (`KsefInboxLinkWriter`, `KsefInboxLinkRules`): SDK 63.0.0.9652
+  `IDokumentImportowanyEFaktury.Powiaz(DokumentElektroniczny, out string komunikat) : bool` on the document's business
+  object (`DokumentyZakupu()` / `KorektyDokumentowZakupu()` → `Znajdz` → `ObslugaImportuEFaktur`), `MoznaZapisac`, one
+  `Zapisz()` that saves the document and the e-invoice (status ToProcessInSubiekt → ProcessedManually) together.
+- Dry run by default (reads, opens nothing); `validateOnly` lets Nexo link in memory and reports its messages;
+  `apply` saves and reads back in SQL that the document names the e-invoice (`ReczniePowiazanyDokumentElektronicznyId`),
+  the e-invoice's status, the document's number, gross and KSeF invoice form (500 `notKept` otherwise).
+- Refused with 400, every reason at once, nothing saved: an e-invoice not in the buffer (or another branch), not
+  received, without XML, to be processed in accounting, undefined, rejected, processed into or linked to another
+  document, from outside the production KSeF; a correction to an FZ or the reverse; a document that is not an FZ/KFZ,
+  cancelled, or with another e-invoice (by hand, made from one, associated) or another typed KSeF number; another seller
+  NIP (separators and "PL" ignored), invoice number (case and spaces ignored), currency, or gross more than 0.01 apart
+  (KFZ: the VAT table's gross change against P_15); Nexo's own refusal. 409 when `expectedDocumentNumber` or
+  `expectedKsefNumber` does not match; 200 `alreadyLinked` when the e-invoice already names the document; 404 for a
+  document outside the API key's branches.
+
 ### Fixed (2026-12-19) - MM in one step, all or nothing (COD-5232)
 - `POST /api/warehouse-documents/mm` never worked (always 500: `DaneDomyslne.PrzesuniecieMiedzymagazynowe` does not
   exist) and would have made only the MMW, so the goods would leave the source warehouse and reach the target one only

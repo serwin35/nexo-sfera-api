@@ -1,6 +1,8 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using NexoSferaApi.Filters;
 using NexoSferaApi.Models.Dto;
+using NexoSferaApi.Models.Requests;
 using NexoSferaApi.Models.Responses;
 using NexoSferaApi.Services;
 using NexoSferaApi.Helpers;
@@ -1122,6 +1124,88 @@ public class KsefController : ControllerBase
             _logger.LogError(ex, "Error importing electronic document {Id}", id);
             return StatusCode(500, ApiResponse<KsefImportResultDto>.Error("Error importing e-invoice", new List<string> { ex.Message }));
         }
+    }
+
+    /// <summary>
+    /// Links a received e-invoice in the buffer to the purchase invoice (FZ) or its correction (KFZ) that already holds it,
+    /// as Subiekt's "Powiąż ręcznie" does, instead of importing it as a second document. Off unless
+    /// <c>Ksef:InboxLinkEnabled</c> is true (404).
+    /// </summary>
+    /// <remarks>
+    /// Typed (<see cref="KsefInboxLinkWriter"/>), in one <c>ExecuteWithLockAsync</c>. Three modes: without <c>apply</c> or
+    /// <c>validateOnly</c> a dry run that reads and checks and opens nothing; <c>validateOnly</c> also lets Nexo link in its
+    /// own memory (<c>IDokumentImportowanyEFaktury.Powiaz</c> on the document's business object, then
+    /// <c>MoznaZapisac</c>) and saves nothing; <c>apply</c> then saves once (<c>Zapisz()</c>: the document and the
+    /// e-invoice, whose status goes from ToProcessInSubiekt to ProcessedManually) and reads both back in SQL.
+    /// <c>expectedDocumentNumber</c> and <c>expectedKsefNumber</c> are required with <c>apply</c>. Refused (400, every
+    /// reason at once, nothing saved): an e-invoice not in the buffer, not received, without XML, to be processed in
+    /// accounting, undefined, rejected, processed into or linked to another document, from outside the production KSeF; a
+    /// correction to an FZ or the reverse; a document that is not an FZ or KFZ, is cancelled, or already has another
+    /// e-invoice (by hand, made from one, associated) or a different KSeF number typed by hand; another seller NIP,
+    /// invoice number (case and spaces ignored), currency, or gross more than 0.01 apart (KFZ: its VAT table's gross
+    /// change); and whatever Nexo refuses. 409: <c>expectedDocumentNumber</c> or <c>expectedKsefNumber</c> does not match
+    /// (checked first). 200 <c>alreadyLinked</c>: the e-invoice already names this document. 404, one message for both: no
+    /// such document, or one in a branch the API key was not granted; also every request while the endpoint is off. 500:
+    /// <c>Zapisz()</c> threw (<c>saved</c> absent), or the save went through but the read-back does not find the link,
+    /// the e-invoice's status, the document's number, gross or KSeF invoice form as planned (<c>notKept</c>).
+    /// </remarks>
+    [HttpPost("inbox/{id}/link")]
+    [ConfigurationFlag(KsefInboxLinkRules.EnabledKey)]
+    [StatesSaved]
+    [ProducesResponseType(typeof(ApiResponse<KsefInboxLinkDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<KsefInboxLinkDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<KsefInboxLinkDto>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<KsefInboxLinkDto>), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ApiResponse<KsefInboxLinkDto>), StatusCodes.Status500InternalServerError)]
+    public async Task<ActionResult<ApiResponse<KsefInboxLinkDto>>> LinkFromInbox(int id, [FromBody] KsefInboxLinkRequest request)
+    {
+        var invalid = KsefInboxLinkRules.CheckRequest(request);
+        if (invalid.Count > 0)
+        {
+            var refused = ApiResponse<KsefInboxLinkDto>.Error("Invalid e-invoice link; nothing was saved", invalid);
+            refused.Saved = false;
+            return BadRequest(refused);
+        }
+
+        var saves = KsefInboxLinkRules.ModeOf(request) == KsefInboxLinkRules.Mode.Apply;
+        var grantedBranches = RequestBranch.Granted(User);
+        KsefInboxLinkWriter.Outcome outcome;
+        try
+        {
+            outcome = await _sferaService.ExecuteWithLockAsync(() =>
+                KsefInboxLinkWriter.Link(_sferaService.GetSfera(), id, request, grantedBranches, _logger));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[KsefInboxLink] e-invoice {Id} to document {DocumentId}: failed", id, request.DocumentId);
+            var failed = ApiResponse<KsefInboxLinkDto>.Error(saves
+                ? $"Linking the e-invoice failed; read GET /api/ksef/inbox and GET /api/documents/{request.DocumentId} before trying again"
+                : "Checking the e-invoice link failed; nothing was saved");
+            failed.Saved = saves ? null : false;
+            return StatusCode(500, failed);
+        }
+
+        if (outcome is null)
+        {
+            return StatusCode(500, ApiResponse<KsefInboxLinkDto>.Error("Error linking the e-invoice"));
+        }
+
+        var response = new ApiResponse<KsefInboxLinkDto>
+        {
+            Success = outcome.Status == KsefInboxLinkWriter.Status.Ok,
+            Data = outcome.Result,
+            Message = outcome.Message,
+            Errors = outcome.Errors,
+            Saved = KsefInboxLinkWriter.SavedOf(outcome),
+        };
+        return outcome.Status switch
+        {
+            KsefInboxLinkWriter.Status.Ok => Ok(response),
+            KsefInboxLinkWriter.Status.NotFound => NotFound(response),
+            KsefInboxLinkWriter.Status.NotAsExpected => Conflict(response),
+            KsefInboxLinkWriter.Status.SaveFailed or KsefInboxLinkWriter.Status.NotKept => StatusCode(500, response),
+            _ => BadRequest(response),
+        };
     }
 
     /// <summary>
