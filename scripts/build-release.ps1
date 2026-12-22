@@ -130,6 +130,8 @@ if (-not (Test-Path (Join-Path $OutputDir "appsettings.json"))) {
     exit 1
 }
 Write-Ok "appsettings.json z repo (bez sekretów) jest w paczce"
+# Jednorazowe przeniesienie sekretów na hoście (README: Wdrożenie na hoście).
+Copy-Item (Join-Path $scriptDir "migrate-config.ps1") $OutputDir
 
 # ── Usunięcie nadmiarowych plików ─────────────────────────────────────────────
 # appsettings.Development.json i appsettings.Secrets.json nie trafiają do publish (csproj); to tylko druga zapora.

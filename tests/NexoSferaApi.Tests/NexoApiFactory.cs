@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using NexoSferaApi.Configuration;
 using NexoSferaApi.Services;
 
 namespace NexoSferaApi.Tests;
@@ -79,6 +80,8 @@ public sealed class NexoApiFactory : WebApplicationFactory<Program>
                 ["ApiKeys:Keys:2:Name"] = "Contract test admin",
                 ["ApiKeys:Keys:2:IsActive"] = "true",
                 ["ApiKeys:Keys:2:IsAdmin"] = "true",
+                // The tests that run as Development have no Sfera connection.
+                [HostSettings.AllowStartWithoutSecretsKey] = "true",
                 ["Diagnostics:Enabled"] = _diagnosticsEnabled.ToString(),
                 ["Diagnostics:WriteEnabled"] = _diagnosticWritesEnabled.ToString(),
                 ["Settings:ConnectionWriteEnabled"] = _connectionWritesEnabled.ToString(),

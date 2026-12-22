@@ -12,7 +12,7 @@ namespace NexoSferaApi.Configuration;
 /// <item><c>appsettings.{Environment}.json</c>: <c>appsettings.Development.json</c> for local development only; never
 /// published (csproj), so a release cannot carry it.</item>
 /// <item><see cref="SecretsFileName"/>: host only, the <c>Sfera</c> connection and the <c>ApiKeys</c>. Git-ignored, never
-/// published, never replaced by a deploy. Required outside Development and Testing (<see cref="StartupRefusal"/>).</item>
+/// published, never replaced by a deploy. Required to start, see <see cref="StartupRefusal"/>.</item>
 /// <item>Environment variables (<c>SFERA_*</c>, <c>API_KEY</c>, <c>API_PORT</c> included) and the command line.</item>
 /// </list>
 /// </summary>
@@ -43,8 +43,34 @@ public static class HostSettings
         "Inventory:LotSwapDatabases",
     };
 
-    /// <summary>Environments that start without the secrets file: local development and the HTTP contract tests.</summary>
-    private static readonly string[] EnvironmentsWithoutSecrets = { "Development", "Testing" };
+    /// <summary>
+    /// Local opt-in: with <c>true</c> the bridge starts in Development without its secrets (every API key gets 401). Set
+    /// it as an environment variable or on the command line, never in a tracked file; other environments ignore it.
+    /// </summary>
+    public const string AllowStartWithoutSecretsKey = "AllowStartWithoutSecrets";
+
+    /// <summary>The short environment variables and the configuration keys they set. scripts/migrate-config.ps1 has the same list.</summary>
+    public static readonly IReadOnlyDictionary<string, string> EnvironmentVariables = new Dictionary<string, string>
+    {
+        ["SFERA_SERVER"] = "Sfera:Server",
+        ["SFERA_DATABASE"] = "Sfera:Database",
+        ["SFERA_USE_WINDOWS_AUTH"] = "Sfera:UseWindowsAuth",
+        ["SFERA_SQL_LOGIN"] = "Sfera:SqlLogin",
+        ["SFERA_SQL_PASSWORD"] = "Sfera:SqlPassword",
+        ["SFERA_NEXO_LOGIN"] = "Sfera:NexoLogin",
+        ["SFERA_NEXO_PASSWORD"] = "Sfera:NexoPassword",
+        ["SFERA_PRODUCT"] = "Sfera:Product",
+        ["SFERA_NEXO_INSTALL_PATH"] = "Sfera:NexoInstallPath",
+        ["SFERA_AUTO_SYNC_SDK"] = "Sfera:AutoSyncSdk",
+        ["API_KEY"] = "ApiKeys:Keys:0:Key",
+        ["API_PORT"] = "Kestrel:Endpoints:Http:Url",
+    };
+
+    /// <summary>The only sections the secrets file is for.</summary>
+    private static readonly string[] SecretSections = { "Sfera", "ApiKeys" };
+
+    /// <summary>The HTTP contract tests: no secrets file, no warnings.</summary>
+    private const string TestingEnvironment = "Testing";
 
     /// <summary>
     /// Adds <see cref="SecretsFileName"/> (optional, from the builder's base path or the host's content root) right after
@@ -86,8 +112,29 @@ public static class HostSettings
     }
 
     /// <summary>
-    /// The configuration keys a host outside Development and Testing must have, missing ones only. Names, never values.
+    /// Applies <see cref="EnvironmentVariables"/>, read with <paramref name="read"/>, over every other source. The key of
+    /// <c>API_KEY</c> takes the place of the first entry and is never an admin, whatever that entry says: a key that comes
+    /// from the environment must not gain rights granted to the one it replaces.
     /// </summary>
+    public static void MapEnvironmentVariables(IConfiguration configuration, Func<string, string?> read)
+    {
+        foreach (var (name, key) in EnvironmentVariables)
+        {
+            var value = read(name);
+            if (string.IsNullOrEmpty(value))
+            {
+                continue;
+            }
+
+            configuration[key] = name == "API_PORT" ? $"http://0.0.0.0:{value}" : value;
+            if (name == "API_KEY")
+            {
+                configuration["ApiKeys:Keys:0:IsAdmin"] = "false";
+            }
+        }
+    }
+
+    /// <summary>The configuration keys a host must have, missing ones only. Names, never values.</summary>
     public static IReadOnlyList<string> MissingSecrets(IConfiguration configuration)
     {
         var missing = new List<string>();
@@ -111,12 +158,39 @@ public static class HostSettings
     }
 
     /// <summary>
-    /// Null when the host may start; otherwise why not: the file's path and the missing keys, never a value. Development
-    /// and Testing start without the secrets file; every other environment needs the file and the keys.
+    /// The switches whose value is neither true nor false (<c>1</c>, <c>yes</c>, empty). Reading one throws, so the host
+    /// stops with their names instead of a stack trace. Names, never values.
+    /// </summary>
+    private static IReadOnlyList<string> MalformedSwitches(IConfiguration configuration) =>
+        FeatureFlags
+            .Concat(new[]
+            {
+                AllowStartWithoutSecretsKey, "Sfera:UseWindowsAuth", "Sfera:AutoSyncSdk", "Sfera:PreferDeploymentBinaries",
+                "Sfera:SyncSdkSource",
+            })
+            .Concat(configuration.GetSection("ApiKeys:Keys").GetChildren()
+                .SelectMany(entry => new[] { $"{entry.Path}:IsActive", $"{entry.Path}:IsAdmin" }))
+            .Where(key => configuration[key] is { } value && !bool.TryParse(value, out _))
+            .ToArray();
+
+    /// <summary>
+    /// Null when the host may start; otherwise why not: the file's path and the missing or malformed keys, never a value.
+    /// Every environment needs the file and the keys, except Testing and a Development that opted in with
+    /// <see cref="AllowStartWithoutSecretsKey"/>. Development alone is not enough: a host left on it after a deploy would
+    /// run with no API key and with the switches of its old appsettings.Development.json.
     /// </summary>
     public static string? StartupRefusal(IConfiguration configuration, IHostEnvironment environment)
     {
-        if (EnvironmentsWithoutSecrets.Any(environment.IsEnvironment))
+        var malformed = MalformedSwitches(configuration);
+        if (malformed.Count > 0)
+        {
+            return $"The bridge does not start in the {environment.EnvironmentName} environment: "
+                + $"{string.Join(", ", malformed)} must be true or false. Check the environment variables of the service "
+                + $"(Swagger__Enabled=true sets Swagger:Enabled) and {SecretsFileName}.";
+        }
+
+        if (environment.IsEnvironment(TestingEnvironment)
+            || (environment.IsDevelopment() && configuration.GetValue<bool>(AllowStartWithoutSecretsKey)))
         {
             return null;
         }
@@ -143,7 +217,10 @@ public static class HostSettings
             + $"{SecretsFileName} next to appsettings.json holds the Sfera section (Server, Database, UseWindowsAuth, "
             + "SqlLogin and SqlPassword without Windows authentication, NexoLogin, NexoPassword and the rest of Sfera) and "
             + $"ApiKeys:Keys (Key, Name, IsActive); {SecretsTemplateFileName} shows the shape. "
-            + "Local development runs with ASPNETCORE_ENVIRONMENT=Development.";
+            + (environment.IsDevelopment()
+                ? "A host runs with ASPNETCORE_ENVIRONMENT=Production; only local development may start without secrets, "
+                    + $"with {AllowStartWithoutSecretsKey}=true."
+                : "On a host moved from the old appsettings.json run migrate-config.ps1.");
     }
 
     /// <summary>
@@ -174,24 +251,44 @@ public static class HostSettings
     }
 
     /// <summary>
-    /// What the startup log should warn about: outside Development and Testing, an <c>appsettings.{Environment}.json</c>
-    /// on the host silently overrides the repository's <c>appsettings.json</c>.
+    /// What the startup log should warn about: the bridge runs as Development, an <c>appsettings.{Environment}.json</c>
+    /// silently overrides the repository's <c>appsettings.json</c>, the secrets file holds other sections than its own.
+    /// File and section names, never a value.
     /// </summary>
-    public static IReadOnlyList<string> StartupWarnings(ConfigurationSummary summary)
+    public static IReadOnlyList<string> StartupWarnings(IConfiguration configuration, IHostEnvironment environment)
     {
-        if (EnvironmentsWithoutSecrets.Contains(summary.Environment, StringComparer.OrdinalIgnoreCase))
+        if (environment.IsEnvironment(TestingEnvironment))
         {
             return Array.Empty<string>();
         }
 
-        var environmentFile = $"appsettings.{summary.Environment}.json";
-        return summary.Files.Contains(environmentFile, StringComparer.OrdinalIgnoreCase)
-            ? new[]
-            {
-                $"{environmentFile} on this host overrides the repository's appsettings.json. Move its settings to "
-                + $"appsettings.json in the repository (secrets to {SecretsFileName}) and delete it.",
-            }
-            : Array.Empty<string>();
+        var warnings = new List<string>();
+        var environmentFile = $"appsettings.{environment.EnvironmentName}.json";
+        if (environment.IsDevelopment())
+        {
+            warnings.Add($"The bridge runs as Development, so {environmentFile} overrides the repository's "
+                + "appsettings.json. That is for local work only; a host runs with ASPNETCORE_ENVIRONMENT=Production.");
+        }
+        else if (FilesInUse(configuration).Contains(environmentFile, StringComparer.OrdinalIgnoreCase))
+        {
+            warnings.Add($"{environmentFile} on this host overrides the repository's appsettings.json. Move its settings to "
+                + $"appsettings.json in the repository (secrets to {SecretsFileName}) and delete it.");
+        }
+
+        var otherSections = (configuration as IConfigurationRoot)?.Providers
+            .OfType<FileConfigurationProvider>()
+            .Where(provider => IsAppSettingsFile(provider.Source, SecretsFileName))
+            .SelectMany(provider => provider.GetChildKeys(Array.Empty<string>(), null))
+            .Except(SecretSections, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (otherSections is { Length: > 0 })
+        {
+            warnings.Add($"{SecretsFileName} also holds {string.Join(", ", otherSections)}, which overrides the repository's "
+                + "appsettings.json. It is for Sfera and ApiKeys only: move the rest to appsettings.json in the repository "
+                + "or to environment variables of the service.");
+        }
+
+        return warnings;
     }
 
     /// <summary>

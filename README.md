@@ -70,9 +70,12 @@ połączenia wymaga dodatkowo klucza administratora (`"IsAdmin": true` przy kluc
 (`ASPNETCORE_ENVIRONMENT=Development`), nie trafia do publish ani paczki. Produkcja działa jako `Production`, więc
 żaden `appsettings.{Środowisko}.json` jej nie nadpisuje; gdyby taki plik leżał na hoście, log startu ostrzega.
 
-Poza `Development` (i testami) most bez `appsettings.Secrets.json` albo bez `Sfera:Server`, `Sfera:Database`,
-aktywnego klucza w `ApiKeys:Keys` (i `Sfera:SqlLogin`/`SqlPassword` przy `UseWindowsAuth: false`) nie startuje: log
-podaje ścieżkę pliku i nazwy brakujących kluczy, nigdy wartości.
+Most bez `appsettings.Secrets.json` albo bez `Sfera:Server`, `Sfera:Database`, aktywnego klucza w `ApiKeys:Keys` (i
+`Sfera:SqlLogin`/`SqlPassword` przy `UseWindowsAuth: false`) nie startuje, także jako `Development`: log podaje ścieżkę
+pliku i nazwy brakujących kluczy, nigdy wartości. Lokalnie można świadomie wystartować bez sekretów:
+`ASPNETCORE_ENVIRONMENT=Development` i `AllowStartWithoutSecrets=true` (każdy klucz API dostanie wtedy 401). Przełącznik z
+wartością inną niż `true`/`false` (np. `Swagger__Enabled=1`) też zatrzymuje start, z nazwą klucza w logu. Log ostrzega, gdy
+most działa jako `Development` i gdy `appsettings.Secrets.json` ma sekcje inne niż `Sfera` i `ApiKeys`.
 
 Skuteczną konfigurację (środowisko, pliki w użyciu, przełączniki, listy, poziomy logów; bez sekretów) pokazuje
 `GET /api/settings/info` (pole `configuration`, wymaga klucza API) i ta sama linia `Configuration: {...}` w logu startu.
@@ -109,7 +112,7 @@ Sekcja `Sfera` w `appsettings.Secrets.json`:
 
 Kolejność źródeł DLL-i SDK przy starcie: **deployment nexo na maszynie klienta** (zawsze zgodny z wersją bazy) → instalacja w Program Files → zip z `SdkFallbackUrl`.
 
-Wszystkie parametry można nadpisać zmiennymi środowiskowymi `SFERA_*` (np. `SFERA_SERVER`, `SFERA_NEXO_LOGIN`); klucz API — `API_KEY`, port — `API_PORT`.
+Wszystkie parametry można nadpisać zmiennymi środowiskowymi `SFERA_*` (np. `SFERA_SERVER`, `SFERA_NEXO_LOGIN`); klucz API — `API_KEY` (zastępuje pierwszy klucz z listy i nigdy nie jest administratorem), port — `API_PORT`.
 
 > ⚠️ **Sekrety tylko w `appsettings.Secrets.json`.** `src/appsettings.json` jest w repo: żadnych haseł, kluczy ani
 > nazw serwerów. Checkout z lokalnym `src/appsettings.json` sprzed tej zmiany: przed `git pull` przenieś z niego
@@ -168,66 +171,69 @@ nssm start <usługa>
 ```
 
 **Jednorazowo, przy pierwszym wdrożeniu tej wersji** (dotąd most działał jako `Development` z ręcznie edytowanymi
-`appsettings.json` + `appsettings.Development.json`). Kolejność ma znaczenie: sekrety najpierw, deploy na końcu.
+`appsettings.json` + `appsettings.Development.json`). Kolejność ma znaczenie: sekrety najpierw, deploy na końcu. Sekrety
+przenosi `migrate-config.ps1` z paczki (w repo `scripts\`): liczy skuteczną konfigurację usługi tak jak most (oba pliki,
+zmienne maszyny i usługi), robi kopię, zapisuje `appsettings.Secrets.json` i wypisuje nazwy kluczy, które po deployu będą
+inne. Wartości nie pokazuje. Uruchamiaj w Windows PowerShell 5.1 jako administrator, z rozpakowanej paczki (nie z folderu
+usługi).
 
 ```powershell
-# 0. Usługa, jej folder i środowisko
+# 0. Nazwa usługi i jej folder
 Get-ChildItem HKLM:\SYSTEM\CurrentControlSet\Services |
     Where-Object { (Get-ItemProperty "$($_.PSPath)\Parameters" -ErrorAction SilentlyContinue).Application -like '*NexoSferaApi.exe' } |
     Select-Object -ExpandProperty PSChildName
 $svc = '<nazwa usługi z wyniku wyżej>'
-nssm get $svc AppDirectory          # folder usługi = folder konfiguracji
-nssm get $svc AppEnvironmentExtra   # obecne zmienne usługi (pewnie ASPNETCORE_ENVIRONMENT=Development)
+nssm get $svc AppDirectory
 $dir = '<AppDirectory z wyniku wyżej>'
+cd <folder-paczki>
 
-# 1. Kopia obecnej konfiguracji poza folderem usługi (zawiera sekrety: tylko dla administratorów)
-$backup = "$env:ProgramData\NexoSferaApi\config-backup-$(Get-Date -Format yyyyMMdd-HHmmss)"
-New-Item -ItemType Directory $backup | Out-Null
-Copy-Item "$dir\appsettings*.json" $backup
+# 1. Próba: nic nie zapisuje, wypisuje klucze, które się zmienią (changed), znikną (lost) albo dojdą (added)
+powershell -ExecutionPolicy Bypass -File .\migrate-config.ps1 -ServiceName $svc -WhatIf
+#    O każdym kluczu z listy zdecyduj: zostaje nowa wartość z repo albo trzymasz starą zmienną usługi (Sekcja__Klucz=wartość).
+#    Przełączniki ryzyka są w repo wyłączone, dziś na hoście włączone; zostawia je włączone tylko decyzja właściciela.
+#    Powtórz próbę z wybranymi zmiennymi, aż na liście zostanie tylko to, co ma się zmienić, np.:
+powershell -ExecutionPolicy Bypass -File .\migrate-config.ps1 -ServiceName $svc -NewEnvironment "DocumentRemoval__Enabled=true" -WhatIf
 
-# 2. Sekrety: Sfera i ApiKeys 1:1 z obecnego appsettings.json do appsettings.Secrets.json
-$cfg = Get-Content "$dir\appsettings.json" -Raw | ConvertFrom-Json
-[ordered]@{ Sfera = $cfg.Sfera; ApiKeys = $cfg.ApiKeys } | ConvertTo-Json -Depth 10 |
-    Set-Content "$dir\appsettings.Secrets.json" -Encoding UTF8
-$new = Get-Content "$dir\appsettings.Secrets.json" -Raw | ConvertFrom-Json
-Compare-Object ($cfg.Sfera, $cfg.ApiKeys | ConvertTo-Json -Depth 10 -Compress) ($new.Sfera, $new.ApiKeys | ConvertTo-Json -Depth 10 -Compress)   # brak wyniku = przeniesione 1:1
-#    Sekcje spoza repo i sekretów: wynik musi być pusty, inaczej zgłoś je przed deployem (repo musi je przejąć)
-$cfg.PSObject.Properties.Name | Where-Object { $_ -notin 'Logging','AllowedHosts','Kestrel','Diagnostics','Settings',
-    'Swagger','DocumentRemoval','Ksef','Inventory','Sfera','ApiKeys' }
+# 2. Właściwe uruchomienie: to samo polecenie bez -WhatIf. Kopia trafia do %ProgramData%\NexoSferaApi\config-backup-<data>
+#    (tylko administratorzy i SYSTEM), sekrety do $dir\appsettings.Secrets.json (do tego konto usługi).
+powershell -ExecutionPolicy Bypass -File .\migrate-config.ps1 -ServiceName $svc   # plus -NewEnvironment z kroku 1
 
-# 3. Środowisko Production dla usługi. AppEnvironmentExtra zastępuje całą listę: jeśli krok 0 pokazał inne
-#    zmienne niż ASPNETCORE_ENVIRONMENT, podaj je w tym samym poleceniu (NAZWA=wartość, oddzielone spacją).
-#    Przełączniki ryzyka są w repo wyłączone; dziś na hoście są włączone. Każdy, który ma zostać włączony
-#    (decyzja właściciela), dopisz tutaj, np. `Swagger__Enabled=true Settings__ConnectionWriteEnabled=true
-#    DocumentRemoval__Enabled=true`. Zapis połączenia działa wtedy tylko kluczem z "IsAdmin": true w sekrecie.
-nssm set $svc AppEnvironmentExtra ASPNETCORE_ENVIRONMENT=Production
+# 3. Zatrzymaj usługę i ustaw środowisko. AppEnvironmentExtra zastępuje całą listę: podaj też zmienne z kroku 1 i te, które
+#    skrypt kazał powtórzyć (NAZWA=wartość, oddzielone spacją).
+nssm stop $svc
+nssm set $svc AppEnvironmentExtra ASPNETCORE_ENVIRONMENT=Production   # plus zmienne z kroku 1
 
-# 4. Plik Development tylko dla lokalnego developmentu: z hosta usuń
+# 4. Plik Development tylko dla lokalnego developmentu: z hosta usuń (kopia jest z kroku 2)
 Remove-Item "$dir\appsettings.Development.json"
 
-# 5. Deploy nowej wersji (paczka z build-release.ps1); appsettings.json z repo zastępuje hostowy
-nssm stop $svc
-robocopy <folder-paczki> $dir /E /XF appsettings.Secrets.json
+# 5. Deploy nowej wersji; appsettings.json z repo zastępuje hostowy
+robocopy . $dir /E /XF appsettings.Secrets.json
 nssm start $svc
 ```
 
+`Settings__ConnectionWriteEnabled=true` działa tylko z kluczem, który ma `"IsAdmin": true` w `appsettings.Secrets.json`.
+Skrypt nie widzi ustawień z `AppParameters` usługi (ostrzega) ani zmiennych użytkownika konta usługi.
+
 6. Sprawdzenie:
    - log startu: `Configuration: {"Environment":"Production","Files":["appsettings.json","appsettings.Secrets.json"],…}`
-     i brak ostrzeżenia o `appsettings.Production.json`;
+     i brak ostrzeżeń o konfiguracji;
    - `Invoke-RestMethod http://localhost:5000/api/settings/info -Headers @{ Authorization = "Bearer <klucz>" } | ConvertTo-Json -Depth 6`:
      `configuration.environment = Production`, `secretsFileFound = true`, `flags` jak w `src/appsettings.json` plus
      przełączniki włączone w kroku 3,
      `lists."Inventory:LotSwapDatabases" = ["Nexo_DMservice"]`, `logLevels`;
    - `GET /api/health/sfera` połączona, WolfFire synchronizuje.
-7. Kopię z kroku 1 usuń po kilku dniach poprawnej pracy (zawiera sekrety).
+7. Kopię z kroku 2 usuń po kilku dniach poprawnej pracy (zawiera sekrety).
 
 Gdy usługa działa z checkoutu repo (`AppDirectory` w `src` albo `src\bin\…`), kroki 1–2 zrób przed `git pull`: git
-nadpisze ignorowany dotąd `src\appsettings.json` wersją z repo. `appsettings.Secrets.json` połóż w `src` (build kopiuje
-go do `bin`), a zamiast usuwać `src\appsettings.Development.json` przywróć wersję z repo
-(`git checkout -- src/appsettings.Development.json`) — w `Production` i tak nie jest wczytywany.
+nadpisze ignorowany dotąd `src\appsettings.json` wersją z repo. Skrypt uruchom z osobnego checkoutu nowej wersji
+(`git fetch`, `git worktree add ..\bridge-new origin/main`, potem `..\bridge-new\scripts\migrate-config.ps1`).
+`appsettings.Secrets.json` ma leżeć w `src` (build kopiuje go do `bin`), a zamiast usuwać
+`src\appsettings.Development.json` przywróć wersję z repo (`git checkout -- src/appsettings.Development.json`) — w
+`Production` i tak nie jest wczytywany.
 
-Wycofanie: `nssm stop`, przywróć poprzednie pliki usługi i oba pliki z kopii z kroku 1, `nssm set $svc
-AppEnvironmentExtra ASPNETCORE_ENVIRONMENT=Development`, `nssm start` (stara wersja nie czyta `appsettings.Secrets.json`).
+Wycofanie: `nssm stop`, przywróć poprzednie pliki usługi i oba pliki z kopii z kroku 2, `nssm set $svc
+AppEnvironmentExtra ASPNETCORE_ENVIRONMENT=Development` (plus pozostałe zmienne usługi), `nssm start` (stara wersja nie
+czyta `appsettings.Secrets.json`).
 
 ### Przydatne warianty
 
@@ -237,6 +243,7 @@ dotnet build src\NexoSferaApi.csproj -p:NexoSdkPath="C:\Program Files (x86)\InsE
 
 # Tryb Development nie włącza diagnostyki automatycznie. Aby udostępnić endpointy debug/* i diagnostics,
 # jawnie ustaw Diagnostics:Enabled=true; endpointy zmieniające stan wymagają też Diagnostics:WriteEnabled=true.
+# Bez src\appsettings.Secrets.json dodaj $env:AllowStartWithoutSecrets="true".
 $env:ASPNETCORE_ENVIRONMENT="Development"; dotnet run --project src\NexoSferaApi.csproj
 ```
 

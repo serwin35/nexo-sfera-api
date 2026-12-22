@@ -29,7 +29,9 @@ operator, warehouse, branch) from the API key claims on every request. Treat the
   (`HostSettings.UpdateSecretsSection`) and needs a bridge-admin key (`[AdminKey]`, `IsAdmin`). An endpoint that
   changes the bridge's own configuration or credentials gets `[AdminKey]` too.
 - Switches that open something to every API key (`Settings:ConnectionWriteEnabled`, `Swagger:Enabled`,
-  `DocumentRemoval:Enabled`, `Diagnostics:*`) ship `false` in `src/appsettings.json`; the host turns them on. The configuration summary (`HostSettings.Describe`, `GET /api/settings/info`,
+  `DocumentRemoval:Enabled`, `Diagnostics:*`) ship `false` in `src/appsettings.json`; the host turns them on. A new
+  switch goes into `HostSettings.FeatureFlags` and, as `false`, into `src/appsettings.Development.json`. No tracked file
+  sets `AllowStartWithoutSecrets` (start without API keys, Development only). The configuration summary (`HostSettings.Describe`, `GET /api/settings/info`,
   startup log) carries booleans, names and lists only.
 
 ## Writes

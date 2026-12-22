@@ -148,12 +148,104 @@ public sealed class HostSettingsTests : IDisposable
         Assert.Empty(HostSettings.MissingSecrets(configuration));
     }
 
-    [Theory]
-    [InlineData("Development")]
-    [InlineData("Testing")]
-    public void DevelopmentAndTestsStartWithoutTheSecretsFile(string environmentName)
+    [Fact]
+    public void TheHttpContractTestsStartWithoutTheSecretsFile()
     {
-        Assert.Null(HostSettings.StartupRefusal(Configuration(new()), HostEnvironment(environmentName)));
+        Assert.Null(HostSettings.StartupRefusal(Configuration(new()), HostEnvironment("Testing")));
+    }
+
+    /// <summary>A host left on Development after the deploy must not start with no key and the old switches on.</summary>
+    [Fact]
+    public void ADevelopmentHostWithoutSecretsDoesNotStart()
+    {
+        var refusal = HostSettings.StartupRefusal(
+            Configuration(new() { ["Swagger:Enabled"] = "true" }), HostEnvironment("Development"));
+
+        Assert.NotNull(refusal);
+        Assert.Contains($"{Path.Combine(_folder, HostSettings.SecretsFileName)} does not exist", refusal);
+        Assert.Contains("ASPNETCORE_ENVIRONMENT=Production", refusal);
+        Assert.Contains("AllowStartWithoutSecrets=true", refusal);
+    }
+
+    [Theory]
+    [InlineData("Development", true)]
+    [InlineData("Production", false)]
+    public void OnlyDevelopmentMayOptInToStartingWithoutSecrets(string environmentName, bool starts)
+    {
+        var configuration = Configuration(new() { [HostSettings.AllowStartWithoutSecretsKey] = "true" });
+
+        Assert.Equal(starts, HostSettings.StartupRefusal(configuration, HostEnvironment(environmentName)) == null);
+    }
+
+    [Theory]
+    [InlineData("Swagger:Enabled", "1")]
+    [InlineData("Inventory:LotSwapEnabled", "")]
+    [InlineData("Sfera:UseWindowsAuth", "yes")]
+    [InlineData("ApiKeys:Keys:0:IsActive", "1")]
+    [InlineData("ApiKeys:Keys:0:IsAdmin", "tak")]
+    [InlineData("AllowStartWithoutSecrets", "1")]
+    public void ASwitchThatIsNeitherTrueNorFalseIsNamedInTheRefusal(string key, string value)
+    {
+        WriteJson(HostSettings.SecretsFileName, new JsonObject());
+        var values = new Dictionary<string, string?>
+        {
+            ["Sfera:Server"] = ".\\NEXO",
+            ["Sfera:Database"] = "Nexo_Test",
+            ["ApiKeys:Keys:0:Key"] = SecretValue,
+            [key] = value,
+        };
+
+        foreach (var environment in new[] { "Production", "Development" })
+        {
+            var refusal = HostSettings.StartupRefusal(Configuration(values), HostEnvironment(environment));
+
+            Assert.NotNull(refusal);
+            Assert.Contains($"{key} must be true or false", refusal);
+            Assert.DoesNotContain(SecretValue, refusal);
+        }
+    }
+
+    // ---- API_KEY and the other short environment variables ----
+
+    [Fact]
+    public void TheKeyOfTheEnvironmentVariableIsNeverAnAdmin()
+    {
+        WriteJson(HostSettings.SecretsFileName, JsonNode.Parse("""
+            { "ApiKeys": { "Keys": [ { "Key": "file-admin", "IsAdmin": true }, { "Key": "second", "IsAdmin": true } ] } }
+            """)!);
+        using var configuration = new ConfigurationManager();
+        configuration.SetBasePath(_folder);
+        HostSettings.AddSecretsFile(configuration, reloadOnChange: false);
+
+        HostSettings.MapEnvironmentVariables(configuration, name => name == "API_KEY" ? "from-environment" : null);
+
+        Assert.Equal("from-environment", configuration["ApiKeys:Keys:0:Key"]);
+        Assert.False(configuration.GetValue<bool>("ApiKeys:Keys:0:IsAdmin"));
+        Assert.True(configuration.GetValue<bool>("ApiKeys:Keys:1:IsAdmin"));
+    }
+
+    [Fact]
+    public void WithoutTheEnvironmentVariableAnAdminKeyOfTheFileStaysOne()
+    {
+        using var configuration = new ConfigurationManager();
+        configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ApiKeys:Keys:0:Key"] = "file-admin",
+            ["ApiKeys:Keys:0:IsAdmin"] = "true",
+        });
+
+        HostSettings.MapEnvironmentVariables(configuration, name => name switch
+        {
+            "API_KEY" => "",
+            "API_PORT" => "5050",
+            "SFERA_SERVER" => "server",
+            _ => null,
+        });
+
+        Assert.Equal("file-admin", configuration["ApiKeys:Keys:0:Key"]);
+        Assert.True(configuration.GetValue<bool>("ApiKeys:Keys:0:IsAdmin"));
+        Assert.Equal("http://0.0.0.0:5050", configuration["Kestrel:Endpoints:Http:Url"]);
+        Assert.Equal("server", configuration["Sfera:Server"]);
     }
 
     // ---- Summary: booleans, lists, names; no secret ----
@@ -196,24 +288,55 @@ public sealed class HostSettingsTests : IDisposable
     [Fact]
     public void AnEnvironmentFileOnAProductionHostIsWarnedAbout()
     {
-        var production = new ConfigurationSummary
-        {
-            Environment = "Production",
-            Files = new[] { "appsettings.json", "appsettings.Production.json", HostSettings.SecretsFileName },
-        };
-        var development = new ConfigurationSummary
-        {
-            Environment = "Development",
-            Files = new[] { "appsettings.json", "appsettings.Development.json" },
-        };
+        WriteJson("appsettings.json", new JsonObject());
+        WriteJson(HostSettings.SecretsFileName, new JsonObject());
+        Assert.Empty(Warnings("Production"));
 
-        Assert.Contains("appsettings.Production.json", Assert.Single(HostSettings.StartupWarnings(production)));
-        Assert.Empty(HostSettings.StartupWarnings(development));
-        Assert.Empty(HostSettings.StartupWarnings(new ConfigurationSummary
-        {
-            Environment = "Production",
-            Files = new[] { "appsettings.json", HostSettings.SecretsFileName },
-        }));
+        WriteJson("appsettings.Production.json", new JsonObject());
+
+        Assert.Contains("appsettings.Production.json", Assert.Single(Warnings("Production")));
+    }
+
+    /// <summary>A host with its secrets file but still on Development keeps the switches of its old Development file.</summary>
+    [Fact]
+    public void RunningAsDevelopmentIsWarnedAbout()
+    {
+        WriteJson(HostSettings.SecretsFileName, new JsonObject());
+        WriteJson("appsettings.Development.json", new JsonObject());
+
+        var warning = Assert.Single(Warnings("Development"));
+
+        Assert.Contains("appsettings.Development.json", warning);
+        Assert.Contains("ASPNETCORE_ENVIRONMENT=Production", warning);
+        Assert.Empty(Warnings("Testing"));
+    }
+
+    [Fact]
+    public void OtherSectionsInTheSecretsFileAreWarnedAbout()
+    {
+        WriteJson("appsettings.json", new JsonObject { ["Logging"] = new JsonObject { ["X"] = "y" } });
+        WriteJson(HostSettings.SecretsFileName, JsonNode.Parse($$"""
+            {
+              "sfera": { "Server": "s" }, "ApiKeys": { "Keys": [] },
+              "Swagger": { "Enabled": true }, "Kestrel": { "Token": "{{SecretValue}}" }
+            }
+            """)!);
+
+        var warning = Assert.Single(Warnings("Production"));
+
+        Assert.Contains(HostSettings.SecretsFileName, warning);
+        Assert.Contains("Kestrel, Swagger", warning);
+        Assert.DoesNotContain("Logging", warning);
+        Assert.DoesNotContain(SecretValue, warning);
+    }
+
+    private IReadOnlyList<string> Warnings(string environmentName)
+    {
+        var builder = new ConfigurationBuilder().SetBasePath(_folder)
+            .AddJsonFile("appsettings.json", optional: true)
+            .AddJsonFile($"appsettings.{environmentName}.json", optional: true);
+        HostSettings.AddSecretsFile(builder, reloadOnChange: false);
+        return HostSettings.StartupWarnings(builder.Build(), HostEnvironment(environmentName));
     }
 
     // ---- PUT /api/settings/connection writes the secrets file ----
@@ -322,6 +445,9 @@ public sealed class HostSettingsTests : IDisposable
         {
             Assert.False(json.ContainsKey(section), $"{file} holds {section}: secrets go to {HostSettings.SecretsFileName}");
         }
+
+        // The opt-in is typed by the developer; a tracked file would give it to every host.
+        Assert.False(json.ContainsKey(HostSettings.AllowStartWithoutSecretsKey));
     }
 
     [Fact]
@@ -331,14 +457,9 @@ public sealed class HostSettingsTests : IDisposable
             .AddJsonFile(Path.Combine(SourceRoot(), "appsettings.Development.json"), optional: false)
             .Build();
 
-        foreach (var flag in new[]
-        {
-            "Diagnostics:Enabled", "Diagnostics:WriteEnabled", "Settings:ConnectionWriteEnabled", "Swagger:Enabled",
-            "DocumentRemoval:Enabled", "Ksef:InboxLinkEnabled",
-        })
-        {
-            Assert.Equal("False", configuration[flag], StringComparer.OrdinalIgnoreCase);
-        }
+        // Every switch there is (ApiSecurityTests checks that FeatureFlags has them all), so a new one cannot be missed.
+        Assert.All(HostSettings.FeatureFlags,
+            flag => Assert.Equal("False", configuration[flag], StringComparer.OrdinalIgnoreCase));
     }
 
     [Fact]
@@ -385,6 +506,24 @@ public sealed class HostSettingsTests : IDisposable
         Assert.DoesNotContain(lines, line => line.TrimStart('/').EndsWith("appsettings.json", StringComparison.OrdinalIgnoreCase)
             && !line.Contains("Secrets", StringComparison.Ordinal));
     }
+
+    // ---- scripts/migrate-config.ps1 (Windows only, not run here) ----
+
+    /// <summary>The script computes the configuration as the bridge does, so both know the same variables.</summary>
+    [Fact]
+    public void TheMigrationScriptMapsTheSameEnvironmentVariables()
+    {
+        var script = MigrationScript();
+
+        Assert.All(HostSettings.EnvironmentVariables,
+            mapping => Assert.Matches($"'{mapping.Key}'\\s+= '{mapping.Value}'", script));
+    }
+
+    /// <summary>Windows PowerShell 5.1 reads a script without a BOM in the ANSI code page.</summary>
+    [Fact]
+    public void TheMigrationScriptIsPlainAscii() => Assert.All(MigrationScript(), character => Assert.True(character < 128));
+
+    private static string MigrationScript() => File.ReadAllText(Path.Combine(SourceRoot(), "..", "scripts", "migrate-config.ps1"));
 
     // ---- Helpers ----
 

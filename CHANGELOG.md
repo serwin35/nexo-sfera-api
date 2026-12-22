@@ -18,9 +18,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Git-ignored, never in a publish output or release (csproj `CopyToPublishDirectory="Never"`), shape in
   `src/appsettings.Secrets.template.json`. Loaded after `appsettings.json` and `appsettings.{Environment}.json`;
   environment variables and the command line still override it. The SDK sync before the host reads it too.
-- Outside Development and Testing the bridge does not start without that file or without `Sfera:Server`,
-  `Sfera:Database`, an active `ApiKeys:Keys` entry (and `Sfera:SqlLogin`/`SqlPassword` without Windows authentication).
-  The critical log line names the file's path and the missing keys, never a value. Exit code 1.
+- The bridge does not start without that file or without `Sfera:Server`, `Sfera:Database`, an active `ApiKeys:Keys`
+  entry (and `Sfera:SqlLogin`/`SqlPassword` without Windows authentication). The critical log line names the file's path
+  and the missing keys, never a value. Exit code 1. Development is no exception, so a host left on it cannot run with no
+  key and its old switches on; local work without secrets opts in with `AllowStartWithoutSecrets=true`.
+- A switch that is neither `true` nor `false` (`Swagger__Enabled=1`) stops the start with the name of the key instead of a
+  stack trace. The startup log warns when the bridge runs as Development and when `appsettings.Secrets.json` holds
+  sections other than `Sfera` and `ApiKeys`.
+- `API_KEY` replaces the first entry of `ApiKeys:Keys` and is never an admin, also when that entry has `IsAdmin`.
+- `scripts/migrate-config.ps1` (also in the release package) moves the secrets of an existing host: effective
+  configuration in the bridge's own order, UTF-8, backup and secrets file closed to ordinary users, names of the keys that
+  will differ after the deploy, `-WhatIf`.
+- `appsettings.Development.json` turns `Inventory:LotSwapEnabled` off as well.
 - `appsettings.Development.json` is for local development only and never published; production runs as `Production`.
   One-time steps on the host: README "Wdrożenie na hoście".
 - `GET /api/settings/info` adds `configuration`: environment, the configuration files in use (in load order), every
