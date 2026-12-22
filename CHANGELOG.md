@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security (2026-12-22) - cost corrections and lot swaps only for a key of the whole company (COD-5329)
+- `POST /api/inventory/cost-correction` never looked at the API key's branches: a key limited to some of them read the
+  numbers and amounts of every branch's documents (`documentNumber` since #138) and, with `apply`, changed their
+  warehouse cost. The dry run and the save now need a key without branches or one granted every unit Nexo lists
+  (`RequestBranch.CoversCompany`, as `POST /api/payments/bank/{id}/settlements`). Another key gets 403 naming the
+  branches it lacks, before the request is checked and before anything is calculated. When the units cannot be read, a
+  key with branches gets 403 too, without the exception's text.
+- `POST /api/inventory/lot-swap` and `POST /api/inventory/lot-swap/returned-reissue` follow the same rule: they move the
+  issue of any branch's document to any branch's delivery and take KK corrections out, and answer with the return's
+  document number, KK numbers and document ids.
+- A key without branches works as before, with no extra query. A branch added in Nexo and not granted makes a key
+  limited: add it to the key's `AllowedBranches`.
 ### Fixed (2026-12-22) - stock, reserved and available counted once (COD-5215)
 **Contract change** in `GET /api/warehouses/stock/{symbol}`, `GET /api/inventory/stock` (and `stock/low`),
 `GET /api/inventory/stock/product/{id}`, `GET /api/inventory/summary` and `GET /api/inventory/valuation`.
