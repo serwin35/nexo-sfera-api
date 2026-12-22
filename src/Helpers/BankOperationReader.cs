@@ -149,6 +149,7 @@ public static class BankOperationReader
             Date = o.Data,
             EffectiveDate = o.DataEfektywna,
             Amount = o.Kwota,
+            VatAmount = o.KwotaVAT,
             Currency = o.Waluta == null ? null : o.Waluta.Symbol,
             ContractorId = o.Kontrahent == null ? (int?)null : o.Kontrahent.Id,
             // An imported operation without a contractor keeps the name from the statement.
@@ -182,6 +183,7 @@ public static class BankOperationReader
             ContractorName = row.ContractorName,
             ContractorNIP = string.IsNullOrEmpty(row.ContractorNIP) ? null : row.ContractorNIP,
             Amount = row.Amount,
+            VatAmount = row.VatAmount,
             Currency = row.Currency,
             BankAccountId = row.AccountId,
             BankAccountSymbol = row.AccountName,
@@ -263,6 +265,7 @@ public static class BankOperationReader
         public DateTime Date { get; set; }
         public DateTime? EffectiveDate { get; set; }
         public decimal Amount { get; set; }
+        public decimal? VatAmount { get; set; }
         public string? Currency { get; set; }
         public int? ContractorId { get; set; }
         public string? ContractorName { get; set; }

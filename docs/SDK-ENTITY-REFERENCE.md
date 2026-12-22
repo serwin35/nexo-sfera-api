@@ -161,7 +161,8 @@ on `RachunekBankowy`: `NumerRachunku`, `NazwaBanku`, `Glowny`.
 ## Finance documents (KP/KW/BP/BW) and settling
 `PrzeplywFinansowy` (base of `OperacjaKasowa`/`OperacjaBankowa`): `Kwota`, `Wplyw` (direction), `Tytul`, `Data`.
 `OperacjaKasowa`: `Stanowisko`, `Podmiot` (`PodmiotHistoria`; set with `IOperacjaKasowa.UstawPodmiot(Podmiot)`), `Opis`,
-`Rodzaj`, `Osoba`. `OperacjaBankowa`: `Rachunek`, `Kontrahent`, `RodzajOperacji`, `DataEfektywna`.
+`Rodzaj`, `Osoba`. `OperacjaBankowa`: `Rachunek`, `Kontrahent`, `RodzajOperacji`, `DataEfektywna`, `KwotaVAT` (split
+payment only: `JestPodzielonaPlatnoscia()`, `RodzajOperacji.TypOperacjiBankowej` 6 or 7), `OperacjaBankowaNaKwoteVAT`.
 Settling (SDK sample "Dodawanie dokumentów finansowych"): `bp.Rozrachunek.Rozlicz(naleznosc, kwota)` before `Zapisz()`;
 `IOperacjaKasowa/IOperacjaBankowa.Rozrachunek` is `IRozrachunek : IRozliczenie` (`Rozlicz(Rozrachunek, decimal)`,
 `Rozlicz(PozycjaHarmonogramuRozrachunku, decimal)`), `Rozrachunkowa` (whether the operation creates a settlement).

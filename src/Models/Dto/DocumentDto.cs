@@ -565,7 +565,7 @@ public class DocumentCapabilitiesDto
     /// </summary>
     public IReadOnlyList<string> BankSettlement { get; set; } = Array.Empty<string>();
 
-    /// <summary>Optional request fields of <see cref="BankSettlement"/>: <c>allowUnsettledRemainder</c>.</summary>
+    /// <summary>Optional request fields of <see cref="BankSettlement"/>: <c>allowUnsettledRemainder</c>, <c>vatAmount</c>.</summary>
     public IReadOnlyList<string> BankSettlementOptions { get; set; } = Array.Empty<string>();
 
     /// <summary>

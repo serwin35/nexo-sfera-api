@@ -141,8 +141,8 @@ public class StockValidationHelper
     }
 
     /// <summary>
-    /// Gets available stock quantity for a product in a specific warehouse.
-    /// Returns IloscDostepna (available quantity, excluding reservations).
+    /// Gets the physical stock of a product in a specific warehouse.
+    /// Returns IloscDostepna: goods in the warehouse, reserved or not. Nexo enforces the reservations on save.
     /// </summary>
     public decimal GetAvailableStock(dynamic product, string? warehouseSymbol)
     {
@@ -178,57 +178,11 @@ public class StockValidationHelper
                     continue;
             }
 
-            // IloscDostepna = actual available quantity (excluding reservations)
+            // IloscDostepna = physical stock, reserved goods included
             totalAvailable += DynamicPropertyHelper.GetDecimal(stan, "IloscDostepna");
         }
 
         return totalAvailable;
-    }
-
-    /// <summary>
-    /// Gets total stock quantity for a product in a specific warehouse.
-    /// Returns total stock (including reservations).
-    /// </summary>
-    public decimal GetTotalStock(dynamic product, string? warehouseSymbol)
-    {
-        if (product == null) return 0;
-
-        int? warehouseId = null;
-        if (!string.IsNullOrEmpty(warehouseSymbol))
-        {
-            var magazynyManager = _sferaService.GetManager("Magazyny");
-            if (magazynyManager != null)
-            {
-                foreach (var m in magazynyManager.Dane.Wszystkie())
-                {
-                    if (DynamicPropertyHelper.GetString(m, "Symbol") == warehouseSymbol)
-                    {
-                        warehouseId = DynamicPropertyHelper.GetId(m);
-                        break;
-                    }
-                }
-            }
-        }
-
-        var stany = DynamicPropertyHelper.GetCollection(product, "StanyMagazynowe");
-        decimal total = 0;
-
-        foreach (var stan in stany)
-        {
-            if (warehouseId.HasValue)
-            {
-                var magazynId = DynamicPropertyHelper.GetNullableInt(stan, "Magazyn_Id");
-                if (magazynId != warehouseId.Value)
-                    continue;
-            }
-
-            var iloscDostepna = DynamicPropertyHelper.GetDecimal(stan, "IloscDostepna");
-            var iloscZarezerwowana = DynamicPropertyHelper.GetDecimal(stan, "IloscZarezerwowanaIlosciowo");
-            var iloscZadysponowana = DynamicPropertyHelper.GetDecimal(stan, "IloscZadysponowana");
-            total += iloscDostepna + iloscZarezerwowana + iloscZadysponowana;
-        }
-
-        return total;
     }
 
     /// <summary>

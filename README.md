@@ -1579,6 +1579,18 @@ curl -X POST http://localhost:5000/api/payments/bank/bp \
   z `allowUnsettledRemainder: true` suma może być mniejsza, a reszta zostaje nierozliczona na operacji
   (`unsettledAmount` w odpowiedzi). Kwota ponad saldo dokumentu jest odrzucana zawsze. Inny rodzaj dokumentu jest
   odrzucany z nazwy.
+- `vatAmount`: kwota VAT podzielonej płatności, większa od 0 i mniejsza od `amount` (`OperacjaBankowa.KwotaVAT`).
+  - nexo robi z operacji podzieloną płatność, gdy to jest domyślny rodzaj wpłaty albo wypłaty kontrahenta, i wtedy
+    wymaga kwoty VAT. Żądanie bez `vatAmount` dostaje `400` z polem `"code": "vat_amount_required"`, w `dryRun` i w
+    zapisie. Klient sprawdza `code`, nie treść komunikatu.
+  - Przy BW nexo potrafi samo wstawić kwotę: mniejszą z dwóch, kwoty operacji i salda rachunku VAT. Most tej kwoty nie
+    przyjmuje, bo to nie jest VAT płaconych faktur.
+  - Przy operacji, która nie jest podzieloną płatnością, `vatAmount` → `400`.
+  - Kwotę zwracają `201`, `dryRun` i `GET /api/payments/bank` (także `/{id}`). Gdy nexo jej nie ma, pola nie ma.
+  - Przy zapisie nexo dodaje do podzielonej płatności dwa transfery na kwotę VAT, na rachunku operacji i na powiązanym
+    z nim rachunku VAT, chyba że parametry bankowości mają tworzenie tych operacji wyłączone. Tak samo dzieje się przy
+    operacji wpisanej w Subiekcie. Przy BW kwota transferów nie przekracza salda rachunku VAT, a przy saldzie 0 ich nie
+    ma. `dryRun` ich nie pokazuje.
 - `paymentDate` trafia do `Data` i `DataEfektywna`; data rozliczenia w nexo = późniejsza z dat powstania obu rozrachunków.
 - `title` jest ustawiany po rozliczeniach (nexo nadpisuje tytuł numerami rozliczonych dokumentów); bez `title` zostaje
   tytuł nexo.
@@ -1709,7 +1721,7 @@ curl -X POST http://localhost:5000/api/payments/settlements \
   `Zrealizuj`, `MoznaZapisac` (dryRun) i `Zapisz`; dla faktury z korektą `Rozlicz`.
 - Klient sprawdza `GET /api/documents/capabilities` → `bankOperationSettlement`, `documentSettlement`
   (`documentSettlementKinds`, `documentSettlementOptions`: `receivables`, `payables`) i `bankSettlementOptions`
-  (`allowUnsettledRemainder`).
+  (`allowUnsettledRemainder`, `vatAmount`).
 - `GET /api/finance/bank-accounts` zwraca rachunki firmy z `symbol` = nazwa rachunku (wartość dla `bankAccountSymbol`),
   numerem, walutą, bankiem, `isDefault` i `manualOperationsAllowed`; `ownOnly=false` dodaje rachunki kontrahentów.
 
@@ -1821,7 +1833,8 @@ każdej karty magazynu stan na **koniec** dnia `date`, policzony z ruchu magazyn
 - **Pierwsze użycie** (poza godzinami pracy, WolfFire i migrator stoją, jedno wywołanie naraz; 500 z limitu czasu =
   stop, bez ponawiania):
   1. dzisiejsza data, **cała lista** wobec `GET /api/inventory/stock?warehouseSymbol=MG&pageSize=20000&refresh=true`,
-     po `productId`; każda niewyjaśniona różnica = stop;
+     po `productId`; `stockQuantity` po obu stronach to stan fizyczny, więc rezerwacje i dyspozycje nie tłumaczą
+     różnicy; każda niewyjaśniona różnica = stop;
   2. jeden koniec roku, **cała lista** wobec eksportu raportu Nexo „Remanent na dzień” (MG, według symbolu, towary na
      magazynie, bez rezerwacji dostaw): ilość dokładnie, wartość do 0,01 zł na kartę (więcej = stop);
   3. dopiero potem pozostałe lata.
@@ -1865,6 +1878,11 @@ każdej karty magazynu stan na **koniec** dnia `date`, policzony z ruchu magazyn
   `Przelicz`) dla magazynu i zakresu dat; zwraca dokumenty, którym zmienił się koszt: `documentId`, `documentNumber`
   i `correction` z częściami `WartoscKosztu` w PLN (`goodsIssued`, `goodsReceived`, `packagingIssued`,
   `packagingReceived`, `services`, `additional`, `toRecognize`; plus podnosi koszt dokumentu). Zapis tylko z `apply`.
+- Wszystkie trzy, także bez `apply`, wymagają klucza całej firmy: bez oddziałów albo takiego, którego `DefaultBranch` +
+  `AllowedBranches` obejmują wszystkie jednostki z `GET /api/organization/branches`, jak przy rozliczaniu istniejącej
+  operacji bankowej. Oddziały mają wspólne dostawy i KK, więc te operacje zmieniają i pokazują dokumenty każdego
+  oddziału. Klucz z częścią oddziałów dostaje `403` z nazwą brakujących, zanim most cokolwiek policzy; `403` jest też,
+  gdy jednostek nie da się odczytać. Nowy oddział w Nexo trzeba dopisać do `AllowedBranches` klucza.
 - Zapis (`apply: true`) wszystkich trzech: tylko z `Inventory:LotSwapEnabled=true` i tylko na bazach z listy
   `Inventory:LotSwapDatabases` (domyślnie pusta, czyli wszędzie tylko symulacja; najpierw kopia bazy). Każdy zapis
   w logu mostu (`LOT SWAP`, `RETURNED REISSUE`, `COST CORRECTION`).

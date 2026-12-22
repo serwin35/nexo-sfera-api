@@ -125,6 +125,31 @@ public sealed class BankSettlementRulesTests
     }
 
     [Fact]
+    public void AVatAmountIsAPartOfThePayment()
+    {
+        var request = Settling(100m, (12, 100m));
+        request.VatAmount = 18.70m;
+
+        Assert.Empty(BankSettlementRules.CheckRequest(request, income: true));
+        Assert.Empty(BankSettlementRules.CheckRequest(request, income: false));
+    }
+
+    [Theory]
+    [InlineData("0", "vatAmount: must be greater than 0.")]
+    [InlineData("-0.01", "vatAmount: must be greater than 0.")]
+    [InlineData("18.705", "vatAmount: at most 2 decimal places.")]
+    [InlineData("100", "vatAmount: must be less than the payment amount 100.00.")]
+    [InlineData("100.01", "vatAmount: must be less than the payment amount 100.00.")]
+    public void AnyOtherVatAmountIsRefused(string vatAmount, string refusal)
+    {
+        var request = Settling(100m, (12, 100m));
+        request.VatAmount = decimal.Parse(vatAmount, System.Globalization.CultureInfo.InvariantCulture);
+
+        Assert.Equal(new[] { refusal }, BankSettlementRules.CheckRequest(request, income: true));
+        Assert.Equal(new[] { refusal }, BankSettlementRules.CheckRequest(request, income: false));
+    }
+
+    [Fact]
     public void ADocumentListedTwiceIsRefused()
     {
         var errors = BankSettlementRules.CheckRequest(Settling(100m, (12, 60m), (12, 40m)), income: false);
@@ -211,6 +236,7 @@ public sealed class BankSettlementRulesTests
             AllowUnsettledRemainder = true,
             ExternalReference = "ILUO-1",
             DryRun = true,
+            VatAmount = 1.87m,
         };
 
         Assert.Equal(
@@ -220,6 +246,7 @@ public sealed class BankSettlementRulesTests
                 "allowUnsettledRemainder: BP and BW only.",
                 "externalReference: BP and BW only.",
                 "dryRun: BP and BW only.",
+                "vatAmount: BP and BW only.",
             },
             BankSettlementRules.CheckCashRequest(request));
     }

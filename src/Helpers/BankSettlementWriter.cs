@@ -40,6 +40,16 @@ namespace NexoSferaApi.Helpers;
 /// which Nexo skips for a payment form of a bank payment type; the writer refuses when the settlement's payer is not
 /// the contractor afterwards.
 /// </para>
+/// <para>
+/// Split payment (<c>JestPodzielonaPlatnoscia</c>; IL of SDK 63.0.0.9652): setting <c>Kontrahent</c> gives the operation the
+/// contractor's default kind (<c>OperacjaBankowaBO.ZmienTypOperacji</c>), and <c>WalidujKwoteVAT</c> refuses a split payment
+/// whose <c>KwotaVAT</c> is not above 0, before <c>Zapisz()</c> already. A new one holds 0, or on a BW min(amount, balance of
+/// the VAT account) when that is positive (<c>AktualizujKwoteVAT</c>), so what Nexo put there is never taken for the
+/// payment's VAT (<see cref="SetVatAmount"/>). <c>Zapisz()</c> then also creates two linked transfers between the account
+/// and its VAT account (<c>UtworzPowiazanaOperacjeBankowaNaKwoteVATJesliTrzeba</c>), unless the company's bank parameters
+/// turn them off (<c>TworzOperacjeBankowaNaWartoscVATDlaPP</c>), as for an operation entered in Subiekt; the bridge
+/// leaves that to Nexo.
+/// </para>
 /// <para>Must run on the SDK thread.</para>
 /// </remarks>
 public static class BankSettlementWriter
@@ -56,6 +66,9 @@ public static class BankSettlementWriter
         public bool DryRun { get; init; }
         public string Message { get; init; } = string.Empty;
         public List<string> Errors { get; } = new();
+
+        /// <summary>A refusal's stable code (<see cref="BankSettlementRules.VatAmountRequired"/>), when it has one.</summary>
+        public string? Code { get; init; }
 
         /// <summary>The saved operation.</summary>
         public int? OperationId { get; init; }
@@ -165,6 +178,10 @@ public static class BankSettlementWriter
             errors.Add($"currency: the bank account is in {currency ?? "an unknown currency"}, the request says {request.Currency}.");
         }
 
+        // After the contractor, the amount and the date, which Nexo derives the kind and its own VAT amount from; before the
+        // settlements, which split the operation's VAT amount over the documents.
+        var code = SetVatAmount(dane, request.VatAmount, errors);
+
         var settled = new List<(int DocumentId, decimal Amount, decimal? RemainingAfter)>();
         IRozrachunek? own = null;
         if (lines.Count > 0 && errors.Count == 0)
@@ -177,7 +194,7 @@ public static class BankSettlementWriter
 
         if (errors.Count > 0)
         {
-            return Refused(tag, errors);
+            return Refused(tag, errors, code);
         }
 
         if (request.DryRun)
@@ -230,6 +247,35 @@ public static class BankSettlementWriter
         var created = new Outcome { OperationId = dane.Id, Message = $"Bank operation {tag} created successfully" };
         created.NexoMessages.AddRange(notes);
         return created;
+    }
+
+    /// <summary>
+    /// Sets the request's VAT amount on a split payment. Adds an error, and returns the refusal's code when it has one, for
+    /// a split payment without it, whatever Nexo put there itself, and for a VAT amount on any other operation.
+    /// </summary>
+    public static string? SetVatAmount(OperacjaBankowa operation, decimal? vatAmount, List<string> errors)
+    {
+        var tag = BankSettlementRules.Tag(operation.Wplyw);
+        if (!operation.JestPodzielonaPlatnoscia())
+        {
+            if (vatAmount.HasValue)
+            {
+                errors.Add($"vatAmount: only for a split payment (podzielona płatność); Nexo does not make this {tag} one " +
+                           "(the contractor's default kind of bank operation decides).");
+            }
+
+            return null;
+        }
+
+        if (vatAmount == null)
+        {
+            errors.Add($"vatAmount: required, Nexo makes this {tag} a split payment (podzielona płatność); send the VAT part " +
+                       "of the amount.");
+            return BankSettlementRules.VatAmountRequired;
+        }
+
+        operation.KwotaVAT = vatAmount;
+        return null;
     }
 
     /// <summary>
@@ -692,6 +738,7 @@ public static class BankSettlementWriter
             ContractorName = contractor == null ? null : SdkMember.Text(() => contractor.NazwaSkrocona),
             ContractorNIP = contractor == null ? null : SdkMember.Text(() => contractor.NIP),
             Amount = dane.Kwota,
+            VatAmount = dane.KwotaVAT,
             Currency = SdkMember.Read(() => dane.Waluta?.Symbol, null),
             BankAccountId = account?.Id,
             BankAccountSymbol = account == null ? null : SdkMember.Text(() => account.Nazwa),
@@ -714,9 +761,9 @@ public static class BankSettlementWriter
         RemainingAmount = planned.RemainingAfter,
     };
 
-    private static Outcome Refused(string tag, List<string> errors)
+    private static Outcome Refused(string tag, List<string> errors, string? code = null)
     {
-        var refused = new Outcome { Message = $"The {tag} was not saved" };
+        var refused = new Outcome { Message = $"The {tag} was not saved", Code = code };
         refused.Errors.AddRange(errors);
         return refused;
     }

@@ -38,8 +38,8 @@ czeka na liczby z hosta; ten PR dodaje tylko odczyt (`GET /api/inventory/stock-a
   - Nexo nie sięgnie po późniejsze dostawy, a brak ląduje w `Braki` (`IBraki.PosiadaBraki`,
     `IBrakujacaPozycja.IloscBrakujaca`).
   - Czy `Zapisz()` wtedy odmawia, czy zapisuje dokument z brakiem: nie znalazłem w dokumentacji SDK.
-- **Na dzień D był, dziś brak** (np. rezerwacje ZK obniżają `IloscDostepna`). Kontrola mostu odrzuca FS/PA, choć
-  Nexo mógłby je wydać.
+- **Na dzień D był, dziś brak** (np. późniejsze wydania obniżyły `IloscDostepna`; rezerwacje jej nie zmieniają).
+  Kontrola mostu odrzuca FS/PA, choć Nexo mógłby je wydać.
 - **RW jest już inaczej.** `POST /api/warehouse-documents/rw` pomija dzisiejszą kontrolę dla dokumentu starszego niż
   7 dni („SDK will validate historical stock”) i zdaje się na `Zapisz()`. FS i PA sprawdzają zawsze stan dzisiejszy.
 
@@ -66,7 +66,8 @@ Wariant (b), czyli pominięcie kontroli i zdanie się na Nexo, odpada z dwóch p
 
 - Czy dzień liczy się włącznie: `IloscWolna(D 00:00)` czy `IloscWolna(D 23:59:59)`, czy dokładna `DataWprowadzenia`.
   `stock-at-date` zwraca obie wartości.
-- Czy `IloscWolna` odejmuje rezerwacje.
+- Czy `IloscWolna` odejmuje rezerwacje: rozstrzygnięte w IL SDK 63. Odejmuje rezerwacje dostaw i dyspozycje, a
+  rezerwacji ilościowych nie; te Nexo odejmuje od niej osobno przy wydaniu.
 - Znaczenie `zawszeDoliczPrzeterminowane` dla towarów z partiami.
 
 ## Do sprawdzenia na hoście (tylko odczyt)

@@ -802,8 +802,10 @@ public class DocumentsController : ControllerBase
     /// lists the payment endpoints (as paths) that settle documents (<c>settlements</c>, <c>externalReference</c>,
     /// <c>dryRun</c>); a bridge without the entry refuses settling or ignores those fields. <c>bankSettlementOptions</c>
     /// names their optional fields (<c>allowUnsettledRemainder</c>; a bridge without it refuses amounts that add up to less
-    /// than the payment). <c>bankOperationSettlement</c> lists the endpoint that settles an existing bank operation, and
-    /// <c>documentSettlement</c> the one that settles documents against each other (<c>documentSettlementKinds</c>);
+    /// than the payment; <c>vatAmount</c>, the VAT part of a split payment: a bridge without it ignores the field, and
+    /// Nexo refuses the payment or, on a BW, may make up the amount). <c>bankOperationSettlement</c> lists the endpoint
+    /// that settles an existing bank operation, and <c>documentSettlement</c> the one that settles documents against each
+    /// other (<c>documentSettlementKinds</c>);
     /// a bridge without them has no such endpoint (404). <c>documentSettlementOptions</c> names its optional fields
     /// (<c>receivables</c>, <c>payables</c>: one compensation of several documents; a bridge without them takes one pair
     /// only and refuses the request without <c>documentId</c>). <c>documentPaymentTerms</c> lists the document symbols
