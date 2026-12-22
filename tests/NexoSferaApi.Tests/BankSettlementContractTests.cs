@@ -90,7 +90,7 @@ public sealed class BankSettlementContractTests(NexoApiFactory factory) : IClass
         var data = document.RootElement.GetProperty("data");
 
         string[] List(string name) => data.GetProperty(name).EnumerateArray().Select(e => e.GetString()!).ToArray();
-        Assert.Equal(new[] { "allowUnsettledRemainder" }, List("bankSettlementOptions"));
+        Assert.Equal(new[] { "allowUnsettledRemainder", "vatAmount" }, List("bankSettlementOptions"));
         Assert.Equal(new[] { "/api/payments/bank/{id}/settlements" }, List("bankOperationSettlement"));
         Assert.Equal(new[] { "/api/payments/settlements" }, List("documentSettlement"));
         Assert.Equal(new[] { "compensation", "correction" }, List("documentSettlementKinds"));

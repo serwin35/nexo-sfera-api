@@ -52,7 +52,10 @@ public static class BankSettlementRules
     };
 
     /// <summary>Optional fields of <see cref="SupportedEndpoints"/>; capabilities → <c>bankSettlementOptions</c>.</summary>
-    public static readonly IReadOnlyList<string> SupportedOptions = new[] { "allowUnsettledRemainder" };
+    public static readonly IReadOnlyList<string> SupportedOptions = new[] { "allowUnsettledRemainder", "vatAmount" };
+
+    /// <summary>The refusal's <c>code</c> when a split payment comes without <c>vatAmount</c>. Clients act on it: do not change it.</summary>
+    public const string VatAmountRequired = "vat_amount_required";
 
     /// <summary>Capabilities → <c>bankOperationSettlement</c>.</summary>
     public static readonly IReadOnlyList<string> OperationSettlementEndpoints = new[] { "/api/payments/bank/{id}/settlements" };
@@ -154,6 +157,16 @@ public static class BankSettlementRules
         if (request.Amount <= 0) errors.Add("amount: must be greater than 0.");
         else if (!IsMoney(request.Amount)) errors.Add("amount: at most 2 decimal places.");
 
+        if (request.VatAmount is decimal vatAmount)
+        {
+            if (vatAmount <= 0) errors.Add("vatAmount: must be greater than 0.");
+            else if (!IsMoney(vatAmount)) errors.Add("vatAmount: at most 2 decimal places.");
+            else if (request.Amount > 0 && vatAmount >= request.Amount)
+            {
+                errors.Add($"vatAmount: must be less than the payment amount {Money(request.Amount)}.");
+            }
+        }
+
         CheckReference(request.ExternalReference, errors);
 
         var settlements = request.Settlements ?? new List<PaymentSettlementRequest>();
@@ -195,7 +208,8 @@ public static class BankSettlementRules
     }
 
     /// <summary>
-    /// The fields a KP or KW request may not carry: only BP and BW settle documents or take a reference or a dry run.
+    /// The fields a KP or KW request may not carry: only BP and BW settle documents or take a reference, a dry run or a
+    /// VAT amount.
     /// </summary>
     public static List<string> CheckCashRequest(CreatePaymentRequest request)
     {
@@ -210,6 +224,7 @@ public static class BankSettlementRules
         if (request.AllowUnsettledRemainder) errors.Add("allowUnsettledRemainder: BP and BW only.");
         if (request.ExternalReference != null) errors.Add("externalReference: BP and BW only.");
         if (request.DryRun) errors.Add("dryRun: BP and BW only.");
+        if (request.VatAmount.HasValue) errors.Add("vatAmount: BP and BW only.");
         return errors;
     }
 
