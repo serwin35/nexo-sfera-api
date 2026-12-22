@@ -141,17 +141,19 @@ public class WarehousesController : ControllerBase
                 foreach (var stan in stanyMagazynowe)
                 {
                     var magazyn = DynamicPropertyHelper.GetProperty(stan, "Magazyn");
+                    var figures = StockFigures.Read(stan);
                     stock.Add(new StockDto
                     {
                         ProductId = DynamicPropertyHelper.GetId(dane),
                         ProductSymbol = productSymbol,
                         WarehouseId = magazyn != null ? DynamicPropertyHelper.GetId(magazyn) : 0,
                         WarehouseSymbol = magazyn != null ? DynamicPropertyHelper.GetString(magazyn, "Symbol") : "",
-                        Quantity = DynamicPropertyHelper.GetDecimal(stan, "IloscDostepna") +
-                                   DynamicPropertyHelper.GetDecimal(stan, "IloscZarezerwowanaIlosciowo") +
-                                   DynamicPropertyHelper.GetDecimal(stan, "IloscZadysponowana"),
-                        Reserved = DynamicPropertyHelper.GetDecimal(stan, "IloscZarezerwowanaIlosciowo"),
-                        Available = DynamicPropertyHelper.GetDecimal(stan, "IloscDostepna")
+                        Quantity = figures.Physical,
+                        Reserved = figures.Reserved,
+                        Available = figures.Available,
+                        ReservedByQuantity = figures.ReservedByQuantity,
+                        ReservedForDeliveries = figures.ReservedForDeliveries,
+                        Allocated = figures.Allocated
                     });
                 }
 

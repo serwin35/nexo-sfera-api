@@ -203,10 +203,10 @@ Zanim użyjesz dat historycznych. Zasady każdego kroku:
 
 1. **Dziś, cała lista** wobec stanu bieżącego. `GET /api/inventory/stock-history?date=<dziś>&warehouse=MG` (domyślne
    `pageSize` 20000) i `GET /api/inventory/stock?warehouseSymbol=MG&pageSize=20000&refresh=true` (tam `stockQuantity`
-   = `IloscDostepna + IloscZarezerwowanaIlosciowo + IloscZadysponowana` ze `StanyMagazynowe`). Porównaj po `productId`
-   wszystkie karty; karta obecna tylko po jednej stronie ma mieć 0 po drugiej. **Każda niewyjaśniona różnica = stop**,
-   nie używać dat historycznych, zgłosić. Wyjaśnione mogą być tylko: rezerwacje dostaw karty
-   (`IloscZarezerwowanaDostawowo`, `stock` ich nie dodaje [unverified]), ruch z datą po dziś. Zapisz też `readAt`,
+   = `IloscDostepna` ze `StanyMagazynowe`, stan fizyczny razem z towarem zarezerwowanym). Porównaj po `productId`
+   wszystkie karty; karta obecna tylko po jednej stronie ma mieć 0 po drugiej. Ilości mają się zgadzać co do sztuki:
+   rezerwacje i dyspozycje nie są wyjaśnieniem różnicy, bo żadna strona ich nie odejmuje. **Każda niewyjaśniona różnica
+   = stop**, nie używać dat historycznych, zgłosić. Wyjaśniony może być tylko ruch z datą po dziś. Zapisz też `readAt`,
    `totals`, `warnings` i `cancelledDocumentMovements` (oczekiwane puste; wiersze z godziną,
    `receiptRowsWithTimeOfDay` / `issueRowsWithTimeOfDay`, rozstrzygają, czy daty ruchu niosą godzinę).
 2. **Jeden koniec roku, cała lista** wobec eksportu raportu Nexo „Remanent na dzień” (magazyn MG, według symbolu,
@@ -234,7 +234,6 @@ Zanim użyjesz dat historycznych. Zasady każdego kroku:
 - SQL generowany przez EF z SDK na tej bazie i jego czas; limit czasu polecenia (30 s przyjęte z ADO.NET, gdy SDK
   go nie ustawia).
 - Skala dzielenia `decimal` w SQL wobec raportu (różnice rzędu groszy na wartości).
-- Czy `StanyMagazynowe.IloscDostepna` pomniejsza rezerwacje dostaw.
 - Teza z briefu, że `IloscDostepna(D)` ogranicza datą tylko przychody.
 - Rozbicie: czy któraś dostawa albo wydanie ma dwie pozycje dokumentu (kontrola `breakdownAddsUp` to wychwyci), jakie
   dokładnie symbole mają dokumenty MM (oczekiwane MMW / MMP), czy przyjęcie MM ma `Zwrot` z pozycją MMP (z przeglądu
