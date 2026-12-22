@@ -30,7 +30,8 @@
     e.g. Swagger__Enabled=true,DocumentRemoval__Enabled=true. Used in the comparison only.
 
 .PARAMETER BackupRoot
-    Where the backup folder is created. Default: %ProgramData%\NexoSferaApi.
+    Where the backup folder is created. Default: %ProgramData%\NexoSferaApi. An existing folder must be owned by
+    Administrators or SYSTEM and must not be a link.
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\migrate-config.ps1 -ServiceName NexoSferaApi -WhatIf
@@ -132,6 +133,8 @@ function Add-EnvironmentLayer($Environment, $Into) {
         if ($value) {
             if ($mapping.Key -eq 'API_PORT') { $value = 'http://0.0.0.0:' + $value }
             $Into[$mapping.Value] = $value
+            # As HostSettings.MapEnvironmentVariables: this key is never an admin, whatever the entry it replaces says.
+            if ($mapping.Key -eq 'API_KEY') { $Into['ApiKeys:Keys:0:IsAdmin'] = $false }
         }
     }
 }
@@ -237,6 +240,7 @@ function Get-ServiceSid([string]$Account) {
 
 function New-BackupFolderSecurity {
     $security = New-Object Security.AccessControl.DirectorySecurity
+    $security.SetOwner($administratorsSid)
     $security.SetAccessRuleProtection($true, $false)
     $inherit = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
     foreach ($sid in @($systemSid, $administratorsSid)) {
@@ -247,6 +251,7 @@ function New-BackupFolderSecurity {
 
 function New-SecretsFileSecurity($ServiceSid) {
     $security = New-Object Security.AccessControl.FileSecurity
+    $security.SetOwner($administratorsSid)
     $security.SetAccessRuleProtection($true, $false)
     # Modify, not Read: PUT /api/settings/connection replaces the file.
     $security.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($ServiceSid, 'Modify', 'Allow')))
@@ -254,6 +259,26 @@ function New-SecretsFileSecurity($ServiceSid) {
         $security.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'Allow')))
     }
     return $security
+}
+
+# Whoever owns a folder can change its access, and a link leads somewhere else.
+function Assert-TrustedOwner([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "$Path is a link (reparse point)." }
+    $owner = $item.GetAccessControl([Security.AccessControl.AccessControlSections]::Owner).GetOwner([Security.Principal.SecurityIdentifier])
+    if (@($systemSid.Value, $administratorsSid.Value) -notcontains $owner.Value) {
+        throw "$Path is not owned by Administrators or SYSTEM."
+    }
+}
+
+# Reads back what is on the disk: no inherited access and nobody besides the given accounts.
+function Assert-RestrictedAccess([string]$Path, [string[]]$AllowedSids) {
+    Assert-TrustedOwner $Path
+    $security = (Get-Item -LiteralPath $Path -Force).GetAccessControl([Security.AccessControl.AccessControlSections]::Access)
+    if (-not $security.AreAccessRulesProtected) { throw "$Path inherits access from its parent folder." }
+    foreach ($rule in $security.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($AllowedSids -notcontains $rule.IdentityReference.Value) { throw "$Path is open to other accounts." }
+    }
 }
 
 # --- The service: folder, account, environment ---
@@ -346,11 +371,24 @@ if ($lostSecrets.Count -gt 0) {
 # --- Write ---
 
 $BackupRoot = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($BackupRoot)
-$backup = Join-Path $BackupRoot ('config-backup-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+$backup = Join-Path $BackupRoot ('config-backup-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N'))
+if (Test-Path -LiteralPath $BackupRoot) {
+    try { Assert-TrustedOwner $BackupRoot }
+    catch { throw "$($_.Exception.Message) Nothing was written. Choose another folder with -BackupRoot." }
+}
 if ($PSCmdlet.ShouldProcess($backup, 'Back up appsettings*.json (administrators and SYSTEM only)')) {
     # The parent keeps its own access: the audit log of the bridge lives there.
-    [void][IO.Directory]::CreateDirectory($BackupRoot)
+    if (-not (Test-Path -LiteralPath $BackupRoot)) {
+        [void][IO.Directory]::CreateDirectory($BackupRoot)
+        $rootSecurity = [IO.Directory]::GetAccessControl($BackupRoot, [Security.AccessControl.AccessControlSections]::Owner)
+        $rootSecurity.SetOwner($administratorsSid)
+        [IO.Directory]::SetAccessControl($BackupRoot, $rootSecurity)
+    }
+    Assert-TrustedOwner $BackupRoot
+    # CreateDirectory accepts an existing folder and leaves its access as it is, so refuse one and check the result.
+    if (Test-Path -LiteralPath $backup) { throw "$backup already exists." }
     [void][IO.Directory]::CreateDirectory($backup, (New-BackupFolderSecurity))
+    Assert-RestrictedAccess $backup @($systemSid.Value, $administratorsSid.Value)
     Get-ChildItem -LiteralPath $configFolder -Filter 'appsettings*.json' -File |
         ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $backup }
 }
@@ -360,10 +398,21 @@ if ($PSCmdlet.ShouldProcess($secretsPath, 'Write Sfera and ApiKeys (administrato
     $temporary = $secretsPath + '.tmp'
     if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary }
     $bytes = (New-Object Text.UTF8Encoding $false).GetBytes($secretsJson)
-    $stream = [IO.File]::Create($temporary, 4096, [IO.FileOptions]::None, (New-SecretsFileSecurity $serviceSid))
-    try { $stream.Write($bytes, 0, $bytes.Length) }
-    finally { $stream.Dispose() }
-    [IO.File]::Move($temporary, $secretsPath)
+    # CreateNew fails on an existing file: opening one would keep the access somebody else gave it.
+    $stream = New-Object IO.FileStream($temporary, [IO.FileMode]::CreateNew, [Security.AccessControl.FileSystemRights]::Write,
+        [IO.FileShare]::None, 4096, [IO.FileOptions]::None, (New-SecretsFileSecurity $serviceSid))
+    try {
+        try {
+            Assert-RestrictedAccess $temporary @($systemSid.Value, $administratorsSid.Value, $serviceSid.Value)
+            $stream.Write($bytes, 0, $bytes.Length)
+        }
+        finally { $stream.Dispose() }
+        [IO.File]::Move($temporary, $secretsPath)
+    }
+    catch {
+        Remove-Item -LiteralPath $temporary -ErrorAction SilentlyContinue
+        throw
+    }
 
     $written = New-FlatConfig
     Add-JsonFile $secretsPath $written

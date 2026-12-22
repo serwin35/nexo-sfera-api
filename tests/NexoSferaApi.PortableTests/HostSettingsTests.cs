@@ -519,6 +519,11 @@ public sealed class HostSettingsTests : IDisposable
             mapping => Assert.Matches($"'{mapping.Key}'\\s+= '{mapping.Value}'", script));
     }
 
+    /// <summary>As TheKeyOfTheEnvironmentVariableIsNeverAnAdmin: the script must not store that key as an admin key.</summary>
+    [Fact]
+    public void TheMigrationScriptNeverMakesTheKeyOfTheEnvironmentVariableAnAdmin() => Assert.Matches(
+        @"if \(\$mapping\.Key -eq 'API_KEY'\) \{ \$Into\['ApiKeys:Keys:0:IsAdmin'\] = \$false \}", MigrationScript());
+
     /// <summary>Windows PowerShell 5.1 reads a script without a BOM in the ANSI code page.</summary>
     [Fact]
     public void TheMigrationScriptIsPlainAscii() => Assert.All(MigrationScript(), character => Assert.True(character < 128));
