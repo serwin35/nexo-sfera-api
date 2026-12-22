@@ -17,7 +17,10 @@ namespace NexoSferaApi.PortableTests
         private static Rules.LineFacts Line(int id, decimal quantity, decimal price, decimal taken = 0m, string symbol = "DMSZEKM00434",
             decimal? baseQuantity = null, decimal discount = 0m, int realization = 0, int issues = 0) =>
             new(id, 1, 10, symbol, quantity, baseQuantity ?? quantity, "szt.", "23", price, discount, 0m,
-                Math.Round(quantity * price, 2), Math.Round(quantity * price * 1.23m, 2), taken, issues, realization);
+                Math.Round(quantity * price, 2), Math.Round(quantity * price * 1.23m, 2), taken, issues, realization)
+            {
+                VatRate = 0.23m,
+            };
 
         private static Rules.LineFacts Hammers(decimal taken) => Line(141851, 4m, 30.00m, taken, issues: taken > 0 ? 1 : 0);
 
@@ -44,9 +47,15 @@ namespace NexoSferaApi.PortableTests
 
         private static Rules.DocumentFacts Document(
             IReadOnlyList<Rules.Linked>? links = null, IReadOnlyList<Rules.Linked>? corrections = null, string currency = "PLN",
-            bool gross = false, byte? booking = null, int? payments = 0, int? settlements = 0) =>
+            bool gross = false, byte? booking = null, int? payments = 0, int? settlements = 0, bool vat = true, bool amountToPay = true,
+            byte? sent = null) =>
             new(114778, "PZ", "PZ MG/2026/09/82", false, currency, gross, booking, booking is 3 or 4 or 5,
-                corrections ?? Array.Empty<Rules.Linked>(), links ?? Array.Empty<Rules.Linked>(), payments, settlements);
+                corrections ?? Array.Empty<Rules.Linked>(), links ?? Array.Empty<Rules.Linked>(), payments, settlements)
+            {
+                CalculatesVat = vat,
+                CalculatesAmountToPay = amountToPay,
+                BookingSendStatus = sent,
+            };
 
         [Fact]
         public void Save_needs_the_expected_number_and_lines()
@@ -329,7 +338,10 @@ namespace NexoSferaApi.PortableTests
         }
 
         private static Rules.LineState State(int? id, string symbol, decimal quantity, decimal price, string vat = "23") =>
-            new(id, symbol, quantity, "szt.", vat, price, Math.Round(quantity * price, 2), Math.Round(quantity * price * 1.23m, 2));
+            new(id, symbol, quantity, "szt.", vat, price, Math.Round(quantity * price, 2), Math.Round(quantity * price * 1.23m, 2))
+            {
+                VatRate = 0.23m,
+            };
 
         [Fact]
         public void Nexo_copy_must_hold_the_plan_exactly()
@@ -397,21 +409,280 @@ namespace NexoSferaApi.PortableTests
         }
 
         [Fact]
-        public void The_net_total_must_be_the_sum_of_the_lines()
+        public void The_totals_and_the_amount_to_pay_must_follow_the_lines()
         {
+            // 31.22 → 38.40 gross, 10.15 → 12.48 gross.
             var lines = new[] { State(1, "A", 1m, 31.22m), State(null, "B", 1m, 10.15m) };
 
-            Assert.Null(Rules.TotalError(41.37m, lines));
-            Assert.NotNull(Rules.TotalError(41.38m, lines));
+            Assert.Empty(Rules.TotalErrors(41.37m, 50.88m, 50.88m, lines));
+            Assert.Contains(Rules.TotalErrors(41.38m, 50.88m, 50.88m, lines), e => e.Contains("net total", StringComparison.Ordinal));
+            Assert.Contains(Rules.TotalErrors(41.37m, 50.89m, 50.89m, lines), e => e.Contains("gross total", StringComparison.Ordinal));
+            Assert.Contains(Rules.TotalErrors(41.37m, 50.88m, 41.37m, lines), e => e.Contains("amount to pay", StringComparison.Ordinal));
         }
 
         [Fact]
         public void The_header_must_not_move()
         {
-            var before = new Rules.HeaderState("PZ MG/2026/09/82", new DateTime(2026, 9, 28), new DateTime(2026, 9, 28), "MG", 13, 42, "PLN");
+            var before = new Rules.HeaderState("PZ MG/2026/09/82", new DateTime(2026, 9, 28), new DateTime(2026, 9, 28), "MG", 13, 42, "PLN", true, true);
 
             Assert.Empty(Rules.HeaderErrors(before, before));
             Assert.Single(Rules.HeaderErrors(before, before with { SupplierId = 43 }));
+            Assert.Single(Rules.HeaderErrors(before, before with { CalculatesVat = false }));
+            Assert.Single(Rules.HeaderErrors(before, before with { CalculatesAmountToPay = false }));
+        }
+
+        [Theory]
+        [InlineData("quantity")]
+        [InlineData("priceNet")]
+        public void A_huge_number_is_refused_not_thrown(string field)
+        {
+            var operation = field == "quantity" ? Change(141851, 7e27m) : Change(141851, price: 7e27m);
+
+            var errors = Rules.CheckRequest(Save(operation, Add("PHH0071", 7e27m, 7e27m)));
+
+            Assert.Contains(errors, e => e.StartsWith($"operations[0].{field}: at most", StringComparison.Ordinal));
+            Assert.Contains(errors, e => e.StartsWith("operations[1].quantity: at most", StringComparison.Ordinal));
+            Assert.Contains(errors, e => e.StartsWith("operations[1].priceNet: at most", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void Vat_and_the_amount_to_pay_must_be_calculated_by_nexo()
+        {
+            Assert.Empty(Rules.CheckDocument(Document()));
+            Assert.Contains(Rules.CheckDocument(Document(vat: false)), e => e.Contains("WyliczVAT", StringComparison.Ordinal));
+            Assert.Contains(Rules.CheckDocument(Document(amountToPay: false)), e => e.Contains("WyliczKwoteDoZaplaty", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void A_receipt_sent_to_the_accounting_office_is_refused()
+        {
+            Assert.Contains(Rules.CheckDocument(Document(sent: 2)), e => e.Contains("StatusWysylki", StringComparison.Ordinal));
+            Assert.Empty(Rules.CheckDocument(Document(sent: 1)));
+        }
+
+        [Fact]
+        public void A_trade_document_or_a_cost_added_refuses()
+        {
+            var internalInvoice = new Rules.Linked(11, "FW", "FW 2026/12/1", "related", Rules.LinkKind.Invoice);
+            var carrier = new Rules.Linked(12, "FZ", "FZ 2026/12/7", Rules.CostAddedBy, Rules.LinkKind.CostLine);
+
+            Assert.Contains(Rules.CheckDocument(Document(links: new[] { internalInvoice })), e => e.Contains("trade document", StringComparison.Ordinal));
+            Assert.Contains(Rules.CheckDocument(Document(links: new[] { carrier })), e => e.Contains("FZ 2026/12/7 (12, cost-added-by)", StringComparison.Ordinal));
+        }
+
+        private static Rules.LinkCounts Counts(int related = 0, int corrections = 0, int payments = 0, int costsAdded = 0) =>
+            new(0, related, 0, 0, 1, 0, 0, 0, 0, 0, costsAdded, corrections, payments, 0);
+
+        [Fact]
+        public void Nexo_copy_must_have_the_links_corrections_and_payments_read()
+        {
+            Assert.Empty(Rules.CheckCopyLinks(Counts(), Counts(), Name));
+            Assert.Contains(Rules.CheckCopyLinks(Counts(), Counts(corrections: 1), Name), e => e.Contains("corrections (KPZ): 1 on Nexo's copy, 0 read", StringComparison.Ordinal));
+            Assert.Contains(Rules.CheckCopyLinks(Counts(), Counts(payments: 1), Name), e => e.Contains("payments", StringComparison.Ordinal));
+            Assert.Contains(Rules.CheckCopyLinks(Counts(), Counts(costsAdded: 1), Name), e => e.Contains("costs added", StringComparison.Ordinal));
+            Assert.Contains(Rules.CheckCopyLinks(Counts(), null, Name), e => e.Contains("could not be read", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void A_discounted_line_is_refused_for_a_quantity_change_too()
+        {
+            var (plan, errors) = Rules.MakePlan(new[] { Change(1, 2m) }, new[] { Line(1, 1m, 1m, discount: 5m) }, Name);
+
+            Assert.Empty(plan.Changes);
+            Assert.Contains(errors, e => e.Contains("has a discount", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void Nexo_gross_must_follow_the_net_value_and_the_rate()
+        {
+            var before = new[] { Hammers(0m) };
+            var (plan, _) = Rules.MakePlan(new[] { Change(141851, 1m, 31.22m) }, before, Name);
+
+            Assert.Empty(Rules.CheckResult(plan, before, new[] { State(141851, "DMSZEKM00434", 1m, 31.22m) }));
+            Assert.Contains(Rules.CheckResult(plan, before, new[] { State(141851, "DMSZEKM00434", 1m, 31.22m) with { ValueGross = 38.41m } }),
+                e => e.Contains("38.41 gross", StringComparison.Ordinal) && e.Contains("38.4", StringComparison.Ordinal));
+            Assert.Contains(Rules.CheckResult(plan, before, new[] { State(141851, "DMSZEKM00434", 1m, 31.22m) with { VatRate = null } }),
+                e => e.Contains("VAT rate", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void Stock_taken_out_nets_what_the_change_adds_of_the_same_product()
+        {
+            // 10 of A lowered to 4 (6 out), 1 of B raised to 3 (2 in), A added 5 in the base unit, B added 9 packages.
+            var lines = new[] { Line(1, 10m, 5m, symbol: "A") with { ProductId = 100 }, Line(2, 1m, 5m, symbol: "B") with { ProductId = 200 } };
+            var operations = new[] { Change(1, 4m), Change(2, 3m), Add("A", 5m, 5m), Add("B", 9m, 5m, "opak.") };
+            var (plan, errors) = Rules.MakePlan(operations, lines, Name);
+            Assert.Empty(errors);
+            plan = plan with
+            {
+                Adds = new[]
+                {
+                    plan.Adds[0] with { ProductId = 100, BaseQuantity = 5m },
+                    plan.Adds[1] with { ProductId = 200, BaseQuantity = null },
+                },
+            };
+
+            var out1 = Rules.StockTakenOut(plan, lines);
+
+            Assert.Equal(1m, Assert.Single(out1, p => p.Key == 100).Value);
+            Assert.DoesNotContain(200, out1.Keys);
+        }
+
+        private const int Lot = 500;
+        private const int Receipt = 600;
+
+        private static Rules.StockRecord Rec(string kind, int id, int line, decimal quantity, decimal? cost = null, int? document = null,
+            int? order = null, bool visible = true, bool isReturn = false, string warehouse = "MG") =>
+            new(kind, id, line, kind == Rules.StockLot ? id : Lot, kind is "issue" or "reservation" ? Receipt : kind == Rules.StockReceipt ? id : null,
+                quantity, new DateTime(2026, 9, 28), kind is "receipt" or "issue" or "reservation" ? warehouse : null, document,
+                document == null ? null : $"RW MG/2026/09/{document}", cost)
+            {
+                IssuerVisible = visible,
+                Order = order,
+                Return = isReturn,
+            };
+
+        // PZ 09/82 line 141851: lot, receipt of 4, cost 4 for 120.00, 3 issued on RW 09/22 (document 22).
+        private static List<Rules.StockRecord> Hammers0982(decimal received = 4m, decimal costQuantity = 4m, decimal cost = 120m) => new()
+        {
+            Rec(Rules.StockLot, Lot, 141851, received),
+            Rec(Rules.StockReceipt, Receipt, 141851, received),
+            Rec(Rules.StockIssue, 129474, 141851, 3m, cost: 90m, document: 22),
+            Rec(Rules.StockCost, 700, 141851, costQuantity, cost: cost, order: 0),
+        };
+
+        [Fact]
+        public void Stock_of_a_changed_line_must_match_it_before_anything_is_opened()
+        {
+            var lines = new[] { Hammers(3m) };
+            var (plan, _) = Rules.MakePlan(new[] { Change(141851, 3m) }, lines, Name);
+
+            Assert.Empty(Rules.CheckStockBefore(plan, lines, Hammers0982()));
+            Assert.Contains(Rules.CheckStockBefore(plan, lines, Hammers0982(received: 5m)), e => e.Contains("receipts bring in 5", StringComparison.Ordinal));
+            Assert.Contains(Rules.CheckStockBefore(plan, lines, Hammers0982(cost: 119m)), e => e.Contains("warehouse cost 119", StringComparison.Ordinal));
+            var extra = Hammers0982();
+            extra.Add(Rec(Rules.StockExtraCost, 900, 141851, 0m, cost: 12m));
+            Assert.Contains(Rules.CheckStockBefore(plan, lines, extra), e => e.Contains("cost added", StringComparison.Ordinal));
+        }
+
+        private static Rules.SavedLine Saved(int id, decimal baseQuantity, decimal valueNet) => new(id, baseQuantity, valueNet);
+
+        [Fact]
+        public void Stock_after_the_save_follows_the_plan_and_keeps_every_issue()
+        {
+            // 4 → 3 at 30.00 with 3 issued: receipt 3, cost 3 for 90.00, the issue as it was.
+            var lines = new[] { Hammers(3m) };
+            var (plan, _) = Rules.MakePlan(new[] { Change(141851, 3m) }, lines, Name);
+            var before = Hammers0982();
+            var after = Hammers0982(received: 3m, costQuantity: 3m, cost: 90m);
+            var saved = new[] { Saved(141851, 3m, 90m) };
+            var ids = new[] { 141851 };
+
+            var ok = Rules.CheckStockSaved(plan, before, after, saved, ids, Array.Empty<int>(), "MG");
+            Assert.Empty(ok.Changed);
+            Assert.Empty(ok.TakenMeanwhile);
+
+            var wrongReceipt = Rules.CheckStockSaved(plan, before, Hammers0982(received: 4m, costQuantity: 3m, cost: 90m), saved, ids, Array.Empty<int>(), "MG");
+            Assert.Contains(wrongReceipt.Changed, e => e.Contains("receipts bring in 4", StringComparison.Ordinal));
+
+            var wrongCost = Rules.CheckStockSaved(plan, before, Hammers0982(received: 3m, costQuantity: 3m, cost: 120m), saved, ids, Array.Empty<int>(), "MG");
+            Assert.Contains(wrongCost.Changed, e => e.Contains("warehouse cost 120", StringComparison.Ordinal));
+
+            var issueMoved = after.Select(r => r.Kind == Rules.StockIssue ? r with { Cost = 93m } : r).ToList();
+            Assert.Contains(Rules.CheckStockSaved(plan, before, issueMoved, saved, ids, Array.Empty<int>(), "MG").Changed,
+                e => e.StartsWith("stock: (issue 129474", StringComparison.Ordinal) && e.Contains("is now", StringComparison.Ordinal));
+
+            var issueGone = after.Where(r => r.Kind != Rules.StockIssue).ToList();
+            Assert.Contains(Rules.CheckStockSaved(plan, before, issueGone, saved, ids, Array.Empty<int>(), "MG").Changed,
+                e => e.Contains("is gone", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void Stock_after_the_save_names_a_parallel_issue_as_a_warning()
+        {
+            var lines = new[] { Hammers(3m) };
+            var (plan, _) = Rules.MakePlan(new[] { Change(141851, 3m) }, lines, Name);
+            var after = Hammers0982(received: 3m, costQuantity: 3m, cost: 90m);
+            var parallel = after.Append(Rec(Rules.StockIssue, 129999, 141851, 0.5m, cost: 15m, document: 31)).ToList();
+
+            var result = Rules.CheckStockSaved(plan, Hammers0982(), parallel, new[] { Saved(141851, 3m, 90m) }, new[] { 141851 }, Array.Empty<int>(), "MG");
+
+            Assert.Empty(result.Changed);
+            Assert.Contains(result.TakenMeanwhile, e => e.Contains("issue 129999", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void Stock_of_untouched_removed_and_added_lines_is_checked()
+        {
+            // 11/98 rebuilt: line 1 stays, line 2 goes, a new line 3 comes in 10 for 415.00.
+            var lines = new[] { Line(1, 9m, 10m, symbol: "A"), Line(2, 15m, 10m, symbol: "B") };
+            var (plan, errors) = Rules.MakePlan(new[] { Remove(2), Add("PHH0071", 10m, 41.50m) }, lines, Name);
+            Assert.Empty(errors);
+            var before = new List<Rules.StockRecord>
+            {
+                Rec(Rules.StockReceipt, 601, 1, 9m), Rec(Rules.StockCost, 701, 1, 9m, cost: 90m, order: 0),
+                Rec(Rules.StockReceipt, 602, 2, 15m), Rec(Rules.StockCost, 702, 2, 15m, cost: 150m, order: 0),
+            };
+            var after = new List<Rules.StockRecord>
+            {
+                Rec(Rules.StockReceipt, 601, 1, 9m), Rec(Rules.StockCost, 701, 1, 9m, cost: 90m, order: 0),
+                Rec(Rules.StockReceipt, 603, 3, 10m), Rec(Rules.StockCost, 703, 3, 10m, cost: 415m, order: 0),
+            };
+            var saved = new[] { Saved(1, 9m, 90m), Saved(3, 10m, 415m) };
+
+            Assert.Empty(Rules.CheckStockSaved(plan, before, after, saved, new[] { 1, 2 }, Array.Empty<int>(), "MG").Changed);
+            Assert.Contains(Rules.CheckStockSaved(plan, before, after, saved, new[] { 1, 2 }, new[] { 602 }, "MG").Changed,
+                e => e.Contains("receipt 602 of removed line 2", StringComparison.Ordinal));
+
+            var untouchedMoved = after.Select(r => r.Id == 601 ? r with { Quantity = 8m } : r).ToList();
+            Assert.Contains(Rules.CheckStockSaved(plan, before, untouchedMoved, saved, new[] { 1, 2 }, Array.Empty<int>(), "MG").Changed,
+                e => e.StartsWith("stock: (receipt 601", StringComparison.Ordinal));
+
+            var addedWithout = after.Where(r => r.LineId != 3).ToList();
+            Assert.Contains(Rules.CheckStockSaved(plan, before, addedWithout, saved, new[] { 1, 2 }, Array.Empty<int>(), "MG").Changed,
+                e => e.Contains("line 3", StringComparison.Ordinal) && e.Contains("receipts bring in 0", StringComparison.Ordinal));
+
+            var otherWarehouse = after.Select(r => r.Id == 603 ? r with { Warehouse = "MS" } : r).ToList();
+            Assert.Contains(Rules.CheckStockSaved(plan, before, otherWarehouse, saved, new[] { 1, 2 }, Array.Empty<int>(), "MG").Changed,
+                e => e.Contains("warehouse MS", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void Stock_read_again_right_before_the_save_refuses_what_no_longer_fits()
+        {
+            // The plan lowers 4 to 1 with nothing taken; meanwhile a WZ in Subiekt took 2 from the line.
+            var lines = new[] { Hammers(0m) };
+            var operations = new[] { Change(141851, 1m) };
+            var (plan, _) = Rules.MakePlan(operations, lines, Name);
+            var first = Hammers0982().Where(r => r.Kind != Rules.StockIssue).ToList();
+            var second = first.Append(Rec(Rules.StockIssue, 130001, 141851, 2m, cost: 60m, document: 40)).ToList();
+
+            var (errors, warnings) = Rules.CheckStockAgain(operations, lines, plan, first, second, Name);
+
+            Assert.Contains(errors, e => e.Contains("cannot go down to 1", StringComparison.Ordinal));
+            Assert.Contains(warnings, e => e.Contains("issue 130001", StringComparison.Ordinal));
+
+            var still = first.Append(Rec(Rules.StockIssue, 130001, 141851, 1m, cost: 30m, document: 40)).ToList();
+            var (none, noted) = Rules.CheckStockAgain(operations, lines, plan, first, still, Name);
+            Assert.Empty(none);
+            Assert.Single(noted);
+        }
+
+        [Fact]
+        public void An_issue_of_another_branch_loses_its_document_and_cost()
+        {
+            var hidden = Rec(Rules.StockIssue, 129474, 141851, 3m, cost: 90m, document: 22, visible: false);
+
+            var shown = Rules.RedactStock(hidden);
+
+            Assert.True(shown.Withheld);
+            Assert.Null(shown.DocumentId);
+            Assert.Null(shown.DocumentNumber);
+            Assert.Null(shown.Cost);
+            Assert.Equal(3m, shown.Quantity);
+            var lot = Rec(Rules.StockLot, Lot, 141851, 4m, visible: false);
+            Assert.Equal(lot, Rules.RedactStock(lot));
+            Assert.Equal(90m, Rules.RedactStock(hidden with { IssuerVisible = true }).Cost);
         }
 
         [Theory]

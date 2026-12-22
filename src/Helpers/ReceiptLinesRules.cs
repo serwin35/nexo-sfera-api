@@ -79,6 +79,46 @@ public static class ReceiptLinesRules
     public const int QuantityDecimals = 4;
 
     /// <summary>
+    /// Largest quantity accepted, in the line's unit: far above any delivery, and low enough that no product with a price or
+    /// a unit ratio overflows (a quantity of 7e27 threw <c>OverflowException</c> before this bound).
+    /// </summary>
+    public const decimal MaxQuantity = 10_000_000m;
+
+    /// <summary>Largest net unit price accepted (the same reason as <see cref="MaxQuantity"/>).</summary>
+    public const decimal MaxPriceNet = 10_000_000m;
+
+    /// <summary><c>DokumentDoKsiegowania.StatusWysylki</c> 2: the receipt was sent to the accounting office.</summary>
+    public const byte SentToOffice = 2;
+
+    /// <summary>
+    /// A document that adds cost to a line of the receipt (<c>PozycjaDokumentu.DokumentyZwiekszajaceKoszty</c>, e.g. a
+    /// carrier's invoice); the same relation name as <c>DocumentPartyRules.CostAddedBy</c>.
+    /// </summary>
+    public const string CostAddedBy = "cost-added-by";
+
+    /// <summary>A stock record of a receipt's line: its lot (<c>Partia</c>).</summary>
+    public const string StockLot = "lot";
+
+    /// <summary>A receipt (<c>Przychod</c>) into a lot of the line; <see cref="StockRecord.Return"/> when it is a return.</summary>
+    public const string StockReceipt = "receipt";
+
+    /// <summary>An issue (<c>Rozchod</c> with a <c>Wydanie</c>) taken from a lot of the line, e.g. by a WZ or RW.</summary>
+    public const string StockIssue = "issue";
+
+    /// <summary>A <c>Rozchod</c> without a <c>Wydanie</c>: a disposition or reservation of the line's delivery.</summary>
+    public const string StockReservation = "reservation";
+
+    /// <summary>
+    /// The warehouse cost of the line's delivery (<c>KosztPrzyjecia</c>): its original cost (<c>Przyjecie.KosztPierwotny</c>,
+    /// <see cref="StockRecord.Order"/> 0) or a correction of it (<c>Przyjecie.KorektyKosztow</c>); the one with the highest
+    /// <c>Lp</c> is the cost now.
+    /// </summary>
+    public const string StockCost = "cost";
+
+    /// <summary>A cost added to the line's delivery (<c>Przyjecie.KosztyDodatkowe</c>), e.g. from a carrier's invoice.</summary>
+    public const string StockExtraCost = "extra-cost";
+
+    /// <summary>
     /// How far a line's net value may lie from quantity × price: half a grosz, Nexo's rounding to the currency's 2 decimals.
     /// </summary>
     public const decimal RoundingTolerance = 0.005m;
@@ -89,7 +129,10 @@ public static class ReceiptLinesRules
     /// <summary>How a linked document bears on the receipt's lines.</summary>
     public enum LinkKind
     {
-        /// <summary>A purchase invoice or its correction, in any relation: the receipt is changed through it.</summary>
+        /// <summary>
+        /// A trade document (<c>DokumentHandlowy</c>: an invoice or its correction, e.g. FZ, KFZ, FW, KFW), in any relation:
+        /// the receipt is changed through it.
+        /// </summary>
         Invoice,
 
         /// <summary>Line realization either way (e.g. a supplier order, ZD): its quantities would no longer match.</summary>
@@ -98,7 +141,7 @@ public static class ReceiptLinesRules
         /// <summary>An automatic document (an FZ's automatic PZ, or the trade document of one).</summary>
         Automatic,
 
-        /// <summary>The receipt adds cost to another document's line.</summary>
+        /// <summary>The receipt adds cost to another document's line, or another document adds cost to its lines.</summary>
         CostLine,
 
         /// <summary>Anything else: an association ("Dokumenty skojarzone"), a related or warehouse document. Listed, not refused.</summary>
@@ -124,7 +167,39 @@ public static class ReceiptLinesRules
         IReadOnlyList<Linked> Corrections,
         IReadOnlyList<Linked>? Links,
         int? Payments,
-        int? Settlements);
+        int? Settlements)
+    {
+        /// <summary><c>DokumentDoKsiegowania.StatusWysylki</c>; <see cref="SentToOffice"/> refuses.</summary>
+        public byte? BookingSendStatus { get; init; }
+
+        /// <summary><c>DokumentPZ.WyliczVAT</c>: Nexo calculates VAT from the lines. False (the default) refuses.</summary>
+        public bool CalculatesVat { get; init; }
+
+        /// <summary><c>DokumentPZ.WyliczKwoteDoZaplaty</c>: Nexo calculates the amount to pay. False (the default) refuses.</summary>
+        public bool CalculatesAmountToPay { get; init; }
+    }
+
+    /// <summary>
+    /// What links the receipt to other documents and money, counted the same way in SQL before it is opened and on Nexo's
+    /// copy once it is: the document it was made with (<c>DokumentPowiazany</c>), <c>DokumentyPowiazane</c>, realization
+    /// both ways, associations both ways, RW and DS documents, the line it adds cost to, the sale pickup, the trade document
+    /// of an automatic PZ (<c>DokumentZrodlowy</c>), documents that add cost to its lines, its KPZ, payments and settlements.
+    /// </summary>
+    public sealed record LinkCounts(
+        int LinkedTo,
+        int Related,
+        int Realizes,
+        int RealizedBy,
+        int Associates,
+        int AssociatedBy,
+        int WarehouseDocuments,
+        int CostLine,
+        int SalePickup,
+        int Source,
+        int CostsAdded,
+        int Corrections,
+        int Payments,
+        int Settlements);
 
     /// <summary>
     /// One line as read before the change. <paramref name="BaseQuantity"/>: its quantity in the card's base unit
@@ -153,16 +228,35 @@ public static class ReceiptLinesRules
     {
         /// <summary>What the line's own receipts brought into stock (returns aside), base unit; 0 when not in stock.</summary>
         public decimal Received { get; init; }
+
+        /// <summary><c>StawkaVat.Stawka</c> of the line (0.23, or 23 read as a percentage); null when unreadable.</summary>
+        public decimal? VatRate { get; init; }
     }
 
     /// <summary>
     /// One line as Nexo holds it after the change (on its copy, <paramref name="Id"/> null for a new line) or after the
     /// save (read back).
     /// </summary>
-    public sealed record LineState(int? Id, string? Symbol, decimal Quantity, string? Unit, string? Vat, decimal PriceNet, decimal ValueNet, decimal ValueGross);
+    public sealed record LineState(int? Id, string? Symbol, decimal Quantity, string? Unit, string? Vat, decimal PriceNet, decimal ValueNet, decimal ValueGross)
+    {
+        /// <inheritdoc cref="LineFacts.VatRate"/>
+        public decimal? VatRate { get; init; }
+    }
 
-    /// <summary>The receipt's header fields that must not move with its lines.</summary>
-    public sealed record HeaderState(string? Number, DateTime? IssueDate, DateTime? EntryDate, string? Warehouse, int? StatusId, int? SupplierId, string? Currency);
+    /// <summary>
+    /// The receipt's header fields that must not move with its lines; <paramref name="CalculatesVat"/> and
+    /// <paramref name="CalculatesAmountToPay"/>: <c>WyliczVAT</c> and <c>WyliczKwoteDoZaplaty</c>.
+    /// </summary>
+    public sealed record HeaderState(
+        string? Number,
+        DateTime? IssueDate,
+        DateTime? EntryDate,
+        string? Warehouse,
+        int? StatusId,
+        int? SupplierId,
+        string? Currency,
+        bool? CalculatesVat,
+        bool? CalculatesAmountToPay);
 
     /// <summary>A planned change of a line: its quantity and net price after it (either may be the current one).</summary>
     public sealed record PlannedChange(int LineId, decimal Quantity, decimal PriceNet, bool QuantityChanges, bool PriceChanges);
@@ -171,7 +265,14 @@ public static class ReceiptLinesRules
     /// A planned new line; <paramref name="Index"/>: the operation's index in the request. Once the product is found,
     /// <paramref name="ProductSymbol"/> and <paramref name="Unit"/> are the card's symbol and the unit symbol the line takes.
     /// </summary>
-    public sealed record PlannedAdd(int Index, int? ProductId, string? ProductSymbol, decimal Quantity, decimal PriceNet, string? Unit);
+    public sealed record PlannedAdd(int Index, int? ProductId, string? ProductSymbol, decimal Quantity, decimal PriceNet, string? Unit)
+    {
+        /// <summary>
+        /// The quantity in the card's base unit when the line takes the base unit; null in another unit (its ratio is not
+        /// read), so <see cref="StockTakenOut"/> does not count it against what the change takes out.
+        /// </summary>
+        public decimal? BaseQuantity { get; init; }
+    }
 
     /// <summary>The operations as a plan against the receipt's current lines.</summary>
     public sealed record Plan(IReadOnlyList<PlannedChange> Changes, IReadOnlyList<int> Removed, IReadOnlyList<PlannedAdd> Adds)
@@ -191,6 +292,51 @@ public static class ReceiptLinesRules
     /// against its free quantity on the receipt's day and now and its quantity reservations now.
     /// </summary>
     public sealed record StockNeed(string? Symbol, decimal TakenOut, decimal? FreeOnDay, decimal? FreeNow, decimal? ReservedNow);
+
+    /// <summary>
+    /// One stock record of the receipt's lines (<see cref="StockLot"/>, <see cref="StockReceipt"/>, <see cref="StockIssue"/>,
+    /// <see cref="StockReservation"/>, <see cref="StockCost"/>, <see cref="StockExtraCost"/>), read before the change, again
+    /// right before the save, and after it; the shape of <c>DocumentPartyRules.StockRecord</c> (PR #148).
+    /// <paramref name="DocumentId"/> and <paramref name="DocumentNumber"/> name the document that issued it (an issue only);
+    /// <paramref name="Cost"/> is an issue's stock cost (<c>Rozchod.KosztMagazynowy</c>) or the value of a cost record.
+    /// </summary>
+    public sealed record StockRecord(
+        string Kind,
+        int Id,
+        int LineId,
+        int? LotId,
+        int? ReceiptId,
+        decimal Quantity,
+        DateTime? Date,
+        string? Warehouse,
+        int? DocumentId,
+        string? DocumentNumber,
+        decimal? Cost)
+    {
+        /// <summary>
+        /// The issuing document is in a branch the API key was granted (<c>DocumentReadScope.Readable</c>). False (the
+        /// default) withholds it when the record names one (<see cref="RedactStock"/>).
+        /// </summary>
+        public bool IssuerVisible { get; init; }
+
+        /// <summary>The issuing document's id, number and the issue's cost were withheld (<see cref="RedactStock"/>).</summary>
+        public bool Withheld { get; init; }
+
+        /// <summary>A receipt that returns an issue into the lot (<c>Przychod.Zwrot</c> set), not the line's own delivery.</summary>
+        public bool Return { get; init; }
+
+        /// <summary>A cost record's <c>KosztPrzyjecia.Lp</c>: 0 the original cost, higher a later correction.</summary>
+        public int? Order { get; init; }
+    }
+
+    /// <summary>A line as read back after the save: its id, quantity in the base unit and net value.</summary>
+    public sealed record SavedLine(int Id, decimal BaseQuantity, decimal ValueNet);
+
+    /// <summary>
+    /// The stock after against before: <paramref name="Changed"/> what the save did other than planned (500, not kept),
+    /// <paramref name="TakenMeanwhile"/> issues or reservations another document took in between (warnings).
+    /// </summary>
+    public sealed record StockDifferences(List<string> Changed, List<string> TakenMeanwhile);
 
     /// <summary>Refusals of the request itself, before anything is read.</summary>
     public static List<string> CheckRequest(ReceiptLinesRequest request)
@@ -408,10 +554,28 @@ public static class ReceiptLinesRules
             errors.Add($"{name} is calculated from gross; only a receipt calculated from net is changed here (prices are net).");
         }
 
+        if (!document.CalculatesVat)
+        {
+            errors.Add($"{name} does not calculate its VAT from its lines (DokumentPZ.WyliczVAT is off: the VAT may be typed by " +
+                       "hand); only a receipt Nexo calculates is changed here.");
+        }
+
+        if (!document.CalculatesAmountToPay)
+        {
+            errors.Add($"{name} does not calculate its amount to pay from its lines (DokumentPZ.WyliczKwoteDoZaplaty is off); only " +
+                       "a receipt Nexo calculates is changed here.");
+        }
+
         if (document.BookingLocked)
         {
             errors.Add($"{name}'s accounting status is {document.BookingStatus} (DokumentDoKsiegowania.StatusKsiegowy: being booked, " +
                        "approved or booked); the accountant changes a booked receipt in Nexo.");
+        }
+
+        if (document.BookingSendStatus == SentToOffice)
+        {
+            errors.Add($"{name} was sent to the accounting office (DokumentDoKsiegowania.StatusWysylki {SentToOffice}); the office " +
+                       "holds it as sent, so its lines are changed in Nexo once the office knows.");
         }
 
         if (document.Corrections.Count > 0)
@@ -429,16 +593,16 @@ public static class ReceiptLinesRules
             var invoices = document.Links.Where(l => l.Kind == LinkKind.Invoice).ToList();
             if (invoices.Count > 0)
             {
-                errors.Add($"{name} is linked with a purchase invoice or its correction ({List(invoices)}); an invoiced PZ is changed " +
-                           "through its invoice (Nexo: \"Nie można edytować dokumentu magazynowego powiązanego z dokumentem handlowym\"): " +
-                           "a KFZ (POST /api/documents/purchase-invoice-correction).");
+                errors.Add($"{name} is linked with a trade document, an invoice or its correction (FZ, KFZ, FW, KFW…: {List(invoices)}); " +
+                           "an invoiced PZ is changed through its invoice (Nexo: \"Nie można edytować dokumentu magazynowego powiązanego z " +
+                           "dokumentem handlowym\"): a KFZ (POST /api/documents/purchase-invoice-correction), or in Nexo.");
             }
 
             var blocking = document.Links.Where(l => l.Kind is LinkKind.Realization or LinkKind.Automatic or LinkKind.CostLine).ToList();
             if (blocking.Count > 0)
             {
-                errors.Add($"{name} realizes or is realized by, is automatic with, or adds cost to other documents ({List(blocking)}); " +
-                           "their quantities and values would no longer match its lines. Change it in Nexo.");
+                errors.Add($"{name} realizes or is realized by, is automatic with, adds cost to, or has cost added by other documents " +
+                           $"({List(blocking)}); their quantities and values would no longer match its lines. Change it in Nexo.");
             }
         }
 
@@ -456,8 +620,46 @@ public static class ReceiptLinesRules
     }
 
     /// <summary>
-    /// The operations as a plan against the receipt's lines, with every refusal: a line that is not there, a discount on a
-    /// changed price, a change that changes nothing, a quantity below what was taken from the line's delivery, a price change
+    /// Nexo's copy against what was read in SQL before it was opened (<see cref="LinkCounts"/>): a link, KPZ, payment or
+    /// settlement made in between refuses; so does a copy whose links cannot be read (null).
+    /// </summary>
+    public static List<string> CheckCopyLinks(LinkCounts read, LinkCounts? copy, string name)
+    {
+        if (copy == null)
+        {
+            return new List<string> { $"{name}: its links, corrections and payments could not be read on Nexo's copy; nothing was saved." };
+        }
+
+        var errors = new List<string>();
+        void Compare(string what, int inSql, int onCopy)
+        {
+            if (inSql != onCopy)
+            {
+                errors.Add($"{name}: {what}: {onCopy} on Nexo's copy, {inSql} read in SQL; it changed while it was read. Read it " +
+                           "again; nothing was saved.");
+            }
+        }
+
+        Compare("linked document (DokumentPowiazany)", read.LinkedTo, copy.LinkedTo);
+        Compare("related documents (DokumentyPowiazane)", read.Related, copy.Related);
+        Compare("documents it realizes", read.Realizes, copy.Realizes);
+        Compare("documents realizing it", read.RealizedBy, copy.RealizedBy);
+        Compare("associations as the main document", read.Associates, copy.Associates);
+        Compare("associations as the associated document", read.AssociatedBy, copy.AssociatedBy);
+        Compare("RW and DS documents", read.WarehouseDocuments, copy.WarehouseDocuments);
+        Compare("line it adds cost to", read.CostLine, copy.CostLine);
+        Compare("sale pickup", read.SalePickup, copy.SalePickup);
+        Compare("source trade document (DokumentZrodlowy)", read.Source, copy.Source);
+        Compare("costs added to its lines (DokumentyZwiekszajaceKoszty)", read.CostsAdded, copy.CostsAdded);
+        Compare("corrections (KPZ)", read.Corrections, copy.Corrections);
+        Compare("payments (PlatnosciDokumentow)", read.Payments, copy.Payments);
+        Compare("settlements (Rozrachunek)", read.Settlements, copy.Settlements);
+        return errors;
+    }
+
+    /// <summary>
+    /// The operations as a plan against the receipt's lines, with every refusal: a line that is not there, a change of a
+    /// discounted line (its value is not quantity x price), a change that changes nothing, a quantity below what was taken from the line's delivery, a price change
     /// or removal of a line something was taken from (Nexo refuses both; the issues would keep their cost), a line whose
     /// taken quantity could not be read, a line in a realization, and a receipt left without lines.
     /// </summary>
@@ -525,10 +727,10 @@ public static class ReceiptLinesRules
             }
 
             var refused = false;
-            if (priceChanges && (line.DiscountPercent != 0m || line.DiscountValue != 0m))
+            if (line.DiscountPercent != 0m || line.DiscountValue != 0m)
             {
-                errors.Add($"{at}: {lineName} has a discount ({Number(line.DiscountPercent)}%, {Number(line.DiscountValue)}); only the price " +
-                           "of an undiscounted line is changed.");
+                errors.Add($"{at}: {lineName} has a discount ({Number(line.DiscountPercent)}%, {Number(line.DiscountValue)}); only an " +
+                           "undiscounted line is changed here (its value is checked as quantity x price). Change it in Nexo.");
                 refused = true;
             }
 
@@ -706,16 +908,73 @@ public static class ReceiptLinesRules
         Compare(errors, "status", before.StatusId, after.StatusId);
         Compare(errors, "supplier", before.SupplierId, after.SupplierId);
         Compare(errors, "currency", before.Currency, after.Currency);
+        Compare(errors, "VAT calculation (WyliczVAT)", before.CalculatesVat, after.CalculatesVat);
+        Compare(errors, "amount to pay calculation (WyliczKwoteDoZaplaty)", before.CalculatesAmountToPay, after.CalculatesAmountToPay);
         return errors;
     }
 
-    /// <summary>The receipt's net total must be the sum of its lines' net values (Nexo's own summary, <c>Podsumuj</c>).</summary>
-    public static string? TotalError(decimal netTotal, IReadOnlyList<LineState> lines)
+    /// <summary>
+    /// The receipt's totals against its lines (a PZ has no VAT tables; Nexo sums its lines): the net and gross totals are the
+    /// sums of the lines' net and gross values, and the amount to pay (<c>KwotaDoZaplaty</c>, calculated:
+    /// <c>WyliczKwoteDoZaplaty</c>) is the gross total.
+    /// </summary>
+    public static List<string> TotalErrors(decimal netTotal, decimal grossTotal, decimal amountToPay, IReadOnlyList<LineState> lines)
     {
-        var sum = lines.Sum(l => l.ValueNet);
-        return netTotal == sum
-            ? null
-            : $"The receipt's net total would be {Number(netTotal)}, its lines add up to {Number(sum)}.";
+        var errors = new List<string>();
+        var net = lines.Sum(l => l.ValueNet);
+        if (netTotal != net)
+        {
+            errors.Add($"The receipt's net total would be {Number(netTotal)}, its lines add up to {Number(net)}.");
+        }
+
+        var gross = lines.Sum(l => l.ValueGross);
+        if (grossTotal != gross)
+        {
+            errors.Add($"The receipt's gross total would be {Number(grossTotal)}, its lines add up to {Number(gross)}.");
+        }
+
+        if (amountToPay != grossTotal)
+        {
+            errors.Add($"The receipt's amount to pay (KwotaDoZaplaty) would be {Number(amountToPay)}, not its gross total {Number(grossTotal)}.");
+        }
+
+        return errors;
+    }
+
+    /// <summary>
+    /// What the plan takes out of stock per product (base unit, only positive): lines lowered or removed, less lines of the
+    /// same product raised or added. An added line counts only in the card's base unit (<see cref="PlannedAdd.BaseQuantity"/>);
+    /// a line without a product counts nothing.
+    /// </summary>
+    public static Dictionary<int, decimal> StockTakenOut(Plan plan, IReadOnlyList<LineFacts> lines)
+    {
+        var byId = lines.ToDictionary(l => l.Id);
+        var net = new Dictionary<int, decimal>();
+        void Count(int? product, decimal quantity)
+        {
+            if (product is int id)
+            {
+                net[id] = (net.TryGetValue(id, out var sum) ? sum : 0m) + quantity;
+            }
+        }
+
+        foreach (var change in plan.Changes.Where(c => c.QuantityChanges))
+        {
+            var line = byId[change.LineId];
+            Count(line.ProductId, line.BaseQuantity - BaseQuantity(line, change.Quantity));
+        }
+
+        foreach (var removed in plan.Removed)
+        {
+            Count(byId[removed].ProductId, byId[removed].BaseQuantity);
+        }
+
+        foreach (var add in plan.Adds.Where(a => a.BaseQuantity != null))
+        {
+            Count(add.ProductId, -add.BaseQuantity!.Value);
+        }
+
+        return net.Where(p => p.Value > 0m).ToDictionary(p => p.Key, p => p.Value);
     }
 
     /// <summary>
@@ -810,6 +1069,284 @@ public static class ReceiptLinesRules
         return errors;
     }
 
+    /// <summary>What was taken from a line's delivery by the stock records: its issues and reservations, base unit.</summary>
+    public static decimal TakenOf(IEnumerable<StockRecord> stock, int lineId) =>
+        stock.Where(r => r.LineId == lineId && r.Kind is StockIssue or StockReservation).Sum(r => r.Quantity);
+
+    /// <summary>
+    /// The record as answered to the API key: whole when its issuing document is in a granted branch
+    /// (<see cref="StockRecord.IssuerVisible"/>) or it names none, else without that document's id and number and without
+    /// the issue's cost (<see cref="StockRecord.Withheld"/>), as <c>DocumentPartyRules.RedactStock</c> (PR #148) and
+    /// <c>GET {id}/line-links</c>. Records are compared whole; only what is answered is redacted.
+    /// </summary>
+    public static StockRecord RedactStock(StockRecord record) =>
+        record.DocumentId == null || record.IssuerVisible
+            ? record
+            : record with { DocumentId = null, DocumentNumber = null, Cost = null, Withheld = true };
+
+    /// <summary>
+    /// The stock of each line the plan changes, before anything is opened: its own receipts bring in its quantity (base unit),
+    /// its warehouse cost now (<see cref="StockCost"/>, the highest <c>Lp</c>) is its net value for that quantity, and no
+    /// cost was added to it (<see cref="StockExtraCost"/>). Otherwise the read-back could not tell what the save did; such a
+    /// line (a cost correction, a cost added, VAT not deducted) is changed in Nexo. A line without stock (a service) has none.
+    /// </summary>
+    public static List<string> CheckStockBefore(Plan plan, IReadOnlyList<LineFacts> lines, IReadOnlyList<StockRecord> stock)
+    {
+        var errors = new List<string>();
+        var byId = lines.ToDictionary(l => l.Id);
+        foreach (var change in plan.Changes)
+        {
+            var line = byId[change.LineId];
+            var records = stock.Where(r => r.LineId == line.Id).ToList();
+            if (records.Count == 0 && line.Received == 0m)
+            {
+                continue;
+            }
+
+            errors.AddRange(LineStockErrors(line.Id, line.BaseQuantity, line.ValueNet, records)
+                .Select(e => e + " Change it in Nexo; nothing was opened."));
+        }
+
+        return errors;
+    }
+
+    /// <summary>
+    /// The stock read again right before the save against the first read: what changed in between is a warning (an issue
+    /// entered in Subiekt meanwhile); the plan is made again with what is taken now (<see cref="MakePlan"/>,
+    /// <see cref="CheckStockBefore"/>), and any refusal stops the save. Each line's taken quantity is the larger of the first
+    /// figure and the one now.
+    /// </summary>
+    public static (List<string> Errors, List<string> Warnings) CheckStockAgain(
+        IReadOnlyList<ReceiptLineOperation> operations,
+        IReadOnlyList<LineFacts> lines,
+        Plan plan,
+        IReadOnlyList<StockRecord> first,
+        IReadOnlyList<StockRecord> second,
+        string name)
+    {
+        var between = StockChanges(first, second);
+        var warnings = between.Changed.Concat(between.TakenMeanwhile)
+            .Select(w => $"Between the first read and the save: {w}")
+            .ToList();
+        var now = lines.Select(l => l with { Taken = l.Taken is decimal taken ? Math.Max(taken, TakenOf(second, l.Id)) : null }).ToList();
+        var (again, errors) = MakePlan(operations, now, name);
+        if (errors.Count == 0)
+        {
+            errors.AddRange(CheckStockBefore(again, now, second));
+        }
+
+        return (errors.Select(e => $"Right before the save: {e}").ToList(), warnings);
+    }
+
+    /// <summary>
+    /// <paramref name="after"/> against <paramref name="before"/> as they must stand when nothing but other documents moved
+    /// them: every record the same; a new issue, reservation or return of another document is
+    /// <see cref="StockDifferences.TakenMeanwhile"/>, as long as everything else is the same.
+    /// </summary>
+    public static StockDifferences StockChanges(IReadOnlyList<StockRecord> before, IReadOnlyList<StockRecord> after)
+    {
+        var was = Keyed(before);
+        var now = Keyed(after);
+        var changes = new List<string>();
+        foreach (var (key, record) in was.OrderBy(p => p.Key.Table, StringComparer.Ordinal).ThenBy(p => p.Key.Id))
+        {
+            CompareKept(changes, record, now.GetValueOrDefault(key));
+        }
+
+        foreach (var record in after.Where(r => !TakenOrReturned(r) && !was.ContainsKey(Key(r))))
+        {
+            changes.Add($"stock: {Shown(record)} is new.");
+        }
+
+        return New(changes, after.Where(r => TakenOrReturned(r) && !was.ContainsKey(Key(r))), before, after);
+    }
+
+    /// <summary>
+    /// The stock after the save against right before it, as the plan makes it (<see cref="StockDifferences.Changed"/> is
+    /// 500, not kept): every record of a line the plan does not touch the same; on a changed line every issue, reservation and
+    /// return the same, its own receipts bringing in its saved quantity (base unit) in the warehouses they were in, its cost
+    /// now its saved net value for that quantity, no cost added; nothing left of a removed line
+    /// (<paramref name="removedReceiptsLeft"/>: its receipts still found by id); a new line received the same way into
+    /// <paramref name="warehouse"/>. A new issue, reservation or return of another document is
+    /// <see cref="StockDifferences.TakenMeanwhile"/> when everything else is as planned.
+    /// </summary>
+    public static StockDifferences CheckStockSaved(
+        Plan plan,
+        IReadOnlyList<StockRecord> before,
+        IReadOnlyList<StockRecord> after,
+        IReadOnlyList<SavedLine> saved,
+        IReadOnlyCollection<int> idsBefore,
+        IReadOnlyCollection<int> removedReceiptsLeft,
+        string? warehouse)
+    {
+        var changed = plan.Changes.Select(c => c.LineId).ToHashSet();
+        var removed = plan.Removed.ToHashSet();
+        var added = saved.Where(s => !idsBefore.Contains(s.Id)).Select(s => s.Id).ToHashSet();
+        var was = Keyed(before);
+        var now = Keyed(after);
+        var changes = new List<string>();
+
+        // Kept as it was: every record of an untouched line; the issues, reservations and returns of a changed line.
+        foreach (var (key, record) in was.OrderBy(p => p.Key.Table, StringComparer.Ordinal).ThenBy(p => p.Key.Id))
+        {
+            if (removed.Contains(record.LineId) || (changed.Contains(record.LineId) && !TakenOrReturned(record)))
+            {
+                continue;
+            }
+
+            CompareKept(changes, record, now.GetValueOrDefault(key));
+        }
+
+        foreach (var record in after.Where(r => removed.Contains(r.LineId)))
+        {
+            changes.Add($"stock: {Shown(record)} of removed line {record.LineId} is still there.");
+        }
+
+        foreach (var receipt in removedReceiptsLeft.OrderBy(r => r))
+        {
+            var line = before.FirstOrDefault(r => r.Kind == StockReceipt && r.Id == receipt)?.LineId;
+            changes.Add($"stock: receipt {receipt} of removed line {line?.ToString(CultureInfo.InvariantCulture) ?? "?"} is still in stock.");
+        }
+
+        // A changed or new line: what it brings in and what it costs follow the saved line.
+        foreach (var line in saved.Where(s => changed.Contains(s.Id) || added.Contains(s.Id)).OrderBy(s => s.Id))
+        {
+            var records = after.Where(r => r.LineId == line.Id).ToList();
+            var had = before.Where(r => r.LineId == line.Id).ToList();
+            if (changed.Contains(line.Id) && records.Count == 0 && had.Count == 0)
+            {
+                continue;
+            }
+
+            changes.AddRange(LineStockErrors(line.Id, line.BaseQuantity, line.ValueNet, records).Select(e => $"stock: {e}"));
+            var warehouses = added.Contains(line.Id)
+                ? new HashSet<string?> { warehouse }
+                : had.Where(r => r.Kind == StockReceipt && !r.Return).Select(r => r.Warehouse).ToHashSet();
+            foreach (var receipt in records.Where(r => r.Kind == StockReceipt && !r.Return && !warehouses.Contains(r.Warehouse)))
+            {
+                changes.Add($"stock: line {line.Id}: receipt {receipt.Id} is in warehouse {receipt.Warehouse ?? "(none)"}, not " +
+                            $"{string.Join(" or ", warehouses.Select(w => w ?? "(none)"))}.");
+            }
+        }
+
+        // A lot, receipt or cost record that appeared on an untouched line was made by the save.
+        foreach (var record in after.Where(r => !TakenOrReturned(r) && !was.ContainsKey(Key(r)) && !changed.Contains(r.LineId) && !added.Contains(r.LineId)))
+        {
+            changes.Add($"stock: {Shown(record)} is new.");
+        }
+
+        return New(changes, after.Where(r => TakenOrReturned(r) && !was.ContainsKey(Key(r))), before, after);
+    }
+
+    /// <summary>A line's stock against its quantity in the base unit and its net value (<see cref="CheckStockBefore"/>).</summary>
+    private static List<string> LineStockErrors(int lineId, decimal baseQuantity, decimal valueNet, IReadOnlyList<StockRecord> records)
+    {
+        var errors = new List<string>();
+        var received = records.Where(r => r.Kind == StockReceipt && !r.Return).Sum(r => r.Quantity);
+        if (received != baseQuantity)
+        {
+            errors.Add($"line {lineId}: its receipts bring in {Number(received)}, its quantity is {Number(baseQuantity)} in the base unit.");
+        }
+
+        var cost = records.Where(r => r.Kind == StockCost).OrderByDescending(r => r.Order ?? -1).ThenByDescending(r => r.Id).FirstOrDefault();
+        if (cost == null)
+        {
+            errors.Add($"line {lineId}: no warehouse cost of its delivery (Przyjecie.KosztPierwotny) was read.");
+        }
+        else if (cost.Quantity != baseQuantity || cost.Cost is not decimal value || Math.Abs(value - valueNet) > RoundingTolerance)
+        {
+            errors.Add($"line {lineId}: its warehouse cost {Number(cost.Cost)} for {Number(cost.Quantity)} (cost record {cost.Id}, Lp " +
+                       $"{Number(cost.Order)}) is not its net value {Number(valueNet)} for {Number(baseQuantity)}.");
+        }
+
+        var extra = records.Where(r => r.Kind == StockExtraCost).ToList();
+        if (extra.Count > 0)
+        {
+            errors.Add($"line {lineId}: a cost added to its delivery (Przyjecie.KosztyDodatkowe: {string.Join(", ", extra.Select(Shown))}).");
+        }
+
+        return errors;
+    }
+
+    /// <summary>An issue, a reservation or a return: what other documents put on the line's lots.</summary>
+    private static bool TakenOrReturned(StockRecord record) =>
+        record.Kind is StockIssue or StockReservation || (record.Kind == StockReceipt && record.Return);
+
+    /// <summary>An issue and a reservation are both a <c>Rozchod</c>: a reservation that became an issue is one record.</summary>
+    private static (string Table, int Id) Key(StockRecord record) => (record.Kind == StockReservation ? StockIssue : record.Kind, record.Id);
+
+    private static Dictionary<(string Table, int Id), StockRecord> Keyed(IEnumerable<StockRecord> records) =>
+        records.GroupBy(Key).ToDictionary(g => g.Key, g => g.First());
+
+    private static void CompareKept(List<string> changes, StockRecord record, StockRecord? kept)
+    {
+        if (kept == null)
+        {
+            changes.Add($"stock: {Shown(record)} is gone.");
+        }
+        else if (kept != record)
+        {
+            var (from, to) = (Shown(record), Shown(kept));
+            changes.Add(from != to
+                ? $"stock: {from} is now {to}."
+                : $"stock: {from} changed in a field of a document in a branch this API key was not granted.");
+        }
+    }
+
+    /// <summary>
+    /// New issues, reservations and returns: another document's (<see cref="MayBeTakenMeanwhile"/>) when nothing else
+    /// changed, else what the save did.
+    /// </summary>
+    private static StockDifferences New(List<string> changes, IEnumerable<StockRecord> appeared, IReadOnlyList<StockRecord> before,
+        IReadOnlyList<StockRecord> after)
+    {
+        var unchanged = changes.Count == 0;
+        var meanwhile = new List<string>();
+        foreach (var record in appeared.OrderBy(r => Key(r).Table, StringComparer.Ordinal).ThenBy(r => r.Id))
+        {
+            if (unchanged && MayBeTakenMeanwhile(record, before, after))
+            {
+                meanwhile.Add($"stock: {Shown(record)} is new: another document took it from the PZ (e.g. a WZ entered in Subiekt) " +
+                              "meanwhile; everything else is as planned.");
+            }
+            else
+            {
+                changes.Add($"stock: {Shown(record)} is new.");
+            }
+        }
+
+        return new StockDifferences(changes, meanwhile);
+    }
+
+    /// <summary>
+    /// Whether a new record can come from another document: from a receipt of the same line, a reservation or a return, or
+    /// an issue of a document that had taken nothing from the PZ before. Another issue of a document that took from it
+    /// already may come from the save.
+    /// </summary>
+    private static bool MayBeTakenMeanwhile(StockRecord record, IReadOnlyList<StockRecord> before, IReadOnlyList<StockRecord> after) =>
+        (record.Kind == StockReceipt
+         || before.Concat(after).Any(r => r.Kind == StockReceipt && r.Id == record.ReceiptId && r.LineId == record.LineId))
+        && (record.Kind is StockReservation or StockReceipt
+            || (record.Kind == StockIssue && record.DocumentId != null && before.All(r => r.DocumentId != record.DocumentId)));
+
+    private static string Shown(StockRecord record) => Describe(RedactStock(record));
+
+    /// <summary>A stock record as listed in messages, e.g. "(issue 129474 of line 141851, lot 500, receipt 600, quantity 3, …)".</summary>
+    private static string Describe(StockRecord r)
+    {
+        var parts = new List<string> { $"{(r.Return ? "return " : string.Empty)}{r.Kind} {r.Id} of line {r.LineId}" };
+        if (r.Kind != StockLot && r.LotId is int lot) parts.Add($"lot {lot}");
+        if (r.Kind is StockIssue or StockReservation && r.ReceiptId is int receipt) parts.Add($"receipt {receipt}");
+        parts.Add($"quantity {Number(r.Quantity)}");
+        if (r.Date is DateTime date) parts.Add(Day(date));
+        if (r.Warehouse != null) parts.Add($"warehouse {r.Warehouse}");
+        if (r.DocumentId is int document) parts.Add($"by {r.DocumentNumber ?? "document"} (id {document})");
+        if (r.Withheld) parts.Add("by a document in a branch this API key was not granted");
+        if (r.Order is int order) parts.Add($"Lp {order}");
+        if (r.Cost is decimal cost) parts.Add($"{(r.Kind is StockCost or StockExtraCost ? "value" : "cost")} {Number(cost)}");
+        return $"({string.Join(", ", parts)})";
+    }
+
     /// <summary>A line as listed in messages: id, product, quantity, unit x net price = net / gross value, VAT.</summary>
     public static string Describe(LineState line) =>
         $"{(line.Id is > 0 ? line.Id.Value.ToString(CultureInfo.InvariantCulture) : "new")} {line.Symbol} {Number(line.Quantity)} {line.Unit} " +
@@ -820,7 +1357,7 @@ public static class ReceiptLinesRules
 
     /// <summary>The line's state before the change.</summary>
     public static LineState StateOf(LineFacts line) =>
-        new(line.Id, line.Symbol, line.Quantity, line.Unit, line.Vat, line.PriceNet, line.ValueNet, line.ValueGross);
+        new(line.Id, line.Symbol, line.Quantity, line.Unit, line.Vat, line.PriceNet, line.ValueNet, line.ValueGross) { VatRate = line.VatRate };
 
     /// <summary>
     /// A quantity in the line's unit converted to the card's base unit at the line's own ratio
@@ -904,6 +1441,11 @@ public static class ReceiptLinesRules
             return new List<string> { $"{at}.quantity: must be above 0; a line is taken off with op remove." };
         }
 
+        if (value > MaxQuantity)
+        {
+            return new List<string> { $"{at}.quantity: at most {Number(MaxQuantity)} in the line's unit." };
+        }
+
         return Decimals(value) > QuantityDecimals
             ? new List<string> { $"{at}.quantity: at most {QuantityDecimals} decimals." }
             : new List<string>();
@@ -921,6 +1463,11 @@ public static class ReceiptLinesRules
             return new List<string> { $"{at}.priceNet: must be above 0." };
         }
 
+        if (value > MaxPriceNet)
+        {
+            return new List<string> { $"{at}.priceNet: at most {Number(MaxPriceNet)} net per unit." };
+        }
+
         return Decimals(value) > PriceDecimals
             ? new List<string>
             {
@@ -931,11 +1478,33 @@ public static class ReceiptLinesRules
             : new List<string>();
     }
 
-    /// <summary>A line's net value must be quantity × price to Nexo's rounding.</summary>
-    private static List<string> ValueErrors(LineState line, string what) =>
-        Math.Abs(line.ValueNet - line.Quantity * line.PriceNet) > RoundingTolerance
-            ? new List<string> { $"Nexo values {what} at {Number(line.ValueNet)} net, not {Number(line.Quantity)} x {Number(line.PriceNet)}." }
-            : new List<string>();
+    /// <summary>
+    /// A line's net value must be quantity × price, and its gross value the net value with its VAT rate, each to Nexo's
+    /// rounding (2 decimals).
+    /// </summary>
+    private static List<string> ValueErrors(LineState line, string what)
+    {
+        var errors = new List<string>();
+        if (Math.Abs(line.ValueNet - line.Quantity * line.PriceNet) > RoundingTolerance)
+        {
+            errors.Add($"Nexo values {what} at {Number(line.ValueNet)} net, not {Number(line.Quantity)} x {Number(line.PriceNet)}.");
+        }
+
+        if (line.VatRate is not decimal rate)
+        {
+            errors.Add($"Nexo gives {what} no VAT rate that can be read, so its gross value cannot be checked.");
+        }
+        else if (GrossOf(line.ValueNet, rate) is var gross && Math.Abs(line.ValueGross - gross) > RoundingTolerance)
+        {
+            errors.Add($"Nexo values {what} at {Number(line.ValueGross)} gross, not {Number(gross)} ({Number(line.ValueNet)} net, VAT {line.Vat ?? "?"}).");
+        }
+
+        return errors;
+    }
+
+    /// <summary>The gross value of <paramref name="net"/> at <paramref name="rate"/> (0.23, or 23 as a percentage), to 2 decimals.</summary>
+    private static decimal GrossOf(decimal net, decimal rate) =>
+        Math.Round(net * (1m + (rate > 1m ? rate / 100m : rate)), 2, MidpointRounding.AwayFromZero);
 
     private static int Decimals(decimal value)
     {

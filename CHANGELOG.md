@@ -17,11 +17,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first: a price change or removal of a line with anything taken from its delivery (issues and dispositions), a quantity
   below it. The response lists the issues and the `cost-correction` range; the recipe (new PZ, `lot-swap`, then the
   price, then KK) is in `docs/BRIDGE-EDIT-CAPABILITIES.md` §3.6.
-- Refused (400, nothing saved): not a PZ, cancelled, not PLN, gross, booked, with a KPZ, linked with an FZ/KFZ,
-  realizing or realized, automatic, paid or settled, locked period, prices with more than 2 decimals, discounts, unknown
-  or ambiguous products, missing units, stock not free or held by quantity reservations, any difference on Nexo's copy.
-  409 on `expectedNumber`/`expectedLines`. `capabilities`: `receiptLineEdit`, `receiptLineEditOperations`,
-  `receiptLineEditFields`. Gap 2 narrowed to lines of other documents.
+- Refused (400, nothing saved): not a PZ, cancelled, not PLN, gross, VAT or the amount to pay not calculated by Nexo
+  (`WyliczVAT`, `WyliczKwoteDoZaplaty`), booked, sent to the accounting office (`StatusWysylki` 2), with a KPZ, linked
+  with any trade document (FZ, KFZ, FW, KFW…), realizing or realized, automatic, with cost added by another document,
+  paid or settled, locked period, prices with more than 2 decimals, any change of a discounted line, quantities or
+  prices above 10 000 000, unknown or ambiguous products, missing units, a changed line whose receipts or delivery cost
+  do not match it, stock not free (net per product of what the change adds back) or held by quantity reservations,
+  links, KPZ or payments made between the SQL read and Nexo's copy, any difference on the copy (gross = net × (1 + VAT
+  rate) per line, totals and amount to pay = sums of the lines). 409 on `expectedNumber`/`expectedLines`.
+  `capabilities`: `receiptLineEdit`, `receiptLineEditOperations`, `receiptLineEditFields`. Gap 2 narrowed to lines of
+  other documents.
+- Stock in the shape of `party` (PR #148): `stockBefore` (read before the change and again right before `Zapisz()`; an
+  issue entered meanwhile is a warning, or refuses when the plan no longer fits) and `stockAfter` (lots, receipts,
+  issues, reservations, delivery costs). After the save every issue and reservation must be as before, each changed or
+  new line received and costed as saved, a removed line's receipts gone; otherwise 500 with `notKept`. An exception
+  before `Zapisz()` gives 500 with `saved: false`.
+- `add` is not idempotent: sent again with a fresh `expectedLines` it adds the line twice.
+- `line-price` and `receipt-lines`: an issuing document in a branch the API key was not granted is shown without its
+  id, number and the issue's cost (`documentAccessible: false`).
 
 ### Security (2026-12-22) - no exception text in responses (COD-3133)
 - A technical error no longer sends the text of its exception (SQL, paths, connection details) or its stack trace to the

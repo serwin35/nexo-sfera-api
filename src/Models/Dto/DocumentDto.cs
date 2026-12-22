@@ -957,11 +957,19 @@ public class ReceiptLineIssueDto
     public int IssueId { get; set; }
     public DateTime Date { get; set; }
     public decimal Quantity { get; set; }
-    /// <summary>The issue's warehouse cost now (<c>Rozchod.KosztMagazynowy</c>).</summary>
+    /// <summary>
+    /// The issue's warehouse cost now (<c>Rozchod.KosztMagazynowy</c>); null, withheld with the document, when the issuing
+    /// document is outside the API key's branches.
+    /// </summary>
     public decimal? WarehouseCost { get; set; }
     public int? DocumentId { get; set; }
     /// <summary>Full number of the issuing document; null for a document outside the API key's branches.</summary>
     public string? DocumentNumber { get; set; }
+    /// <summary>
+    /// true: the issuing document is shown; false: it is in a branch the API key was not granted, so its id, number and the
+    /// issue's cost are withheld; null: no issuing document.
+    /// </summary>
+    public bool? DocumentAccessible { get; set; }
 }
 
 /// <summary>The <c>POST /api/inventory/cost-correction</c> request the changed receipt needs, dry run first.</summary>

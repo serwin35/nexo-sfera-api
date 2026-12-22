@@ -228,7 +228,8 @@ public static class ReceiptLinePrice
     /// <summary>
     /// The issues (<c>Rozchody</c> with a <c>Wydanie</c>) that took from the lot of the line's receipt
     /// (<c>Partia.Przyjecie</c>), returns re-issued included. Read only. A document outside the API key's branches keeps
-    /// its row, date and quantity, not its id and number (<see cref="DocumentReadScope.Readable"/>).
+    /// its row, date and quantity, not its id, number and the issue's cost (<see cref="DocumentReadScope.Readable"/>), as
+    /// <c>receipt-lines</c> and <c>party</c> withhold them in their stock.
     /// </summary>
     internal static List<ReceiptLineIssueDto> Issues(Uchwyt sfera, int intakeId, IReadOnlyCollection<string> grantedBranches)
     {
@@ -257,9 +258,10 @@ public static class ReceiptLinePrice
                     IssueId = r.Id,
                     Date = r.Data,
                     Quantity = r.Ilosc,
-                    WarehouseCost = r.Cost,
+                    WarehouseCost = readable ? r.Cost : null,
                     DocumentId = readable ? r.DocumentId : null,
                     DocumentNumber = readable ? r.Number : null,
+                    DocumentAccessible = r.DocumentId == null ? null : readable,
                 };
             })
             .ToList();

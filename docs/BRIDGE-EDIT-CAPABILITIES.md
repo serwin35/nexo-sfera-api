@@ -863,35 +863,65 @@ for another delivery with 7 other lines.
 - `lot-swap` moves an issue to another delivery but does not recalculate document cost fields; the cost of the issue
   follows the new delivery only after `POST /api/inventory/cost-correction` (KK) over the issue days [bridge].
 
-**What the endpoint does.** One `ExecuteWithLockAsync`: SQL facts → checks → Nexo's copy (`PrzyjeciaZewnetrzne().Znajdz`)
-→ operations in request order (`Ilosc`, `Cena.NettoPrzedRabatem`, `Pozycje.Remove`, `Pozycje.Dodaj(Asortyment, decimal,
-JednostkaMiaryAsortymentu)`) → `Przelicz()` → the copy against the plan → `MoznaZapisac` → (`validateOnly` stops) →
-`Zapisz()` → SQL read-back. Guards:
+**What the endpoint does.** One `ExecuteWithLockAsync`: SQL facts and stock → checks → Nexo's copy
+(`PrzyjeciaZewnetrzne().Znajdz`) → its lines, links, KPZ and payments against the SQL read → operations in request order
+(`Ilosc`, `Cena.NettoPrzedRabatem`, `Pozycje.Remove`, `Pozycje.Dodaj(Asortyment, decimal, JednostkaMiaryAsortymentu)`) →
+`Przelicz()` → the copy against the plan → `MoznaZapisac` → the stock read again → (`validateOnly` stops) → `Zapisz()` →
+SQL read-back of the lines, totals, header and stock. Guards:
 
 - `expectedNumber` and `expectedLines` (every line now: `lineId`, `productSymbol`, `quantity`, `priceNet`) required to
   save; another number or any line missing, extra or different → 409, nothing opened. A `validateOnly` response lists
   `expectedLines`. Unknown fields at any level → 400.
+- **Not idempotent for `add`.** `expectedLines` guards against a stale view, not against a repeat: an `add` sent again
+  with a fresh `expectedLines` (read after the first save) adds the line a second time. After a 500 or a timeout read
+  `GET /api/documents/{id}` and compare its lines before sending anything again.
 - Refused before Nexo opens anything: not a PZ (PW → `line-price`, FZ → KFZ), cancelled, not PLN, calculated from gross,
-  booked or being booked (3–5), with a KPZ, linked with an FZ or KFZ in any relation (told by entity type), realizing or
-  realized by another document (e.g. ZD), automatic (an FZ's PZ), adding cost to another document, paid or settled,
-  payments or links unreadable, in Nexo's locked period (`PeriodLock`, both dates when the setting is unreadable).
-  Associations and related documents are listed (`linkedDocuments`), not refused.
+  VAT or the amount to pay not calculated by Nexo (`WyliczVAT`, `WyliczKwoteDoZaplaty` off), booked or being booked
+  (3–5), sent to the accounting office (`DokumentDoKsiegowania.StatusWysylki` 2), with a KPZ, linked with any trade
+  document (`DokumentHandlowy`: FZ, KFZ, FW, KFW…) in any relation (told by entity type), realizing or realized by
+  another document (e.g. ZD), automatic (an FZ's PZ), adding cost to another document or with a document adding cost to
+  its lines (`PozycjaDokumentu.DokumentyZwiekszajaceKoszty`), paid or settled, payments or links unreadable, in Nexo's
+  locked period (`PeriodLock`, both dates when the setting is unreadable). Associations and related documents are listed
+  (`linkedDocuments`), not refused.
 - Per line, against what was taken from its delivery (SQL: `Przyjecie.Partie[].Przychody[].Rozchody`, issues and
-  dispositions, base unit; Nexo's own `PodajIloscNierozchodowana` on the copy must not show more): a price change with
-  anything taken, a removal with anything taken, a quantity below what was taken; a line in a line realization; a
-  discounted line's price; a change that changes nothing; prices > 2 decimals or ≤ 0; quantities ≤ 0 (removal is `remove`)
-  or > 4 decimals; a receipt left without lines.
+  dispositions, base unit, the larger of that sum and the stock records below; Nexo's own `PodajIloscNierozchodowana` on
+  the copy must not show more): a price change with anything taken, a removal with anything taken, a quantity below what
+  was taken; a line in a line realization; any change of a discounted line (its value is not quantity × price); a change
+  that changes nothing; prices > 2 decimals, ≤ 0 or above 10 000 000; quantities ≤ 0 (removal is `remove`), > 4 decimals
+  or above 10 000 000 (a huge number threw `OverflowException` before); a receipt left without lines.
+- Stock of each changed line before anything is opened (`Przyjecie.Partie`, `Przychody`, `Rozchody`,
+  `Przyjecie.KosztPierwotny`/`KorektyKosztow`, `KosztyDodatkowe`): its own receipts (returns and transfers aside) bring in
+  its quantity in the base unit, its delivery's cost now (the `KosztPrzyjecia` with the highest `Lp`) is its net value
+  for that quantity, no cost was added. Otherwise (a cost correction, a cost added, VAT not deducted) it is changed in
+  Nexo: the read-back could not tell what the save did.
 - New lines: product by `productId` or a unique `productSymbol`; refused when missing, ambiguous, in the recycle bin, a
   service, or without the unit named (symbol or name; default the base unit); refused when Nexo gives it a discount.
-- Stock going out (lowered or removed lines): free on the receipt's day and now (`IloscWolna`) and enough left now for
+- Stock going out per product (lowered or removed lines, less lines of the same product raised or added; an added line
+  counts only in the card's base unit): free on the receipt's day and now (`IloscWolna`) and enough left now for
   quantity reservations (`IloscZarezerwowanaIlosciowo`, which `IloscWolna` does not subtract).
-- On the copy: untouched lines identical (product, quantity, unit, VAT, price, values), changed lines exactly as planned
-  with value = quantity × price ± 0.005, one new line per `add` and nothing else (e.g. no deposit line), header (number,
-  dates, warehouse, status, supplier, currency) unchanged, net total = Σ line net values.
-- After `Zapisz()`: lines, totals and header read back in SQL; any difference → 500 `notKept` (`saved: true`).
-  `Zapisz()` throwing → 500, `saved` absent.
+- On the copy, before any operation: its lines are the ones read, and its links, KPZ, payments and settlements are
+  counted as in SQL (`DokumentPowiazany`, `DokumentyPowiazane`, realization, associations, RW/DS, cost lines, sale
+  pickup, `DokumentZrodlowy`, `DokumentyZwiekszajaceKoszty`, `DokumentyKPZ`, `PlatnosciDokumentow`, `Rozrachunek`);
+  anything made in between refuses.
+- On the copy, after the operations: untouched lines identical (product, quantity, unit, VAT and its rate, price,
+  values), changed and new lines exactly as planned with net value = quantity × price and gross value = net × (1 + VAT
+  rate), each ± 0.005; one new line per `add` and nothing else (e.g. no deposit line); header (number, dates, warehouse,
+  status, supplier, currency, `WyliczVAT`, `WyliczKwoteDoZaplaty`) unchanged; net and gross totals = Σ of the lines;
+  amount to pay (`KwotaDoZaplaty`) = gross total.
+- Right before `Zapisz()` the stock is read again and the plan made again with what is taken now (an issue entered in
+  Subiekt meanwhile): if it no longer fits, nothing is saved; if it does, the difference is a warning. This read is what
+  the read-back compares with (`stockBefore`).
+- After `Zapisz()`: lines, totals, amount to pay, header and stock read back in SQL. Stock (`stockAfter`): every record
+  of an untouched line as it was; on a changed line every issue, reservation and return as it was, its own receipts
+  bringing in the saved quantity in the warehouses they were in, its cost now the saved net value; a removed line's
+  receipts gone (also looked up by id); a new line received into the receipt's warehouse at its net value. A new issue of
+  another document is a warning. Any other difference → 500 with `notKept` (`saved: true`). `Zapisz()` throwing → 500,
+  `saved` absent. Any exception before `Zapisz()` → 500 with `saved: false`.
 - The response lists every line before (with `taken` and `issues`: document, date, quantity, warehouse cost) and after,
-  and, when a line the operations name has issues, the `cost-correction` range they need once moved and repriced.
+  the stock before and after (`stockBefore`, `stockAfter`: kind, id, line, lot, receipt, quantity, date, warehouse,
+  issuing document, cost; the shape of `party`'s stock), and, when a line the operations name has issues, the
+  `cost-correction` range they need once moved and repriced. An issuing document in a branch the API key was not granted
+  is shown without its id, number and cost (`documentAccessible: false`), here and in `line-price`.
 
 **Recipe: split a placeholder PZ** (PZ MG/2026/09/82, 3 of 4 issued on RW MG/2026/09/22 on 28.09.2026):
 
@@ -1055,9 +1085,14 @@ Whether Nexo's JPK generator takes exactly `DataWprowadzenia` was not read from 
   VATIN on a card that is not an EU taxpayer is refused (the docs say `NIPUE` needs `PodatnikUE`, the validator only
   checks the reverse; the bridge always sets both).
 - `PUT /api/warehouse-documents/{id}/receipt-lines` (3.6) compiled against SDK 63.0.0.9652 but never ran: that EF6
-  translates the line projections (`Cena.NettoPrzedRabatem`, `Cena.RabatWartosc`, the delivery sums over
-  `Przyjecie.Partie[].Przychody[].Rozchody`), that `Pozycje.Remove` and `Pozycje.Dodaj(Asortyment, decimal,
+  translates the line and stock projections (`Cena.NettoPrzedRabatem`, `Cena.RabatWartosc`, `StawkaVat.Stawka`,
+  `Przyjecie.Partie[].Przychody[].Rozchody`, `Przyjecie.KosztPierwotny`/`KorektyKosztow`/`KosztyDodatkowe`,
+  `DokumentyZwiekszajaceKoszty`), that `Pozycje.Remove` and `Pozycje.Dodaj(Asortyment, decimal,
   JednostkaMiaryAsortymentu)` on a saved PZ's copy save as expected, that Nexo keeps a 2-decimal price exactly, that it
-  allows a quantity change on a partly issued line, and whether it adds lines of its own (deposits); the copy and
-  read-back checks refuse whatever differs. First use: `validateOnly` on PZ 09/82 after the `lot-swap`.
+  allows a quantity change on a partly issued line, whether it adds lines of its own (deposits), and what it does to the
+  stock on a save: whether a changed line's receipt and lot keep their ids (issues point at them), whether its cost is
+  rewritten in `KosztPierwotny` or added as a correction with a higher `Lp` (both pass), and whether a PZ line's gross is
+  net × (1 + rate) and its totals the sums of its lines (no VAT tables on a PZ); the copy and read-back checks refuse or
+  report whatever differs. Before the first production write, try it on a copy of the database (the list is in PR
+  #149); then `validateOnly` on PZ 09/82 after the `lot-swap`.
 - Everything marked [unverified] above.
