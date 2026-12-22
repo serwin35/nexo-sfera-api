@@ -174,7 +174,7 @@ public class OffersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting offers");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving offers", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving offers", ServerError.Details(HttpContext)));
         }
     }
 
@@ -219,7 +219,7 @@ public class OffersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting offer {Id}", id);
-            return StatusCode(500, ApiResponse<OfferDto>.Error("Error retrieving offer", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<OfferDto>.Error("Error retrieving offer", ServerError.Details(HttpContext)));
         }
     }
 
@@ -261,7 +261,7 @@ public class OffersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting offer by number {Number}", normalized);
-            return StatusCode(500, ApiResponse<OfferDto>.Error("Error retrieving offer", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<OfferDto>.Error("Error retrieving offer", ServerError.Details(HttpContext)));
         }
     }
 
@@ -336,7 +336,7 @@ public class OffersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting offers for customer {CustomerId}", customerId);
-            return StatusCode(500, ApiResponse<List<OfferSummaryDto>>.Error("Error retrieving offers", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<OfferSummaryDto>>.Error("Error retrieving offers", ServerError.Details(HttpContext)));
         }
     }
 
@@ -503,7 +503,7 @@ public class OffersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating offer");
-            return StatusCode(500, ApiResponse<OfferDto>.Error("Error creating offer", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<OfferDto>.Error("Error creating offer", ServerError.Details(HttpContext)));
         }
     }
 
@@ -585,7 +585,7 @@ public class OffersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error accepting offer {Id}", id);
-            return StatusCode(500, ApiResponse<OfferDto>.Error("Error accepting offer", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<OfferDto>.Error("Error accepting offer", ServerError.Details(HttpContext)));
         }
     }
 
@@ -662,7 +662,7 @@ public class OffersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error closing offer {Id}", id);
-            return StatusCode(500, ApiResponse<OfferDto>.Error("Error closing offer", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<OfferDto>.Error("Error closing offer", ServerError.Details(HttpContext)));
         }
     }
 

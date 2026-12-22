@@ -106,7 +106,7 @@ public class ArchivesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting archive entries");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving archive entries", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving archive entries", ServerError.Details(HttpContext)));
         }
     }
 
@@ -145,7 +145,7 @@ public class ArchivesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting archive entry {Id}", id);
-            return StatusCode(500, ApiResponse<ArchiveEntryDto>.Error("Error retrieving archive entry", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ArchiveEntryDto>.Error("Error retrieving archive entry", ServerError.Details(HttpContext)));
         }
     }
 

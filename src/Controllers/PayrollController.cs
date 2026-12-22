@@ -99,7 +99,7 @@ public class PayrollController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting payroll lists");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving payroll lists", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving payroll lists", ServerError.Details(HttpContext)));
         }
     }
 
@@ -132,7 +132,7 @@ public class PayrollController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting payroll list {Id}", id);
-            return StatusCode(500, ApiResponse<PayrollListDto>.Error("Error retrieving payroll list", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<PayrollListDto>.Error("Error retrieving payroll list", ServerError.Details(HttpContext)));
         }
     }
 
@@ -216,7 +216,7 @@ public class PayrollController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting pay slips");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving pay slips", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving pay slips", ServerError.Details(HttpContext)));
         }
     }
 
@@ -249,7 +249,7 @@ public class PayrollController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting pay slip {Id}", id);
-            return StatusCode(500, ApiResponse<PaySlipDto>.Error("Error retrieving pay slip", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<PaySlipDto>.Error("Error retrieving pay slip", ServerError.Details(HttpContext)));
         }
     }
 

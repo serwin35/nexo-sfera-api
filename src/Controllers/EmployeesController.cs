@@ -104,7 +104,7 @@ public class EmployeesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting employees");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving employees", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving employees", ServerError.Details(HttpContext)));
         }
     }
 
@@ -147,7 +147,7 @@ public class EmployeesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting employee {Id}", id);
-            return StatusCode(500, ApiResponse<EmployeeDto>.Error("Error retrieving employee", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<EmployeeDto>.Error("Error retrieving employee", ServerError.Details(HttpContext)));
         }
     }
 
@@ -186,7 +186,7 @@ public class EmployeesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting employee by symbol {Symbol}", symbol);
-            return StatusCode(500, ApiResponse<EmployeeDto>.Error("Error retrieving employee", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<EmployeeDto>.Error("Error retrieving employee", ServerError.Details(HttpContext)));
         }
     }
 
@@ -228,7 +228,7 @@ public class EmployeesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting employee by PESEL");
-            return StatusCode(500, ApiResponse<EmployeeDto>.Error("Error retrieving employee", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<EmployeeDto>.Error("Error retrieving employee", ServerError.Details(HttpContext)));
         }
     }
 

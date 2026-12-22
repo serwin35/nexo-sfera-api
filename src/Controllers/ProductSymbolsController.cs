@@ -43,7 +43,7 @@ public class ProductSymbolsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error validating symbol {Symbol}", symbol);
-            return StatusCode(500, ApiResponse<SymbolValidationResult>.Error("Error validating symbol", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<SymbolValidationResult>.Error("Error validating symbol", ServerError.Details(HttpContext)));
         }
     }
 
@@ -80,7 +80,7 @@ public class ProductSymbolsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error analyzing sequence for {SupplierCode}{CategoryCode}", supplierCode, categoryCode);
-            return StatusCode(500, ApiResponse<SequenceAnalysisResult>.Error("Error analyzing sequence", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<SequenceAnalysisResult>.Error("Error analyzing sequence", ServerError.Details(HttpContext)));
         }
     }
 
@@ -124,7 +124,7 @@ public class ProductSymbolsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error generating next symbol for {SupplierCode}{CategoryCode}", supplierCode, categoryCode);
-            return StatusCode(500, ApiResponse<NextSymbolResult>.Error("Error generating next symbol", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<NextSymbolResult>.Error("Error generating next symbol", ServerError.Details(HttpContext)));
         }
     }
 
@@ -155,7 +155,7 @@ public class ProductSymbolsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error checking symbol {Symbol}", symbol);
-            return StatusCode(500, ApiResponse<SymbolCheckResult>.Error("Error checking symbol", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<SymbolCheckResult>.Error("Error checking symbol", ServerError.Details(HttpContext)));
         }
     }
 
@@ -190,7 +190,7 @@ public class ProductSymbolsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error generating variant symbol for {BaseSymbol}_{VariantCode}", baseSymbol, variantCode);
-            return StatusCode(500, ApiResponse<VariantSymbolResult>.Error("Error generating variant symbol", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<VariantSymbolResult>.Error("Error generating variant symbol", ServerError.Details(HttpContext)));
         }
     }
 
@@ -209,7 +209,7 @@ public class ProductSymbolsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting supplier codes");
-            return StatusCode(500, ApiResponse<List<string>>.Error("Error getting supplier codes", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<string>>.Error("Error getting supplier codes", ServerError.Details(HttpContext)));
         }
     }
 
@@ -229,7 +229,7 @@ public class ProductSymbolsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting category codes");
-            return StatusCode(500, ApiResponse<List<string>>.Error("Error getting category codes", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<string>>.Error("Error getting category codes", ServerError.Details(HttpContext)));
         }
     }
 
@@ -248,7 +248,7 @@ public class ProductSymbolsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting symbol statistics");
-            return StatusCode(500, ApiResponse<SymbolStatistics>.Error("Error getting statistics", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<SymbolStatistics>.Error("Error getting statistics", ServerError.Details(HttpContext)));
         }
     }
 
@@ -309,7 +309,7 @@ public class ProductSymbolsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error batch generating symbols");
-            return StatusCode(500, ApiResponse<List<string>>.Error("Error batch generating symbols", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<string>>.Error("Error batch generating symbols", ServerError.Details(HttpContext)));
         }
     }
 }

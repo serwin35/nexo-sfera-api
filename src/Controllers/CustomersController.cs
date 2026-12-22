@@ -964,7 +964,7 @@ public class CustomersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting customers");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving customers", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving customers", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1041,7 +1041,7 @@ public class CustomersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting customers (full)");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving customers", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving customers", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1086,7 +1086,7 @@ public class CustomersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting customer {Id}", id);
-            return StatusCode(500, ApiResponse<CustomerDto>.Error("Error retrieving customer", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<CustomerDto>.Error("Error retrieving customer", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1152,7 +1152,7 @@ public class CustomersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting customer by NIP {Nip}", nip);
-            return StatusCode(500, ApiResponse<CustomerDto>.Error("Error retrieving customer", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<CustomerDto>.Error("Error retrieving customer", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1301,7 +1301,7 @@ public class CustomersController : ControllerBase
             _logger.LogError(ex, "Error creating customer");
             return StatusCode(500, ApiResponse<CustomerDto>.Error(
                 "Error creating customer; whether it was saved is unknown: look it up (by-nip or search) before sending it again",
-                new List<string> { ex.Message }));
+                ServerError.Details(HttpContext)));
         }
     }
 
@@ -1477,7 +1477,7 @@ public class CustomersController : ControllerBase
             _logger.LogError(ex, "Error updating customer {Id}", id);
             return StatusCode(500, ApiResponse<CustomerDto>.Error(
                 $"Error updating customer; whether it was saved is unknown: check with GET /api/customers/{id}",
-                new List<string> { ex.Message }));
+                ServerError.Details(HttpContext)));
         }
     }
 
@@ -1552,7 +1552,7 @@ public class CustomersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error deleting customer {Id}", id);
-            return StatusCode(500, ApiResponse<bool>.Error("Error deleting customer", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<bool>.Error("Error deleting customer", ServerError.Details(HttpContext)));
         }
     }
 

@@ -205,7 +205,7 @@ public class CustomerOrdersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting customer orders");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving customer orders", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving customer orders", ServerError.Details(HttpContext)));
         }
     }
 
@@ -236,7 +236,7 @@ public class CustomerOrdersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting customer order {Id}", id);
-            return StatusCode(500, ApiResponse<CustomerOrderDto>.Error("Error retrieving customer order", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<CustomerOrderDto>.Error("Error retrieving customer order", ServerError.Details(HttpContext)));
         }
     }
 
@@ -278,7 +278,7 @@ public class CustomerOrdersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting customer order by number {Number}", normalized);
-            return StatusCode(500, ApiResponse<CustomerOrderDto>.Error("Error retrieving customer order", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<CustomerOrderDto>.Error("Error retrieving customer order", ServerError.Details(HttpContext)));
         }
     }
 
@@ -328,7 +328,7 @@ public class CustomerOrdersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating customer order");
-            return StatusCode(500, ApiResponse<CustomerOrderDto>.Error("Error creating customer order", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<CustomerOrderDto>.Error("Error creating customer order", ServerError.Details(HttpContext)));
         }
     }
 
@@ -430,7 +430,7 @@ public class CustomerOrdersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error updating customer order {Id}", id);
-            return StatusCode(500, ApiResponse<CustomerOrderDto>.Error("Error updating customer order", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<CustomerOrderDto>.Error("Error updating customer order", ServerError.Details(HttpContext)));
         }
     }
 
@@ -488,7 +488,7 @@ public class CustomerOrdersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error deleting customer order {Id}", id);
-            return StatusCode(500, ApiResponse<bool>.Error("Error deleting customer order", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<bool>.Error("Error deleting customer order", ServerError.Details(HttpContext)));
         }
     }
 
@@ -556,7 +556,7 @@ public class CustomerOrdersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error closing customer order {Id}", id);
-            return StatusCode(500, ApiResponse<CustomerOrderDto>.Error("Error closing customer order", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<CustomerOrderDto>.Error("Error closing customer order", ServerError.Details(HttpContext)));
         }
     }
 
@@ -620,7 +620,7 @@ public class CustomerOrdersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting realization for customer order {Id}", id);
-            return StatusCode(500, ApiResponse<CustomerOrderRealizationDto>.Error("Error retrieving realization status", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<CustomerOrderRealizationDto>.Error("Error retrieving realization status", ServerError.Details(HttpContext)));
         }
     }
 

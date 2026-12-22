@@ -479,7 +479,7 @@ public class InventoryLotSwapController : ControllerBase
         {
             _logger.LogError(ex, "Lot swap failed for issue {IssueId} to receipt {ReceiptId}", request.IssueId, request.ToReceiptId);
             return StatusCode(500, ApiResponse<LotSwapResultDto>.Error(
-                "Lot swap failed; the bridge log has the details", new List<string> { ex.Message }));
+                "Lot swap failed; the bridge log has the details", ServerError.Details(HttpContext)));
         }
     }
 
@@ -727,7 +727,7 @@ public class InventoryLotSwapController : ControllerBase
         {
             _logger.LogError(ex, "Returned reissue swap failed for issues {Returned} / {Reissue}", request.ReturnedIssueId, request.ReissueIssueId);
             return StatusCode(500, ApiResponse<ReturnedReissueSwapResultDto>.Error(
-                "Returned reissue swap failed; the bridge log has the details", new List<string> { ex.Message }));
+                "Returned reissue swap failed; the bridge log has the details", ServerError.Details(HttpContext)));
         }
     }
 
@@ -933,7 +933,7 @@ public class InventoryLotSwapController : ControllerBase
         {
             _logger.LogError(ex, "Cost correction failed for {Warehouse} {From}..{To}", warehouseSymbol, request.DateFrom, request.DateTo);
             return StatusCode(500, ApiResponse<CostCorrectionResultDto>.Error(
-                "Cost correction failed; the bridge log has the details", new List<string> { ex.Message }));
+                "Cost correction failed; the bridge log has the details", ServerError.Details(HttpContext)));
         }
     }
 

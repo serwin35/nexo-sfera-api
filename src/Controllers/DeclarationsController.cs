@@ -117,7 +117,7 @@ public class DeclarationsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting VAT declarations");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving VAT declarations", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving VAT declarations", ServerError.Details(HttpContext)));
         }
     }
 
@@ -153,7 +153,7 @@ public class DeclarationsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting VAT declaration {Id}", id);
-            return StatusCode(500, ApiResponse<VatDeclarationDto>.Error("Error retrieving VAT declaration", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<VatDeclarationDto>.Error("Error retrieving VAT declaration", ServerError.Details(HttpContext)));
         }
     }
 
@@ -219,7 +219,7 @@ public class DeclarationsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting VAT declaration summary for year {Year}", year);
-            return StatusCode(500, ApiResponse<VatDeclarationSummaryDto>.Error("Error retrieving VAT declaration summary", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<VatDeclarationSummaryDto>.Error("Error retrieving VAT declaration summary", ServerError.Details(HttpContext)));
         }
     }
 
@@ -365,7 +365,7 @@ public class DeclarationsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting ZUS declarations");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving ZUS declarations", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving ZUS declarations", ServerError.Details(HttpContext)));
         }
     }
 
@@ -399,7 +399,7 @@ public class DeclarationsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting ZUS declaration {Id}", id);
-            return StatusCode(500, ApiResponse<ZusDeclarationDto>.Error("Error retrieving ZUS declaration", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ZusDeclarationDto>.Error("Error retrieving ZUS declaration", ServerError.Details(HttpContext)));
         }
     }
 

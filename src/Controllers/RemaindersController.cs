@@ -94,7 +94,7 @@ public class RemaindersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting remainders");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving remainders", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving remainders", ServerError.Details(HttpContext)));
         }
     }
 
@@ -133,7 +133,7 @@ public class RemaindersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting remainder {Id}", id);
-            return StatusCode(500, ApiResponse<RemainderDto>.Error("Error retrieving remainder", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<RemainderDto>.Error("Error retrieving remainder", ServerError.Details(HttpContext)));
         }
     }
 

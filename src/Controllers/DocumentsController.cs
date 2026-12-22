@@ -418,7 +418,7 @@ public class DocumentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting documents");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving documents", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving documents", ServerError.Details(HttpContext)));
         }
     }
 
@@ -769,7 +769,7 @@ public class DocumentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error reading document settlements");
-            return StatusCode(500, ApiResponse<object>.Error("Error reading document settlements", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error reading document settlements", ServerError.Details(HttpContext)));
         }
     }
 
@@ -959,7 +959,7 @@ public class DocumentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting document {Id}", id);
-            return StatusCode(500, ApiResponse<DocumentDto>.Error("Error retrieving document", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<DocumentDto>.Error("Error retrieving document", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1158,7 +1158,7 @@ public class DocumentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting document by number {Number}", normalized);
-            return StatusCode(500, ApiResponse<DocumentDto>.Error("Error retrieving document", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<DocumentDto>.Error("Error retrieving document", ServerError.Details(HttpContext)));
         }
     }
 
@@ -2997,7 +2997,7 @@ public class DocumentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating sales invoice");
-            return StatusCode(500, ApiResponse<DocumentDto>.Error("Error creating sales invoice", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<DocumentDto>.Error("Error creating sales invoice", ServerError.Details(HttpContext)));
         }
     }
 
@@ -3210,7 +3210,7 @@ public class DocumentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating customer order");
-            return StatusCode(500, ApiResponse<DocumentDto>.Error("Error creating customer order", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<DocumentDto>.Error("Error creating customer order", ServerError.Details(HttpContext)));
         }
     }
 
@@ -3421,7 +3421,7 @@ public class DocumentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating purchase invoice");
-            return StatusCode(500, ApiResponse<DocumentDto>.Error("Error creating purchase invoice", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<DocumentDto>.Error("Error creating purchase invoice", ServerError.Details(HttpContext)));
         }
     }
 
@@ -3676,7 +3676,7 @@ public class DocumentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating sales invoice correction");
-            return StatusCode(500, ApiResponse<CorrectionDto>.Error("Error creating sales invoice correction", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<CorrectionDto>.Error("Error creating sales invoice correction", ServerError.Details(HttpContext)));
         }
     }
 
@@ -4479,7 +4479,7 @@ public class DocumentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating receipt");
-            return StatusCode(500, ApiResponse<DocumentDto>.Error("Error creating receipt", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<DocumentDto>.Error("Error creating receipt", ServerError.Details(HttpContext)));
         }
     }
 
@@ -4596,7 +4596,7 @@ public class DocumentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating receipt return");
-            return StatusCode(500, ApiResponse<CorrectionDto>.Error("Error creating receipt return", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<CorrectionDto>.Error("Error creating receipt return", ServerError.Details(HttpContext)));
         }
     }
 
@@ -4729,7 +4729,7 @@ public class DocumentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating advance invoice");
-            return StatusCode(500, ApiResponse<DocumentDto>.Error("Error creating advance invoice", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<DocumentDto>.Error("Error creating advance invoice", ServerError.Details(HttpContext)));
         }
     }
 
@@ -4871,7 +4871,7 @@ public class DocumentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating VAT margin invoice");
-            return StatusCode(500, ApiResponse<DocumentDto>.Error("Error creating VAT margin invoice", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<DocumentDto>.Error("Error creating VAT margin invoice", ServerError.Details(HttpContext)));
         }
     }
 
@@ -5192,7 +5192,7 @@ public class DocumentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error realizing orders");
-            return StatusCode(500, ApiResponse<DocumentDto>.Error("Error realizing orders", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<DocumentDto>.Error("Error realizing orders", ServerError.Details(HttpContext)));
         }
     }
 
@@ -7267,7 +7267,7 @@ public class DocumentsController : ControllerBase
         {
             _logger.LogError(ex, "[recalculate-from-gross] {Id}: failed; the outcome is unknown if apply was set", id);
             return StatusCode(500, ApiResponse<GrossRecalculationDto>.Error(
-                "Recalculation failed; with apply, read the document before retrying", new List<string> { ex.Message }));
+                "Recalculation failed; with apply, read the document before retrying", ServerError.Details(HttpContext)));
         }
 
         if (result.NotFound)
@@ -7645,7 +7645,7 @@ public class DocumentsController : ControllerBase
         {
             _logger.LogError(ex, "[issue-stock] {Id}: failed; with apply the outcome is unknown", id);
             return StatusCode(500, ApiResponse<StockIssueDto>.Error(
-                "Stock issue failed; with apply, read the document before retrying", new List<string> { ex.Message }));
+                "Stock issue failed; with apply, read the document before retrying", ServerError.Details(HttpContext)));
         }
 
         if (result.NotFound)
@@ -7705,7 +7705,7 @@ public class DocumentsController : ControllerBase
         {
             _logger.LogError(ex, "[reservations] {Id}: failed; with apply the outcome is unknown", id);
             return StatusCode(500, ApiResponse<ReservationChangeDto>.Error(
-                "Reservation change failed; with apply, read the document before retrying", new List<string> { ex.Message }));
+                "Reservation change failed; with apply, read the document before retrying", ServerError.Details(HttpContext)));
         }
 
         if (result.NotFound)
@@ -7778,7 +7778,7 @@ public class DocumentsController : ControllerBase
         {
             _logger.LogError(ex, "[line-product] FZ {Id}: failed; with apply the outcome is unknown", id);
             return StatusCode(500, ApiResponse<ReceiptLineProductDto>.Error(
-                "Line product change failed; with apply, read the document before retrying", new List<string> { ex.Message }));
+                "Line product change failed; with apply, read the document before retrying", ServerError.Details(HttpContext)));
         }
 
         if (result.NotFound)
@@ -7838,7 +7838,7 @@ public class DocumentsController : ControllerBase
         {
             _logger.LogError(ex, "Error associating documents {SourceId} with {TargetId}", id, targetDocumentId);
             return StatusCode(500, ApiResponse<object>.Error(
-                "Error associating documents; read GET /api/documents/{id}/associations before trying again", new List<string> { ex.Message }));
+                "Error associating documents; read GET /api/documents/{id}/associations before trying again", ServerError.Details(HttpContext)));
         }
     }
 
@@ -7918,7 +7918,7 @@ public class DocumentsController : ControllerBase
         {
             _logger.LogError(ex, "Error getting document associations for {Id}", id);
             return StatusCode(500, ApiResponse<List<DocumentListItemDto>>.Error(
-                DocumentSkojarzenie.AssociationsUnreadable, new List<string> { ex.Message }));
+                DocumentSkojarzenie.AssociationsUnreadable, ServerError.Details(HttpContext)));
         }
     }
 
@@ -7966,7 +7966,7 @@ public class DocumentsController : ControllerBase
         {
             _logger.LogError(ex, "Error removing document association between {SourceId} and {TargetId}", id, targetId);
             return StatusCode(500, ApiResponse<object>.Error(
-                "Error removing association; read the document before trying again", new List<string> { ex.Message }));
+                "Error removing association; read the document before trying again", ServerError.Details(HttpContext)));
         }
     }
 

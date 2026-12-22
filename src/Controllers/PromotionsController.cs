@@ -96,7 +96,7 @@ public class PromotionsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting promotions");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving promotions", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving promotions", ServerError.Details(HttpContext)));
         }
     }
 
@@ -148,7 +148,7 @@ public class PromotionsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting promotion {Id}", id);
-            return StatusCode(500, ApiResponse<PromotionDto>.Error("Error retrieving promotion", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<PromotionDto>.Error("Error retrieving promotion", ServerError.Details(HttpContext)));
         }
     }
 }

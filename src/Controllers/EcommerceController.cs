@@ -68,7 +68,7 @@ public class EcommerceController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting integration accounts");
-            return StatusCode(500, ApiResponse<List<IntegrationAccountDto>>.Error("Error retrieving integration accounts", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<IntegrationAccountDto>>.Error("Error retrieving integration accounts", ServerError.Details(HttpContext)));
         }
     }
 
@@ -116,7 +116,7 @@ public class EcommerceController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting integration account {Id}", id);
-            return StatusCode(500, ApiResponse<IntegrationAccountDto>.Error("Error retrieving integration account", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<IntegrationAccountDto>.Error("Error retrieving integration account", ServerError.Details(HttpContext)));
         }
     }
 
@@ -210,7 +210,7 @@ public class EcommerceController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting online offers");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving online offers", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving online offers", ServerError.Details(HttpContext)));
         }
     }
 
@@ -267,7 +267,7 @@ public class EcommerceController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting online offer {Id}", id);
-            return StatusCode(500, ApiResponse<OnlineOfferDto>.Error("Error retrieving online offer", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<OnlineOfferDto>.Error("Error retrieving online offer", ServerError.Details(HttpContext)));
         }
     }
 
@@ -318,7 +318,7 @@ public class EcommerceController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting offer groups");
-            return StatusCode(500, ApiResponse<List<OfferGroupDto>>.Error("Error retrieving offer groups", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<OfferGroupDto>>.Error("Error retrieving offer groups", ServerError.Details(HttpContext)));
         }
     }
 
@@ -417,7 +417,7 @@ public class EcommerceController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting shipping lists");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving shipping lists", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving shipping lists", ServerError.Details(HttpContext)));
         }
     }
 
@@ -505,7 +505,7 @@ public class EcommerceController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting shipping packages");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving shipping packages", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving shipping packages", ServerError.Details(HttpContext)));
         }
     }
 
@@ -560,7 +560,7 @@ public class EcommerceController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting shipping package {Id}", id);
-            return StatusCode(500, ApiResponse<ShippingPackageDto>.Error("Error retrieving shipping package", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ShippingPackageDto>.Error("Error retrieving shipping package", ServerError.Details(HttpContext)));
         }
     }
 
@@ -617,7 +617,7 @@ public class EcommerceController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting package by tracking {TrackingNumber}", trackingNumber);
-            return StatusCode(500, ApiResponse<ShippingPackageDto>.Error("Error retrieving package", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ShippingPackageDto>.Error("Error retrieving package", ServerError.Details(HttpContext)));
         }
     }
 
@@ -707,7 +707,7 @@ public class EcommerceController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting shipping orders");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving shipping orders", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving shipping orders", ServerError.Details(HttpContext)));
         }
     }
 
@@ -745,7 +745,7 @@ public class EcommerceController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting shipping order {Id}", id);
-            return StatusCode(500, ApiResponse<ShippingOrderDto>.Error("Error retrieving shipping order", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ShippingOrderDto>.Error("Error retrieving shipping order", ServerError.Details(HttpContext)));
         }
     }
 
@@ -924,7 +924,7 @@ public class EcommerceController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting package dimensions");
-            return StatusCode(500, ApiResponse<List<PackageDimensionDto>>.Error("Error retrieving package dimensions", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<PackageDimensionDto>>.Error("Error retrieving package dimensions", ServerError.Details(HttpContext)));
         }
     }
 

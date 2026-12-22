@@ -233,7 +233,7 @@ public class AssemblyController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "[{Tag}] Error creating production order", (object)tag);
-            return StatusCode(500, ApiResponse<AssemblyDto>.Error("Error creating production order", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<AssemblyDto>.Error("Error creating production order", ServerError.Details(HttpContext)));
         }
     }
 
@@ -351,7 +351,7 @@ public class AssemblyController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "[ZPM] Error creating assembly from order line");
-            return StatusCode(500, ApiResponse<AssemblyDto>.Error("Error creating assembly from order line", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<AssemblyDto>.Error("Error creating assembly from order line", ServerError.Details(HttpContext)));
         }
     }
 
@@ -388,7 +388,7 @@ public class AssemblyController : ControllerBase
                 request.KitSymbol, request.Quantity, request.IssueDate);
             return StatusCode(500, ApiResponse<AssemblyRealizationDto>.Error(
                 "Assembly realization failed; with apply, look for the order (GET /api/assembly?dateFrom=&dateTo=) before retrying",
-                new List<string> { ex.Message }));
+                ServerError.Details(HttpContext)));
         }
 
         if (result.NotFound)
@@ -552,7 +552,7 @@ public class AssemblyController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting production orders");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving production orders", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving production orders", ServerError.Details(HttpContext)));
         }
     }
 
@@ -582,7 +582,7 @@ public class AssemblyController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting production order {Id}", id);
-            return StatusCode(500, ApiResponse<AssemblyDto>.Error("Error retrieving production order", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<AssemblyDto>.Error("Error retrieving production order", ServerError.Details(HttpContext)));
         }
     }
 
@@ -734,7 +734,7 @@ public class AssemblyController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error calculating max assembly quantity");
-            return StatusCode(500, ApiResponse<AssemblyMaxQuantityDto>.Error("Error calculating max assembly quantity", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<AssemblyMaxQuantityDto>.Error("Error calculating max assembly quantity", ServerError.Details(HttpContext)));
         }
     }
 
@@ -849,7 +849,7 @@ public class AssemblyController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting shortages for production order {Id}", id);
-            return StatusCode(500, ApiResponse<AssemblyShortageDto>.Error("Error retrieving shortages", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<AssemblyShortageDto>.Error("Error retrieving shortages", ServerError.Details(HttpContext)));
         }
     }
 
@@ -938,7 +938,7 @@ public class AssemblyController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error deleting production order {Id}", id);
-            return StatusCode(500, ApiResponse<bool>.Error("Error deleting production order", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<bool>.Error("Error deleting production order", ServerError.Details(HttpContext)));
         }
     }
 

@@ -168,7 +168,7 @@ public class InventoryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting stock levels");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving stock levels", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving stock levels", ServerError.Details(HttpContext)));
         }
     }
 
@@ -434,7 +434,7 @@ public class InventoryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting product stock for {ProductId}", productId);
-            return StatusCode(500, ApiResponse<List<InventoryItemDto>>.Error("Error retrieving product stock", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<InventoryItemDto>>.Error("Error retrieving product stock", ServerError.Details(HttpContext)));
         }
     }
 
@@ -495,7 +495,7 @@ public class InventoryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting warehouses");
-            return StatusCode(500, ApiResponse<List<WarehouseDto>>.Error("Error retrieving warehouses", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<WarehouseDto>>.Error("Error retrieving warehouses", ServerError.Details(HttpContext)));
         }
     }
 
@@ -555,7 +555,7 @@ public class InventoryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting warehouse {Symbol}", symbol);
-            return StatusCode(500, ApiResponse<WarehouseDto>.Error("Error retrieving warehouse", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<WarehouseDto>.Error("Error retrieving warehouse", ServerError.Details(HttpContext)));
         }
     }
 
@@ -689,7 +689,7 @@ public class InventoryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting batches");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving batches", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving batches", ServerError.Details(HttpContext)));
         }
     }
 
@@ -872,7 +872,7 @@ public class InventoryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting reservations");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving reservations", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving reservations", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1051,7 +1051,7 @@ public class InventoryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting inventory summary");
-            return StatusCode(500, ApiResponse<InventorySummaryDto>.Error("Error retrieving inventory summary", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<InventorySummaryDto>.Error("Error retrieving inventory summary", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1110,7 +1110,7 @@ public class InventoryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting inventory movements");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving inventory movements", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving inventory movements", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1325,7 +1325,7 @@ public class InventoryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting inventory valuation");
-            return StatusCode(500, ApiResponse<InventoryValuationDto>.Error("Error retrieving inventory valuation", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<InventoryValuationDto>.Error("Error retrieving inventory valuation", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1429,7 +1429,7 @@ public class InventoryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting stocktaking documents");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving stocktaking documents", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving stocktaking documents", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1476,7 +1476,7 @@ public class InventoryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting stocktaking document {Id}", id);
-            return StatusCode(500, ApiResponse<StocktakingDto>.Error("Error retrieving stocktaking document", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<StocktakingDto>.Error("Error retrieving stocktaking document", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1556,7 +1556,7 @@ public class InventoryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting stocktaking items for {Id}", id);
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving stocktaking items", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving stocktaking items", ServerError.Details(HttpContext)));
         }
     }
 

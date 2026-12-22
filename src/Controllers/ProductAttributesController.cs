@@ -127,7 +127,7 @@ public class ProductAttributesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting product attributes");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving product attributes", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving product attributes", ServerError.Details(HttpContext)));
         }
     }
 
@@ -160,7 +160,7 @@ public class ProductAttributesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting product attribute {Id}", id);
-            return StatusCode(500, ApiResponse<ProductAttributeDto>.Error("Error retrieving product attribute", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ProductAttributeDto>.Error("Error retrieving product attribute", ServerError.Details(HttpContext)));
         }
     }
 
@@ -201,7 +201,7 @@ public class ProductAttributesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting product attribute by symbol {Symbol}", symbol);
-            return StatusCode(500, ApiResponse<ProductAttributeDto>.Error("Error retrieving product attribute", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ProductAttributeDto>.Error("Error retrieving product attribute", ServerError.Details(HttpContext)));
         }
     }
 
@@ -315,7 +315,7 @@ public class ProductAttributesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating product attribute");
-            return StatusCode(500, ApiResponse<ProductAttributeDto>.Error("Error creating product attribute", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ProductAttributeDto>.Error("Error creating product attribute", ServerError.Details(HttpContext)));
         }
     }
 
@@ -426,7 +426,7 @@ public class ProductAttributesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error updating product attribute {Id}", id);
-            return StatusCode(500, ApiResponse<ProductAttributeDto>.Error("Error updating product attribute", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ProductAttributeDto>.Error("Error updating product attribute", ServerError.Details(HttpContext)));
         }
     }
 
@@ -484,7 +484,7 @@ public class ProductAttributesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error deleting product attribute {Id}", id);
-            return StatusCode(500, ApiResponse<bool>.Error("Error deleting product attribute", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<bool>.Error("Error deleting product attribute", ServerError.Details(HttpContext)));
         }
     }
 
@@ -533,7 +533,7 @@ public class ProductAttributesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting values for product attribute {Id}", id);
-            return StatusCode(500, ApiResponse<List<ProductAttributeValueDto>>.Error("Error retrieving attribute values", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<ProductAttributeValueDto>>.Error("Error retrieving attribute values", ServerError.Details(HttpContext)));
         }
     }
 
@@ -612,7 +612,7 @@ public class ProductAttributesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error adding value to product attribute {Id}", id);
-            return StatusCode(500, ApiResponse<ProductAttributeValueDto>.Error("Error adding attribute value", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ProductAttributeValueDto>.Error("Error adding attribute value", ServerError.Details(HttpContext)));
         }
     }
 
@@ -715,7 +715,7 @@ public class ProductAttributesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error assigning attribute to product");
-            return StatusCode(500, ApiResponse<ProductAttributeAssignmentDto>.Error("Error assigning attribute", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ProductAttributeAssignmentDto>.Error("Error assigning attribute", ServerError.Details(HttpContext)));
         }
     }
 
@@ -756,7 +756,7 @@ public class ProductAttributesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting attribute groups");
-            return StatusCode(500, ApiResponse<List<AttributeGroupDto>>.Error("Error retrieving attribute groups", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<AttributeGroupDto>>.Error("Error retrieving attribute groups", ServerError.Details(HttpContext)));
         }
     }
 

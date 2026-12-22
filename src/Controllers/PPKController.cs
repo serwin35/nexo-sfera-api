@@ -93,7 +93,7 @@ public class PPKController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting PPK entries");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving PPK entries", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving PPK entries", ServerError.Details(HttpContext)));
         }
     }
 
@@ -126,7 +126,7 @@ public class PPKController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting PPK entry {Id}", id);
-            return StatusCode(500, ApiResponse<PPKEntryDto>.Error("Error retrieving PPK entry", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<PPKEntryDto>.Error("Error retrieving PPK entry", ServerError.Details(HttpContext)));
         }
     }
 
@@ -197,7 +197,7 @@ public class PPKController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting PPK summary");
-            return StatusCode(500, ApiResponse<PPKSummaryDto>.Error("Error retrieving PPK summary", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<PPKSummaryDto>.Error("Error retrieving PPK summary", ServerError.Details(HttpContext)));
         }
     }
 

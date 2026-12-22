@@ -104,7 +104,7 @@ public class CommentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting comments");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving comments", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving comments", ServerError.Details(HttpContext)));
         }
     }
 
@@ -153,7 +153,7 @@ public class CommentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting comment {Id}", id);
-            return StatusCode(500, ApiResponse<CommentDto>.Error("Error retrieving comment", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<CommentDto>.Error("Error retrieving comment", ServerError.Details(HttpContext)));
         }
     }
 }

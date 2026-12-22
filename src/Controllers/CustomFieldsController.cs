@@ -68,7 +68,7 @@ public class CustomFieldsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting custom fields");
-            return StatusCode(500, ApiResponse<List<CustomFieldDefinitionDto>>.Error("Error retrieving custom fields", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<CustomFieldDefinitionDto>>.Error("Error retrieving custom fields", ServerError.Details(HttpContext)));
         }
     }
 
@@ -107,7 +107,7 @@ public class CustomFieldsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting custom field {Id}", id);
-            return StatusCode(500, ApiResponse<CustomFieldDefinitionDto>.Error("Error retrieving custom field", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<CustomFieldDefinitionDto>.Error("Error retrieving custom field", ServerError.Details(HttpContext)));
         }
     }
 

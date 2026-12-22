@@ -125,7 +125,7 @@ public class ActivitiesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting activities");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving activities", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving activities", ServerError.Details(HttpContext)));
         }
     }
 
@@ -164,7 +164,7 @@ public class ActivitiesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting activity {Id}", id);
-            return StatusCode(500, ApiResponse<ActivityDto>.Error("Error retrieving activity", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ActivityDto>.Error("Error retrieving activity", ServerError.Details(HttpContext)));
         }
     }
 

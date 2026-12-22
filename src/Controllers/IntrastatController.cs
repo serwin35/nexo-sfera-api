@@ -127,7 +127,7 @@ public class IntrastatController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting Intrastat declarations");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving Intrastat declarations", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving Intrastat declarations", ServerError.Details(HttpContext)));
         }
     }
 
@@ -163,7 +163,7 @@ public class IntrastatController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting Intrastat declaration {Id}", id);
-            return StatusCode(500, ApiResponse<IntrastatDeclarationDto>.Error("Error retrieving Intrastat declaration", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<IntrastatDeclarationDto>.Error("Error retrieving Intrastat declaration", ServerError.Details(HttpContext)));
         }
     }
 
@@ -239,7 +239,7 @@ public class IntrastatController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting Intrastat items for {Id}", id);
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving Intrastat items", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving Intrastat items", ServerError.Details(HttpContext)));
         }
     }
 
@@ -363,7 +363,7 @@ public class IntrastatController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting Intrastat summary for year {Year}", year);
-            return StatusCode(500, ApiResponse<IntrastatSummaryDto>.Error("Error retrieving Intrastat summary", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<IntrastatSummaryDto>.Error("Error retrieving Intrastat summary", ServerError.Details(HttpContext)));
         }
     }
 

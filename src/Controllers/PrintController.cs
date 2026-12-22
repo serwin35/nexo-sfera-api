@@ -71,7 +71,7 @@ public class PrintController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting print headers");
-            return StatusCode(500, ApiResponse<List<PrintHeaderDto>>.Error("Error retrieving print headers", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<PrintHeaderDto>>.Error("Error retrieving print headers", ServerError.Details(HttpContext)));
         }
     }
 
@@ -126,7 +126,7 @@ public class PrintController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting print header {Id}", id);
-            return StatusCode(500, ApiResponse<PrintHeaderDto>.Error("Error retrieving print header", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<PrintHeaderDto>.Error("Error retrieving print header", ServerError.Details(HttpContext)));
         }
     }
 
@@ -175,7 +175,7 @@ public class PrintController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting print footers");
-            return StatusCode(500, ApiResponse<List<PrintFooterDto>>.Error("Error retrieving print footers", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<PrintFooterDto>>.Error("Error retrieving print footers", ServerError.Details(HttpContext)));
         }
     }
 
@@ -230,7 +230,7 @@ public class PrintController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting print footer {Id}", id);
-            return StatusCode(500, ApiResponse<PrintFooterDto>.Error("Error retrieving print footer", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<PrintFooterDto>.Error("Error retrieving print footer", ServerError.Details(HttpContext)));
         }
     }
 
@@ -282,7 +282,7 @@ public class PrintController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting print parameters");
-            return StatusCode(500, ApiResponse<List<PrintParameterDto>>.Error("Error retrieving print parameters", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<PrintParameterDto>>.Error("Error retrieving print parameters", ServerError.Details(HttpContext)));
         }
     }
 
@@ -384,7 +384,7 @@ public class PrintController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting print logs");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving print logs", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving print logs", ServerError.Details(HttpContext)));
         }
     }
 
@@ -438,7 +438,7 @@ public class PrintController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting label templates");
-            return StatusCode(500, ApiResponse<List<LabelTemplateDto>>.Error("Error retrieving label templates", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<LabelTemplateDto>>.Error("Error retrieving label templates", ServerError.Details(HttpContext)));
         }
     }
 
@@ -494,7 +494,7 @@ public class PrintController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting label template {Id}", id);
-            return StatusCode(500, ApiResponse<LabelTemplateDto>.Error("Error retrieving label template", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<LabelTemplateDto>.Error("Error retrieving label template", ServerError.Details(HttpContext)));
         }
     }
 

@@ -128,7 +128,7 @@ public class AuditTrailController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting audit trail entries");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving audit trail entries", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving audit trail entries", ServerError.Details(HttpContext)));
         }
     }
 
@@ -204,7 +204,7 @@ public class AuditTrailController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting audit trail for object {ObjectType}/{ObjectId}", objectType, objectId);
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving audit trail for object", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving audit trail for object", ServerError.Details(HttpContext)));
         }
     }
 }

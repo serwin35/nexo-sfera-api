@@ -57,7 +57,7 @@ public class SystemParametersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting system parameters");
-            return StatusCode(500, ApiResponse<List<SystemParameterDto>>.Error("Error retrieving system parameters", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<SystemParameterDto>>.Error("Error retrieving system parameters", ServerError.Details(HttpContext)));
         }
     }
 
@@ -96,7 +96,7 @@ public class SystemParametersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting system parameter {Id}", id);
-            return StatusCode(500, ApiResponse<SystemParameterDto>.Error("Error retrieving system parameter", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<SystemParameterDto>.Error("Error retrieving system parameter", ServerError.Details(HttpContext)));
         }
     }
 

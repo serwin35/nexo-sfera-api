@@ -157,7 +157,7 @@ public class ContractorGroupsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting contractor groups");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving contractor groups", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving contractor groups", ServerError.Details(HttpContext)));
         }
     }
 
@@ -248,7 +248,7 @@ public class ContractorGroupsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting contractor groups tree");
-            return StatusCode(500, ApiResponse<List<ContractorGroupTreeDto>>.Error("Error retrieving contractor groups tree", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<ContractorGroupTreeDto>>.Error("Error retrieving contractor groups tree", ServerError.Details(HttpContext)));
         }
     }
 
@@ -292,7 +292,7 @@ public class ContractorGroupsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting contractor group {Id}", id);
-            return StatusCode(500, ApiResponse<ContractorGroupDto>.Error("Error retrieving contractor group", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ContractorGroupDto>.Error("Error retrieving contractor group", ServerError.Details(HttpContext)));
         }
     }
 
@@ -345,7 +345,7 @@ public class ContractorGroupsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting contractor group by symbol {Symbol}", symbol);
-            return StatusCode(500, ApiResponse<ContractorGroupDto>.Error("Error retrieving contractor group", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ContractorGroupDto>.Error("Error retrieving contractor group", ServerError.Details(HttpContext)));
         }
     }
 
@@ -394,7 +394,7 @@ public class ContractorGroupsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting children for contractor group {Id}", id);
-            return StatusCode(500, ApiResponse<List<ContractorGroupListItemDto>>.Error("Error retrieving contractor group children", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<ContractorGroupListItemDto>>.Error("Error retrieving contractor group children", ServerError.Details(HttpContext)));
         }
     }
 
@@ -447,7 +447,7 @@ public class ContractorGroupsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting contractors for group {Id}", id);
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving group contractors", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving group contractors", ServerError.Details(HttpContext)));
         }
     }
 
@@ -580,7 +580,7 @@ public class ContractorGroupsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating contractor group");
-            return StatusCode(500, ApiResponse<ContractorGroupDto>.Error("Error creating contractor group", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ContractorGroupDto>.Error("Error creating contractor group", ServerError.Details(HttpContext)));
         }
     }
 
@@ -704,7 +704,7 @@ public class ContractorGroupsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error updating contractor group {Id}", id);
-            return StatusCode(500, ApiResponse<ContractorGroupDto>.Error("Error updating contractor group", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ContractorGroupDto>.Error("Error updating contractor group", ServerError.Details(HttpContext)));
         }
     }
 
@@ -770,7 +770,7 @@ public class ContractorGroupsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error deleting contractor group {Id}", id);
-            return StatusCode(500, ApiResponse<bool>.Error("Error deleting contractor group", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<bool>.Error("Error deleting contractor group", ServerError.Details(HttpContext)));
         }
     }
 
@@ -832,7 +832,7 @@ public class ContractorGroupsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error adding contractor to group {Id}", id);
-            return StatusCode(500, ApiResponse<ContractorGroupMembershipDto>.Error("Error adding contractor to group", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ContractorGroupMembershipDto>.Error("Error adding contractor to group", ServerError.Details(HttpContext)));
         }
     }
 
@@ -898,7 +898,7 @@ public class ContractorGroupsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error bulk adding contractors to group {Id}", id);
-            return StatusCode(500, ApiResponse<int>.Error("Error adding contractors to group", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<int>.Error("Error adding contractors to group", ServerError.Details(HttpContext)));
         }
     }
 
@@ -940,7 +940,7 @@ public class ContractorGroupsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error removing contractor {ContractorId} from group {Id}", contractorId, id);
-            return StatusCode(500, ApiResponse<bool>.Error("Error removing contractor from group", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<bool>.Error("Error removing contractor from group", ServerError.Details(HttpContext)));
         }
     }
 

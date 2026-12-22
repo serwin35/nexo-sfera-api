@@ -72,7 +72,7 @@ public class AccountingImportController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting accounting import schemas");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving accounting import schemas", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving accounting import schemas", ServerError.Details(HttpContext)));
         }
     }
 
@@ -106,7 +106,7 @@ public class AccountingImportController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting accounting import schema {Id}", id);
-            return StatusCode(500, ApiResponse<AccountingImportSchemaDto>.Error("Error retrieving accounting import schema", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<AccountingImportSchemaDto>.Error("Error retrieving accounting import schema", ServerError.Details(HttpContext)));
         }
     }
 

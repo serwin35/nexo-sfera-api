@@ -121,7 +121,7 @@ public class VatRegistryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting VAT sales registry entries");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving VAT sales registry entries", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving VAT sales registry entries", ServerError.Details(HttpContext)));
         }
     }
 
@@ -220,7 +220,7 @@ public class VatRegistryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting VAT purchase registry entries");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving VAT purchase registry entries", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving VAT purchase registry entries", ServerError.Details(HttpContext)));
         }
     }
 
@@ -271,7 +271,7 @@ public class VatRegistryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting VAT registry entry {Id}", id);
-            return StatusCode(500, ApiResponse<VatRegistryEntryDto>.Error("Error retrieving VAT registry entry", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<VatRegistryEntryDto>.Error("Error retrieving VAT registry entry", ServerError.Details(HttpContext)));
         }
     }
 

@@ -123,7 +123,7 @@ public class SystemController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting company info");
-            return StatusCode(500, ApiResponse<CompanyInfoDto>.Error("Error retrieving company info", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<CompanyInfoDto>.Error("Error retrieving company info", ServerError.Details(HttpContext)));
         }
     }
 
@@ -195,7 +195,7 @@ public class SystemController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting operator info");
-            return StatusCode(500, ApiResponse<OperatorInfoDto>.Error("Error retrieving operator info", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<OperatorInfoDto>.Error("Error retrieving operator info", ServerError.Details(HttpContext)));
         }
     }
 
@@ -270,7 +270,7 @@ public class SystemController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting work context");
-            return StatusCode(500, ApiResponse<WorkContextDto>.Error("Error retrieving work context", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<WorkContextDto>.Error("Error retrieving work context", ServerError.Details(HttpContext)));
         }
     }
 

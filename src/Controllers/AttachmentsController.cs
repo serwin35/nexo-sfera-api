@@ -106,7 +106,7 @@ public class AttachmentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting attachments");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving attachments", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving attachments", ServerError.Details(HttpContext)));
         }
     }
 
@@ -157,7 +157,7 @@ public class AttachmentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting attachment {Id}", id);
-            return StatusCode(500, ApiResponse<AttachmentDto>.Error("Error retrieving attachment", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<AttachmentDto>.Error("Error retrieving attachment", ServerError.Details(HttpContext)));
         }
     }
 }

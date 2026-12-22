@@ -105,7 +105,7 @@ public class FixedAssetsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting fixed assets");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving fixed assets", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving fixed assets", ServerError.Details(HttpContext)));
         }
     }
 
@@ -144,7 +144,7 @@ public class FixedAssetsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting fixed asset {Id}", id);
-            return StatusCode(500, ApiResponse<FixedAssetDto>.Error("Error retrieving fixed asset", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<FixedAssetDto>.Error("Error retrieving fixed asset", ServerError.Details(HttpContext)));
         }
     }
 

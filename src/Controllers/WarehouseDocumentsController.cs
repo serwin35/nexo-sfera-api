@@ -154,7 +154,7 @@ public class WarehouseDocumentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting warehouse documents");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving warehouse documents", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving warehouse documents", ServerError.Details(HttpContext)));
         }
     }
 
@@ -259,7 +259,7 @@ public class WarehouseDocumentsController : ControllerBase
         {
             _logger.LogError(ex, "[receipt-date] {Id}: failed; with apply the outcome is unknown", id);
             return StatusCode(500, ApiResponse<ReceiptDateDto>.Error(
-                "Receipt date change failed; with apply, read the document before retrying", new List<string> { ex.Message }));
+                "Receipt date change failed; with apply, read the document before retrying", ServerError.Details(HttpContext)));
         }
 
         if (result.NotFound)
@@ -329,7 +329,7 @@ public class WarehouseDocumentsController : ControllerBase
         {
             _logger.LogError(ex, "[line-product] {Id}: failed; with apply the outcome is unknown", id);
             return StatusCode(500, ApiResponse<ReceiptLineProductDto>.Error(
-                "Line product change failed; with apply, read the document before retrying", new List<string> { ex.Message }));
+                "Line product change failed; with apply, read the document before retrying", ServerError.Details(HttpContext)));
         }
 
         if (result.NotFound)
@@ -387,7 +387,7 @@ public class WarehouseDocumentsController : ControllerBase
         {
             _logger.LogError(ex, "[line-price] {Id}: failed; with apply the outcome is unknown", id);
             return StatusCode(500, ApiResponse<ReceiptLinePriceDto>.Error(
-                "Line price change failed; with apply, read the document before retrying", new List<string> { ex.Message }));
+                "Line price change failed; with apply, read the document before retrying", ServerError.Details(HttpContext)));
         }
 
         if (result.NotFound)
@@ -614,7 +614,7 @@ public class WarehouseDocumentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating WZ");
-            return StatusCode(500, ApiResponse<WarehouseDocumentDto>.Error("Error creating WZ", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<WarehouseDocumentDto>.Error("Error creating WZ", ServerError.Details(HttpContext)));
         }
     }
 
@@ -947,7 +947,7 @@ public class WarehouseDocumentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating PZ");
-            return StatusCode(500, ApiResponse<WarehouseDocumentDto>.Error("Error creating PZ", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<WarehouseDocumentDto>.Error("Error creating PZ", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1266,7 +1266,7 @@ public class WarehouseDocumentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating RW");
-            return StatusCode(500, ApiResponse<WarehouseDocumentDto>.Error("Error creating RW", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<WarehouseDocumentDto>.Error("Error creating RW", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1673,7 +1673,7 @@ public class WarehouseDocumentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating PW");
-            return StatusCode(500, ApiResponse<WarehouseDocumentDto>.Error("Error creating PW", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<WarehouseDocumentDto>.Error("Error creating PW", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1883,7 +1883,7 @@ public class WarehouseDocumentsController : ControllerBase
         {
             _logger.LogError(ex, "Error associating warehouse documents {SourceId} with {TargetId}", id, targetDocumentId);
             return StatusCode(500, ApiResponse<object>.Error(
-                "Error associating documents; read GET /api/documents/{id}/associations before trying again", new List<string> { ex.Message }));
+                "Error associating documents; read GET /api/documents/{id}/associations before trying again", ServerError.Details(HttpContext)));
         }
     }
 

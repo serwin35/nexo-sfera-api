@@ -113,7 +113,7 @@ public class ServiceOrdersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting service orders");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving service orders", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving service orders", ServerError.Details(HttpContext)));
         }
     }
 
@@ -152,7 +152,7 @@ public class ServiceOrdersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting service order {Id}", id);
-            return StatusCode(500, ApiResponse<ServiceOrderDto>.Error("Error retrieving service order", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ServiceOrderDto>.Error("Error retrieving service order", ServerError.Details(HttpContext)));
         }
     }
 
