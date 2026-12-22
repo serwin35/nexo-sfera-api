@@ -90,7 +90,7 @@ public class PhotoGalleryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting photos");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving photos", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving photos", ServerError.Details(HttpContext)));
         }
     }
 
@@ -129,7 +129,7 @@ public class PhotoGalleryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting photo {Id}", id);
-            return StatusCode(500, ApiResponse<PhotoDto>.Error("Error retrieving photo", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<PhotoDto>.Error("Error retrieving photo", ServerError.Details(HttpContext)));
         }
     }
 
@@ -181,7 +181,7 @@ public class PhotoGalleryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error setting AI-generated flag on photo {Id}", id);
-            return StatusCode(500, ApiResponse<PhotoDto>.Error("Error updating photo", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<PhotoDto>.Error("Error updating photo", ServerError.Details(HttpContext)));
         }
     }
 

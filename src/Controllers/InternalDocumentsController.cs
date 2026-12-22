@@ -104,7 +104,7 @@ public class InternalDocumentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting internal documents");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving internal documents", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving internal documents", ServerError.Details(HttpContext)));
         }
     }
 
@@ -143,7 +143,7 @@ public class InternalDocumentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting internal document {Id}", id);
-            return StatusCode(500, ApiResponse<InternalDocumentDto>.Error("Error retrieving internal document", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<InternalDocumentDto>.Error("Error retrieving internal document", ServerError.Details(HttpContext)));
         }
     }
 

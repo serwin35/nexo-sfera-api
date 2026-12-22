@@ -128,11 +128,9 @@ public static class EF6Initializer
             }
             catch (Exception ex)
             {
-                log.AppendLine($"Configuration error: {ex.GetType().Name}: {ex.Message}");
-                if (ex.InnerException != null)
-                {
-                    log.AppendLine($"Inner: {ex.InnerException.Message}");
-                }
+                // The log text is returned by GET /api/diagnostics/ef6-config; runs before the host's logger exists.
+                log.AppendLine($"Configuration error: {ex.GetType().Name}");
+                Console.Error.WriteLine($"[EF6] Configuration error: {ex}");
             }
 
             log.AppendLine($"EF6Initializer completed. ConfigurationSet={_configurationSet}");
@@ -144,7 +142,7 @@ public static class EF6Initializer
     /// <summary>
     /// Gets diagnostic information about the current EF6 configuration state.
     /// </summary>
-    public static Dictionary<string, object?> GetDiagnostics()
+    public static Dictionary<string, object?> GetDiagnostics(ILogger? logger = null)
     {
         var diagnostics = new Dictionary<string, object?>
         {
@@ -161,7 +159,8 @@ public static class EF6Initializer
         }
         catch (Exception ex)
         {
-            diagnostics["RegisteredProviders"] = $"Error: {ex.Message}";
+            diagnostics["RegisteredProviders"] = $"Error: {ex.GetType().Name}";
+            logger?.LogError(ex, "[EF6] Reading the registered providers failed");
         }
 
         // Check loaded EF assemblies

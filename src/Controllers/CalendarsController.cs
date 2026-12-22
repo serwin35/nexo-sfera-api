@@ -57,7 +57,7 @@ public class CalendarsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting calendars");
-            return StatusCode(500, ApiResponse<List<CalendarDto>>.Error("Error retrieving calendars", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<CalendarDto>>.Error("Error retrieving calendars", ServerError.Details(HttpContext)));
         }
     }
 
@@ -96,7 +96,7 @@ public class CalendarsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting calendar {Id}", id);
-            return StatusCode(500, ApiResponse<CalendarDto>.Error("Error retrieving calendar", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<CalendarDto>.Error("Error retrieving calendar", ServerError.Details(HttpContext)));
         }
     }
 

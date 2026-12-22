@@ -9,7 +9,7 @@ using NexoSferaApi.Services;
 namespace NexoSferaApi.Mcp.Tools;
 
 [McpServerToolType]
-public class DocumentTools(ISferaService sferaService, ILogger<DocumentTools> logger)
+public class DocumentTools(ISferaService sferaService, ILogger<DocumentTools> logger, IHttpContextAccessor httpContextAccessor)
 {
     [McpServerTool, Description("Search documents (invoices, receipts, orders) with filters. Types: FS (sales invoice), FZ (purchase invoice), PA (receipt), ZK (customer order), ZD (supplier order).")]
     public async Task<string> SearchDocuments(
@@ -109,8 +109,7 @@ public class DocumentTools(ISferaService sferaService, ILogger<DocumentTools> lo
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "MCP SearchDocuments error");
-            return McpToolHelper.Error("Search failed", ex.Message);
+            return ServerError.Mcp(httpContextAccessor, logger, ex, "Search failed");
         }
     }
 
@@ -190,8 +189,7 @@ public class DocumentTools(ISferaService sferaService, ILogger<DocumentTools> lo
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "MCP GetDocumentDetails error");
-            return McpToolHelper.Error("Failed to get document details", ex.Message);
+            return ServerError.Mcp(httpContextAccessor, logger, ex, "Failed to get document details");
         }
     }
 
@@ -214,9 +212,13 @@ public class DocumentTools(ISferaService sferaService, ILogger<DocumentTools> lo
             if (parsedItems == null || parsedItems.Count == 0)
                 return McpToolHelper.Error("Items array is empty");
         }
-        catch (Exception ex)
+        catch (JsonException ex)
         {
             return McpToolHelper.Error("Invalid items JSON format", ex.Message);
+        }
+        catch (Exception ex)
+        {
+            return ServerError.Mcp(httpContextAccessor, logger, ex, "Invalid items JSON format");
         }
 
         try
@@ -286,8 +288,7 @@ public class DocumentTools(ISferaService sferaService, ILogger<DocumentTools> lo
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "MCP CreateSalesInvoice error");
-            return McpToolHelper.Error("Failed to create sales invoice", ex.Message);
+            return ServerError.Mcp(httpContextAccessor, logger, ex, "Failed to create sales invoice");
         }
     }
 
@@ -304,9 +305,13 @@ public class DocumentTools(ISferaService sferaService, ILogger<DocumentTools> lo
             if (parsedItems == null || parsedItems.Count == 0)
                 return McpToolHelper.Error("Items array is empty");
         }
-        catch (Exception ex)
+        catch (JsonException ex)
         {
             return McpToolHelper.Error("Invalid items JSON format", ex.Message);
+        }
+        catch (Exception ex)
+        {
+            return ServerError.Mcp(httpContextAccessor, logger, ex, "Invalid items JSON format");
         }
 
         try
@@ -356,8 +361,7 @@ public class DocumentTools(ISferaService sferaService, ILogger<DocumentTools> lo
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "MCP CreateReceipt error");
-            return McpToolHelper.Error("Failed to create receipt", ex.Message);
+            return ServerError.Mcp(httpContextAccessor, logger, ex, "Failed to create receipt");
         }
     }
 
@@ -379,9 +383,13 @@ public class DocumentTools(ISferaService sferaService, ILogger<DocumentTools> lo
             if (parsedItems == null || parsedItems.Count == 0)
                 return McpToolHelper.Error("Items array is empty");
         }
-        catch (Exception ex)
+        catch (JsonException ex)
         {
             return McpToolHelper.Error("Invalid items JSON format", ex.Message);
+        }
+        catch (Exception ex)
+        {
+            return ServerError.Mcp(httpContextAccessor, logger, ex, "Invalid items JSON format");
         }
 
         try
@@ -430,8 +438,7 @@ public class DocumentTools(ISferaService sferaService, ILogger<DocumentTools> lo
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "MCP CreateCustomerOrder error");
-            return McpToolHelper.Error("Failed to create customer order", ex.Message);
+            return ServerError.Mcp(httpContextAccessor, logger, ex, "Failed to create customer order");
         }
     }
 
@@ -498,7 +505,8 @@ public class DocumentTools(ISferaService sferaService, ILogger<DocumentTools> lo
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            var refused = CustomerNipRules.RefusedOnDocumentMessage(customerId.HasValue ? "customerId" : "customerNip", customer.Id, ex.Message);
+            var refused = CustomerNipRules.RefusedOnDocumentMessage(customerId.HasValue ? "customerId" : "customerNip", customer.Id,
+                SdkRejection.Text(ex, logger, $"MCP: setting customer {customer.Id}"));
             logger.LogWarning(ex, "MCP {Refusal}", refused);
             return refused;
         }

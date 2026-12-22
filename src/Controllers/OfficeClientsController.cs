@@ -83,7 +83,7 @@ public class OfficeClientsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting office clients");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving office clients", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving office clients", ServerError.Details(HttpContext)));
         }
     }
 
@@ -122,7 +122,7 @@ public class OfficeClientsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting office client {Id}", id);
-            return StatusCode(500, ApiResponse<OfficeClientDto>.Error("Error retrieving office client", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<OfficeClientDto>.Error("Error retrieving office client", ServerError.Details(HttpContext)));
         }
     }
 

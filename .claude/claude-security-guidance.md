@@ -16,7 +16,9 @@ operator, warehouse, branch) from the API key claims on every request. Treat the
 
 - Endpoints require API key authentication. `[AllowAnonymous]` is allowed only for health and the existing settings
   bootstrap. Diagnostic and `debug/*` endpoints carry `[DevelopmentOnly]`.
-- Production error responses do not include stack traces, SQL or SDK exception details.
+- No response carries the text of a technical exception, its stack trace or SQL, in any environment. It gives an error id
+  (`ServerError.Details`, `Logged`, `Mcp`) and is logged with it; a refusal from Nexo goes through `SdkRejection.Text` in a
+  method listed in `ExceptionLeakGuardTests.RejectionSites`. `dotnet test tests/NexoSferaApi.PortableTests` checks it.
 
 ## Writes
 

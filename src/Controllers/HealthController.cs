@@ -135,7 +135,7 @@ public class HealthController : ControllerBase
         string installed;
         try
         {
-            installed = NexoSdkSynchronizer.CheckVersions(_settings.NexoInstallPath, AppContext.BaseDirectory).InstalledVersion
+            installed = NexoSdkSynchronizer.CheckVersions(_settings.NexoInstallPath, AppContext.BaseDirectory, _logger).InstalledVersion
                         ?? BuildInfo.Unknown;
         }
         catch (Exception ex)
@@ -165,7 +165,7 @@ public class HealthController : ControllerBase
     [HttpGet("sdk-version-check")]
     public ActionResult<ApiResponse<SdkSyncResult>> CheckSdkVersion()
     {
-        var result = NexoSdkSynchronizer.CheckVersions(_settings.NexoInstallPath, AppContext.BaseDirectory);
+        var result = NexoSdkSynchronizer.CheckVersions(_settings.NexoInstallPath, AppContext.BaseDirectory, _logger);
         return Ok(ApiResponse<SdkSyncResult>.Ok(result));
     }
 }

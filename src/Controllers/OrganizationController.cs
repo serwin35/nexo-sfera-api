@@ -47,7 +47,7 @@ public class OrganizationController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting branches");
-            return StatusCode(500, ApiResponse<List<BranchDto>>.Error("Error retrieving branches", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<BranchDto>>.Error("Error retrieving branches", ServerError.Details(HttpContext)));
         }
     }
 
@@ -72,7 +72,7 @@ public class OrganizationController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting branch {Id}", id);
-            return StatusCode(500, ApiResponse<BranchDto>.Error("Error retrieving branch", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<BranchDto>.Error("Error retrieving branch", ServerError.Details(HttpContext)));
         }
     }
 
@@ -113,7 +113,7 @@ public class OrganizationController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting cost centers");
-            return StatusCode(500, ApiResponse<List<CostCenterDto>>.Error("Error retrieving cost centers", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<CostCenterDto>>.Error("Error retrieving cost centers", ServerError.Details(HttpContext)));
         }
     }
 
@@ -152,7 +152,7 @@ public class OrganizationController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting cost center {Id}", id);
-            return StatusCode(500, ApiResponse<CostCenterDto>.Error("Error retrieving cost center", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<CostCenterDto>.Error("Error retrieving cost center", ServerError.Details(HttpContext)));
         }
     }
 

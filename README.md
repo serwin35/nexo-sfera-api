@@ -282,6 +282,14 @@ Odpowiedzi listowe (`PagedResponse<T>`):
 ```
 
 Błędy: `success: false` + `message`/`errors`, status HTTP 400/404/500. (Część starszych endpointów zwraca jeszcze surowe obiekty — trwa ujednolicanie.)
+
+- **Odmowa** (Nexo nie przyjęło wartości albo operacji, zły argument): `errors` zawiera treść odmowy.
+- **Błąd techniczny** (nieoczekiwany wyjątek, przy każdym statusie): w miejscu treści wyjątku jest
+  `Internal bridge error; see the bridge log, traceId: <id>`. Zwykle to jedyny element `errors`, czasem część zdania
+  w `errors` albo w `message` wyniku (np. `connection/test`), a w narzędziach MCP `detail`. Treść wyjątku i ślad stosu są
+  tylko w logu mostu, przy tym samym id: jako `RequestId` w scope'ie wpisu albo `traceId` w jego treści. Dotyczy każdego
+  środowiska, także `Development`.
+
 Sprzedaż sklepu (`shop-sale`, `by-reference`) używa też `409` (w `data` lista dokumentów z kluczem), `422` (odmowa Nexo,
 nic nie zapisano) i `503` (nie udało się przeszukać kluczy): [docs/shop-sale.md](docs/shop-sale.md).
 
@@ -328,7 +336,8 @@ folder `Binaries` wersji z buildu.
 Aktualizacja Nexo (np. do 63.0.0) idzie tylko w tej kolejności:
 
 1. nowe SDK do `docs/nexoSDK_<wersja>/` i build mostu na nim;
-2. testy kontraktowe na Windows (`dotnet test tests/NexoSferaApi.Tests`);
+2. testy kontraktowe na Windows (`dotnet test tests/NexoSferaApi.Tests`) i testy bez SDK na dowolnym systemie
+   (`dotnet test tests/NexoSferaApi.PortableTests`);
 3. zatrzymanie mostu: jego sesje Sfery blokują konwersję bazy, a WolfFire i tak dostałby w tym czasie błędy;
 4. kopia bazy, potem aktualizacja Nexo na serwerze i stanowiskach (konwersja bazy);
 5. build mostu na hoście na czysto: usuń `src\bin`, `src\obj` i `src\lib\nexo-sdk`, uruchom `.\scripts\setup-sdk.ps1`

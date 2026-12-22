@@ -148,7 +148,7 @@ public class ProductGroupsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting product groups");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving product groups", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving product groups", ServerError.Details(HttpContext)));
         }
     }
 
@@ -242,7 +242,7 @@ public class ProductGroupsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting product groups tree");
-            return StatusCode(500, ApiResponse<List<ProductGroupTreeDto>>.Error("Error retrieving product groups tree", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<ProductGroupTreeDto>>.Error("Error retrieving product groups tree", ServerError.Details(HttpContext)));
         }
     }
 
@@ -279,7 +279,7 @@ public class ProductGroupsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting product group {Id}", id);
-            return StatusCode(500, ApiResponse<ProductGroupDto>.Error("Error retrieving product group", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ProductGroupDto>.Error("Error retrieving product group", ServerError.Details(HttpContext)));
         }
     }
 
@@ -324,7 +324,7 @@ public class ProductGroupsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting product group by symbol {Symbol}", symbol);
-            return StatusCode(500, ApiResponse<ProductGroupDto>.Error("Error retrieving product group", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ProductGroupDto>.Error("Error retrieving product group", ServerError.Details(HttpContext)));
         }
     }
 
@@ -369,7 +369,7 @@ public class ProductGroupsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting children for product group {Id}", id);
-            return StatusCode(500, ApiResponse<List<ProductGroupListItemDto>>.Error("Error retrieving product group children", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<ProductGroupListItemDto>>.Error("Error retrieving product group children", ServerError.Details(HttpContext)));
         }
     }
 
@@ -485,7 +485,7 @@ public class ProductGroupsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating product group");
-            return StatusCode(500, ApiResponse<ProductGroupDto>.Error("Error creating product group", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ProductGroupDto>.Error("Error creating product group", ServerError.Details(HttpContext)));
         }
     }
 
@@ -594,7 +594,7 @@ public class ProductGroupsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error updating product group {Id}", id);
-            return StatusCode(500, ApiResponse<ProductGroupDto>.Error("Error updating product group", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ProductGroupDto>.Error("Error updating product group", ServerError.Details(HttpContext)));
         }
     }
 
@@ -671,7 +671,7 @@ public class ProductGroupsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error moving product group {Id}", id);
-            return StatusCode(500, ApiResponse<ProductGroupDto>.Error("Error moving product group", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ProductGroupDto>.Error("Error moving product group", ServerError.Details(HttpContext)));
         }
     }
 
@@ -726,7 +726,7 @@ public class ProductGroupsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error deleting product group {Id}", id);
-            return StatusCode(500, ApiResponse<bool>.Error("Error deleting product group", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<bool>.Error("Error deleting product group", ServerError.Details(HttpContext)));
         }
     }
 
@@ -799,7 +799,7 @@ public class ProductGroupsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error assigning products to group {Id}", id);
-            return StatusCode(500, ApiResponse<int>.Error("Error assigning products to group", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<int>.Error("Error assigning products to group", ServerError.Details(HttpContext)));
         }
     }
 

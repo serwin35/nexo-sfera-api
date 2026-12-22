@@ -154,7 +154,7 @@ public class WarehouseDocumentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting warehouse documents");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving warehouse documents", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving warehouse documents", ServerError.Details(HttpContext)));
         }
     }
 
@@ -259,7 +259,7 @@ public class WarehouseDocumentsController : ControllerBase
         {
             _logger.LogError(ex, "[receipt-date] {Id}: failed; with apply the outcome is unknown", id);
             return StatusCode(500, ApiResponse<ReceiptDateDto>.Error(
-                "Receipt date change failed; with apply, read the document before retrying", new List<string> { ex.Message }));
+                "Receipt date change failed; with apply, read the document before retrying", ServerError.Details(HttpContext)));
         }
 
         if (result.NotFound)
@@ -323,13 +323,13 @@ public class WarehouseDocumentsController : ControllerBase
         try
         {
             result = await _sferaService.ExecuteWithLockAsync(() =>
-                ReceiptLineProduct.Replace(_sferaService.GetSfera(), id, request));
+                ReceiptLineProduct.Replace(_sferaService.GetSfera(), id, request, _logger));
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "[line-product] {Id}: failed; with apply the outcome is unknown", id);
             return StatusCode(500, ApiResponse<ReceiptLineProductDto>.Error(
-                "Line product change failed; with apply, read the document before retrying", new List<string> { ex.Message }));
+                "Line product change failed; with apply, read the document before retrying", ServerError.Details(HttpContext)));
         }
 
         if (result.NotFound)
@@ -381,13 +381,13 @@ public class WarehouseDocumentsController : ControllerBase
         try
         {
             result = await _sferaService.ExecuteWithLockAsync(() =>
-                ReceiptLinePrice.Change(_sferaService.GetSfera(), id, request, grantedBranches));
+                ReceiptLinePrice.Change(_sferaService.GetSfera(), id, request, grantedBranches, _logger));
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "[line-price] {Id}: failed; with apply the outcome is unknown", id);
             return StatusCode(500, ApiResponse<ReceiptLinePriceDto>.Error(
-                "Line price change failed; with apply, read the document before retrying", new List<string> { ex.Message }));
+                "Line price change failed; with apply, read the document before retrying", ServerError.Details(HttpContext)));
         }
 
         if (result.NotFound)
@@ -614,7 +614,7 @@ public class WarehouseDocumentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating WZ");
-            return StatusCode(500, ApiResponse<WarehouseDocumentDto>.Error("Error creating WZ", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<WarehouseDocumentDto>.Error("Error creating WZ", ServerError.Details(HttpContext)));
         }
     }
 
@@ -721,7 +721,7 @@ public class WarehouseDocumentsController : ControllerBase
                             "PZ creation failed due to EF6 TransakcjaVAT error. " +
                             "This is caused by SDK/database version mismatch (column WystepowanieFakturKsef). " +
                             "Ensure SDK v59 DLLs are deployed and application was restarted.",
-                            new List<string> { createEx.Message });
+                            new List<string> { ServerError.Logged(_logger, createEx, "[PZ] Creating the document") });
                     }
 
                     // If configuration-based creation fails with different error, try standard method
@@ -746,7 +746,7 @@ public class WarehouseDocumentsController : ControllerBase
                                 "PZ creation failed due to EF6 TransakcjaVAT error. " +
                                 "This is caused by SDK/database version mismatch. " +
                                 "Ensure SDK v59 DLLs are deployed and application was restarted.",
-                                new List<string> { fallbackEx.Message });
+                                new List<string> { ServerError.Logged(_logger, fallbackEx, "[PZ] Creating the document the standard way") });
                         }
 
                         throw; // Re-throw for outer handler
@@ -947,7 +947,7 @@ public class WarehouseDocumentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating PZ");
-            return StatusCode(500, ApiResponse<WarehouseDocumentDto>.Error("Error creating PZ", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<WarehouseDocumentDto>.Error("Error creating PZ", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1266,7 +1266,7 @@ public class WarehouseDocumentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating RW");
-            return StatusCode(500, ApiResponse<WarehouseDocumentDto>.Error("Error creating RW", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<WarehouseDocumentDto>.Error("Error creating RW", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1673,7 +1673,7 @@ public class WarehouseDocumentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating PW");
-            return StatusCode(500, ApiResponse<WarehouseDocumentDto>.Error("Error creating PW", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<WarehouseDocumentDto>.Error("Error creating PW", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1876,14 +1876,14 @@ public class WarehouseDocumentsController : ControllerBase
         try
         {
             var result = await _sferaService.ExecuteWithLockAsync(() =>
-                DocumentSkojarzenie.AssociateLegacy(_sferaService.GetSfera(), id, targetDocumentId, grantedBranches));
+                DocumentSkojarzenie.AssociateLegacy(_sferaService.GetSfera(), id, targetDocumentId, grantedBranches, _logger));
             return DocumentSkojarzenie.LegacyAnswer(id, targetDocumentId, result, _logger);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error associating warehouse documents {SourceId} with {TargetId}", id, targetDocumentId);
             return StatusCode(500, ApiResponse<object>.Error(
-                "Error associating documents; read GET /api/documents/{id}/associations before trying again", new List<string> { ex.Message }));
+                "Error associating documents; read GET /api/documents/{id}/associations before trying again", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1943,7 +1943,8 @@ public class WarehouseDocumentsController : ControllerBase
             {
                 // Nexo's refusal (e.g. NieUdaloSieUstawicPodmiotuException for an inactive or blocked card) refuses the
                 // document; the bridge no longer assigns Dane.Podmiot past it.
-                var refused = CustomerNipRules.RefusedOnDocumentMessage("contractorNIP", contractor.Id, ex.Message);
+                var refused = CustomerNipRules.RefusedOnDocumentMessage("contractorNIP", contractor.Id,
+                    SdkRejection.Text(ex, _logger, $"[WZ] Setting contractor {contractor.Id}"));
                 _logger.LogWarning(ex, "[WZ] {Refusal}", refused);
                 return refused;
             }
@@ -2059,7 +2060,8 @@ public class WarehouseDocumentsController : ControllerBase
             {
                 // Nexo's refusal (e.g. NieUdaloSieUstawicPodmiotuException for an inactive or blocked card) refuses the
                 // document; the bridge no longer assigns Dane.Podmiot past it.
-                var refused = CustomerNipRules.RefusedOnDocumentMessage("contractorNIP", contractor.Id, ex.Message);
+                var refused = CustomerNipRules.RefusedOnDocumentMessage("contractorNIP", contractor.Id,
+                    SdkRejection.Text(ex, _logger, $"[PZ] Setting contractor {contractor.Id}"));
                 _logger.LogWarning(ex, "[PZ] {Refusal}", refused);
                 return refused;
             }
@@ -2314,7 +2316,7 @@ public class WarehouseDocumentsController : ControllerBase
                             $"Nexo did not add the line in unit '{item.Unit}'; the bridge log has its message"));
                         continue;
                     }
-                    throw new InvalidOperationException($"Cannot add {searchKey} in unit '{item.Unit}': {exU.Message}", exU);
+                    throw new InvalidOperationException($"Cannot add {searchKey} in unit '{item.Unit}'", exU);
                 }
             }
             // Pattern 0 (SDK Pattern): Dodaj(symbol) - simplest SDK pattern from examples
@@ -3183,8 +3185,7 @@ public class WarehouseDocumentsController : ControllerBase
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Could not retrieve error details");
-            errors.Add($"Could not retrieve error details: {ex.Message}");
+            errors.Add($"Could not retrieve error details: {ServerError.Logged(_logger, ex, "Reading the errors of the business object")}");
         }
         return errors;
     }

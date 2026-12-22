@@ -95,7 +95,7 @@ public class FinancialStatementsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting financial statements");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving financial statements", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving financial statements", ServerError.Details(HttpContext)));
         }
     }
 
@@ -129,7 +129,7 @@ public class FinancialStatementsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting financial statement {Id}", id);
-            return StatusCode(500, ApiResponse<FinancialStatementDto>.Error("Error retrieving financial statement", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<FinancialStatementDto>.Error("Error retrieving financial statement", ServerError.Details(HttpContext)));
         }
     }
 

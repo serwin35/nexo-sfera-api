@@ -116,7 +116,7 @@ public class JPKController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting JPK files");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving JPK files", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving JPK files", ServerError.Details(HttpContext)));
         }
     }
 
@@ -154,7 +154,7 @@ public class JPKController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting JPK file {Id}", id);
-            return StatusCode(500, ApiResponse<JpkFileDto>.Error("Error retrieving JPK file", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<JpkFileDto>.Error("Error retrieving JPK file", ServerError.Details(HttpContext)));
         }
     }
 
@@ -206,7 +206,7 @@ public class JPKController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting JPK status {Id}", id);
-            return StatusCode(500, ApiResponse<JpkStatusDto>.Error("Error retrieving JPK status", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<JpkStatusDto>.Error("Error retrieving JPK status", ServerError.Details(HttpContext)));
         }
     }
 
@@ -286,7 +286,7 @@ public class JPKController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting JPK versions for type {TypeCode}", typeCode);
-            return StatusCode(500, ApiResponse<List<JpkVersionDto>>.Error("Error retrieving JPK versions", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<JpkVersionDto>>.Error("Error retrieving JPK versions", ServerError.Details(HttpContext)));
         }
     }
 
@@ -352,7 +352,7 @@ public class JPKController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting JPK packages");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving JPK packages", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving JPK packages", ServerError.Details(HttpContext)));
         }
     }
 
@@ -390,7 +390,7 @@ public class JPKController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting JPK package {Id}", id);
-            return StatusCode(500, ApiResponse<JpkPackageDto>.Error("Error retrieving JPK package", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<JpkPackageDto>.Error("Error retrieving JPK package", ServerError.Details(HttpContext)));
         }
     }
 

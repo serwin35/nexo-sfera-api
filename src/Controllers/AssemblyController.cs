@@ -192,7 +192,7 @@ public class AssemblyController : ControllerBase
                     }
                     catch (Exception ex)
                     {
-                        return OperationResult<AssemblyDto>.Fail("kitFailed", ex.Message);
+                        return OperationResult<AssemblyDto>.Fail("kitFailed", SdkRejection.Text(ex, _logger, $"[{tag}] Choosing the kit"));
                     }
 
                     if (draft.RecalculateComponentsOnQuantityChange.HasValue)
@@ -233,7 +233,7 @@ public class AssemblyController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "[{Tag}] Error creating production order", (object)tag);
-            return StatusCode(500, ApiResponse<AssemblyDto>.Error("Error creating production order", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<AssemblyDto>.Error("Error creating production order", ServerError.Details(HttpContext)));
         }
     }
 
@@ -319,7 +319,7 @@ public class AssemblyController : ControllerBase
                     }
                     catch (Exception ex)
                     {
-                        return OperationResult<AssemblyDto>.Fail("kitFailed", ex.Message);
+                        return OperationResult<AssemblyDto>.Fail("kitFailed", SdkRejection.Text(ex, _logger, $"[{tag}] Filling the assembly from the order line"));
                     }
 
                     // Re-apply warehouses: filling from ZK may overwrite them with the ZK warehouse
@@ -351,7 +351,7 @@ public class AssemblyController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "[ZPM] Error creating assembly from order line");
-            return StatusCode(500, ApiResponse<AssemblyDto>.Error("Error creating assembly from order line", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<AssemblyDto>.Error("Error creating assembly from order line", ServerError.Details(HttpContext)));
         }
     }
 
@@ -380,7 +380,7 @@ public class AssemblyController : ControllerBase
         try
         {
             result = await _sferaService.ExecuteWithLockAsync(() =>
-                AssemblyRealization.Realize(_sferaService.GetSfera(), request, DateTime.Today));
+                AssemblyRealization.Realize(_sferaService.GetSfera(), request, DateTime.Today, _logger));
         }
         catch (Exception ex)
         {
@@ -388,7 +388,7 @@ public class AssemblyController : ControllerBase
                 request.KitSymbol, request.Quantity, request.IssueDate);
             return StatusCode(500, ApiResponse<AssemblyRealizationDto>.Error(
                 "Assembly realization failed; with apply, look for the order (GET /api/assembly?dateFrom=&dateTo=) before retrying",
-                new List<string> { ex.Message }));
+                ServerError.Details(HttpContext)));
         }
 
         if (result.NotFound)
@@ -492,7 +492,7 @@ public class AssemblyController : ControllerBase
         }
         catch (ArgumentException ex)
         {
-            return BadRequest(ApiResponse<object>.Error(ex.Message));
+            return BadRequest(ApiResponse<object>.Error(SdkRejection.Text(ex)));
         }
 
         if (page < 1) page = 1;
@@ -552,7 +552,7 @@ public class AssemblyController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting production orders");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving production orders", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving production orders", ServerError.Details(HttpContext)));
         }
     }
 
@@ -582,7 +582,7 @@ public class AssemblyController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting production order {Id}", id);
-            return StatusCode(500, ApiResponse<AssemblyDto>.Error("Error retrieving production order", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<AssemblyDto>.Error("Error retrieving production order", ServerError.Details(HttpContext)));
         }
     }
 
@@ -642,7 +642,7 @@ public class AssemblyController : ControllerBase
                     }
                     catch (Exception ex)
                     {
-                        return OperationResult<AssemblyMaxQuantityDto>.Fail("kitFailed", ex.Message);
+                        return OperationResult<AssemblyMaxQuantityDto>.Fail("kitFailed", SdkRejection.Text(ex, _logger, "Montuj for the maximum quantity"));
                     }
 
                     decimal maxQuantity;
@@ -652,7 +652,7 @@ public class AssemblyController : ControllerBase
                     }
                     catch (Exception ex)
                     {
-                        return OperationResult<AssemblyMaxQuantityDto>.Fail("calcFailed", ex.Message);
+                        return OperationResult<AssemblyMaxQuantityDto>.Fail("calcFailed", SdkRejection.Text(ex, _logger, "PodajMaksymalnaIloscKompletu"));
                     }
 
                     dynamic dane = zlecenie.Dane;
@@ -734,7 +734,7 @@ public class AssemblyController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error calculating max assembly quantity");
-            return StatusCode(500, ApiResponse<AssemblyMaxQuantityDto>.Error("Error calculating max assembly quantity", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<AssemblyMaxQuantityDto>.Error("Error calculating max assembly quantity", ServerError.Details(HttpContext)));
         }
     }
 
@@ -849,7 +849,7 @@ public class AssemblyController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting shortages for production order {Id}", id);
-            return StatusCode(500, ApiResponse<AssemblyShortageDto>.Error("Error retrieving shortages", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<AssemblyShortageDto>.Error("Error retrieving shortages", ServerError.Details(HttpContext)));
         }
     }
 
@@ -903,7 +903,7 @@ public class AssemblyController : ControllerBase
                     }
                     catch (Exception ex)
                     {
-                        return OperationResult<string>.Fail("deleteException", ex.Message);
+                        return OperationResult<string>.Fail("deleteException", SdkRejection.Text(ex, _logger, $"Deleting assembly order {id}"));
                     }
 
                     if (!deleted)
@@ -938,7 +938,7 @@ public class AssemblyController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error deleting production order {Id}", id);
-            return StatusCode(500, ApiResponse<bool>.Error("Error deleting production order", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<bool>.Error("Error deleting production order", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1185,7 +1185,7 @@ public class AssemblyController : ControllerBase
         }
         catch (Exception ex)
         {
-            errors.Add($"PozycjeSkladniki not available: {ex.Message}");
+            errors.Add($"PozycjeSkladniki not available: {ServerError.Logged(_logger, ex, "Reading PozycjeSkladniki")}");
             return errors;
         }
 
@@ -1204,7 +1204,8 @@ public class AssemblyController : ControllerBase
             }
             catch (Exception ex)
             {
-                errors.Add($"Custom components are not supported: SDK refused to remove kit-definition component ({ex.Message}). Use UseKompletDefinition=true.");
+                errors.Add($"Custom components are not supported: SDK refused to remove kit-definition component (" +
+                    SdkRejection.Text(ex, _logger, "Removing a kit-definition component") + "). Use UseKompletDefinition=true.");
                 return errors;
             }
         }
@@ -1238,7 +1239,8 @@ public class AssemblyController : ControllerBase
             }
             catch (Exception ex)
             {
-                errors.Add($"Failed to add component {DynamicPropertyHelper.GetString(skladnik, "Symbol")}: {ex.Message}");
+                errors.Add($"Failed to add component {DynamicPropertyHelper.GetString(skladnik, "Symbol")}: " +
+                    SdkRejection.Text(ex, _logger, "Adding a component"));
             }
         }
 
@@ -1290,7 +1292,7 @@ public class AssemblyController : ControllerBase
         {
             _logger.LogWarning("[{Tag}] Zapisz() threw: {Msg}", (object)tag, (object)ex.Message);
             List<string> errors = GetBusinessObjectErrors(zlecenie);
-            return (false, ex.Message, errors);
+            return (false, SdkRejection.Text(ex, _logger, $"[{tag}] Zapisz()"), errors);
         }
     }
 

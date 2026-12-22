@@ -79,7 +79,7 @@ public class FinanceReportsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting cash registers");
-            return StatusCode(500, ApiResponse<List<CashRegisterDto>>.Error("Error retrieving cash registers", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<CashRegisterDto>>.Error("Error retrieving cash registers", ServerError.Details(HttpContext)));
         }
     }
 
@@ -166,7 +166,7 @@ public class FinanceReportsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting cash reports");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving cash reports", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving cash reports", ServerError.Details(HttpContext)));
         }
     }
 
@@ -203,7 +203,7 @@ public class FinanceReportsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting cash report {Id}", id);
-            return StatusCode(500, ApiResponse<CashReportDto>.Error("Error retrieving cash report", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<CashReportDto>.Error("Error retrieving cash report", ServerError.Details(HttpContext)));
         }
     }
 
@@ -366,7 +366,7 @@ public class FinanceReportsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting bank statements");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving bank statements", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving bank statements", ServerError.Details(HttpContext)));
         }
     }
 
@@ -403,7 +403,7 @@ public class FinanceReportsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting bank statement {Id}", id);
-            return StatusCode(500, ApiResponse<BankStatementDto>.Error("Error retrieving bank statement", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<BankStatementDto>.Error("Error retrieving bank statement", ServerError.Details(HttpContext)));
         }
     }
 
@@ -575,7 +575,7 @@ public class FinanceReportsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting settlements");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving settlements", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving settlements", ServerError.Details(HttpContext)));
         }
     }
 
@@ -623,7 +623,7 @@ public class FinanceReportsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting settlement {Id}", id);
-            return StatusCode(500, ApiResponse<SettlementDto>.Error("Error retrieving settlement", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<SettlementDto>.Error("Error retrieving settlement", ServerError.Details(HttpContext)));
         }
     }
 
@@ -824,7 +824,7 @@ public class FinanceReportsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error generating aging report");
-            return StatusCode(500, ApiResponse<AgingReportDto>.Error("Error generating aging report", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<AgingReportDto>.Error("Error generating aging report", ServerError.Details(HttpContext)));
         }
     }
 
@@ -918,7 +918,7 @@ public class FinanceReportsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting finance summary");
-            return StatusCode(500, ApiResponse<FinanceSummaryDto>.Error("Error retrieving finance summary", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<FinanceSummaryDto>.Error("Error retrieving finance summary", ServerError.Details(HttpContext)));
         }
     }
 

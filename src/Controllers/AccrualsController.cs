@@ -73,7 +73,7 @@ public class AccrualsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting accruals");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving accruals", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving accruals", ServerError.Details(HttpContext)));
         }
     }
 
@@ -107,7 +107,7 @@ public class AccrualsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting accrual {Id}", id);
-            return StatusCode(500, ApiResponse<AccrualDto>.Error("Error retrieving accrual", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<AccrualDto>.Error("Error retrieving accrual", ServerError.Details(HttpContext)));
         }
     }
 

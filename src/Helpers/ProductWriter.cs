@@ -198,7 +198,7 @@ public static class ProductWriter
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {
-            outcome.Errors.Add($"{field}: Nexo rejected the value ({ex.Message}).");
+            outcome.Errors.Add($"{field}: Nexo rejected the value ({SdkRejection.Text(ex)}).");
         }
     }
 
@@ -315,7 +315,7 @@ public static class ProductWriter
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {
-            outcome.Errors.Add($"ean: Nexo rejected the barcode ({ex.Message}).");
+            outcome.Errors.Add($"ean: Nexo rejected the barcode ({SdkRejection.Text(ex)}).");
         }
     }
 
@@ -366,7 +366,7 @@ public static class ProductWriter
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {
-            outcome.Errors.Add($"weight: Nexo rejected the value ({ex.Message}).");
+            outcome.Errors.Add($"weight: Nexo rejected the value ({SdkRejection.Text(ex)}).");
         }
     }
 
@@ -396,7 +396,7 @@ public static class ProductWriter
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {
-            outcome.Errors.Add($"supplierId: Nexo rejected the supplier ({ex.Message}).");
+            outcome.Errors.Add($"supplierId: Nexo rejected the supplier ({SdkRejection.Text(ex)}).");
         }
     }
 
@@ -418,7 +418,7 @@ public static class ProductWriter
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {
-            outcome.Errors.Add($"recordPrice: Nexo rejected the value ({ex.Message}).");
+            outcome.Errors.Add($"recordPrice: Nexo rejected the value ({SdkRejection.Text(ex)}).");
         }
     }
 
@@ -453,7 +453,7 @@ public static class ProductWriter
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {
-            outcome.Errors.Add($"volume: Nexo rejected the value ({ex.Message}).");
+            outcome.Errors.Add($"volume: Nexo rejected the value ({SdkRejection.Text(ex)}).");
         }
     }
 

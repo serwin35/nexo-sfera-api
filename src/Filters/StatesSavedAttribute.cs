@@ -46,7 +46,7 @@ public sealed class StatesSavedAttribute : Attribute
     /// <summary>
     /// One message per model error, "field: message", the field as the JSON names it: <c>$.address.city</c> →
     /// <c>address.city</c>, <c>ShortName</c> → <c>shortName</c>, <c>NIP</c> → <c>nip</c>. An error without a message
-    /// gives its exception's message.
+    /// (the exception of a binder, not of the JSON) gives "invalid value".
     /// </summary>
     public static List<string> Messages(ModelStateDictionary modelState) =>
         modelState
@@ -54,9 +54,7 @@ public sealed class StatesSavedAttribute : Attribute
             .OrderBy(entry => entry.Key, StringComparer.Ordinal)
             .SelectMany(entry => entry.Value!.Errors.Select(error =>
             {
-                var text = string.IsNullOrWhiteSpace(error.ErrorMessage)
-                    ? error.Exception?.Message ?? "invalid value"
-                    : error.ErrorMessage;
+                var text = string.IsNullOrWhiteSpace(error.ErrorMessage) ? "invalid value" : error.ErrorMessage;
                 var field = FieldName(entry.Key);
                 return field.Length == 0 ? text : $"{field}: {text}";
             }))

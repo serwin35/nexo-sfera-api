@@ -79,7 +79,7 @@ public class DictionaryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting VAT rates");
-            return StatusCode(500, ApiResponse<List<VatRateDto>>.Error("Error retrieving VAT rates", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<VatRateDto>>.Error("Error retrieving VAT rates", ServerError.Details(HttpContext)));
         }
     }
 
@@ -124,7 +124,7 @@ public class DictionaryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting VAT rate {Symbol}", symbol);
-            return StatusCode(500, ApiResponse<VatRateDto>.Error("Error retrieving VAT rate", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<VatRateDto>.Error("Error retrieving VAT rate", ServerError.Details(HttpContext)));
         }
     }
 
@@ -195,7 +195,7 @@ public class DictionaryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting units of measure");
-            return StatusCode(500, ApiResponse<List<UnitOfMeasureDto>>.Error("Error retrieving units", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<UnitOfMeasureDto>>.Error("Error retrieving units", ServerError.Details(HttpContext)));
         }
     }
 
@@ -239,7 +239,7 @@ public class DictionaryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting unit {Symbol}", symbol);
-            return StatusCode(500, ApiResponse<UnitOfMeasureDto>.Error("Error retrieving unit", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<UnitOfMeasureDto>.Error("Error retrieving unit", ServerError.Details(HttpContext)));
         }
     }
 
@@ -316,7 +316,7 @@ public class DictionaryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting product groups");
-            return StatusCode(500, ApiResponse<List<ProductGroupDto>>.Error("Error retrieving product groups", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<ProductGroupDto>>.Error("Error retrieving product groups", ServerError.Details(HttpContext)));
         }
     }
 
@@ -389,7 +389,7 @@ public class DictionaryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting product group {Symbol}", symbol);
-            return StatusCode(500, ApiResponse<ProductGroupDto>.Error("Error retrieving product group", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ProductGroupDto>.Error("Error retrieving product group", ServerError.Details(HttpContext)));
         }
     }
 
@@ -453,7 +453,7 @@ public class DictionaryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting price levels");
-            return StatusCode(500, ApiResponse<List<PriceLevelDto>>.Error("Error retrieving price levels", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<PriceLevelDto>>.Error("Error retrieving price levels", ServerError.Details(HttpContext)));
         }
     }
 
@@ -500,7 +500,7 @@ public class DictionaryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting price level {Symbol}", symbol);
-            return StatusCode(500, ApiResponse<PriceLevelDto>.Error("Error retrieving price level", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<PriceLevelDto>.Error("Error retrieving price level", ServerError.Details(HttpContext)));
         }
     }
 
@@ -568,7 +568,7 @@ public class DictionaryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting price lists");
-            return StatusCode(500, ApiResponse<List<PriceListDto>>.Error("Error retrieving price lists", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<PriceListDto>>.Error("Error retrieving price lists", ServerError.Details(HttpContext)));
         }
     }
 
@@ -620,7 +620,7 @@ public class DictionaryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting price list {Symbol}", symbol);
-            return StatusCode(500, ApiResponse<PriceListDto>.Error("Error retrieving price list", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<PriceListDto>.Error("Error retrieving price list", ServerError.Details(HttpContext)));
         }
     }
 
@@ -725,7 +725,7 @@ public class DictionaryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting price list items for {Symbol}", symbol);
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving price list items", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving price list items", ServerError.Details(HttpContext)));
         }
     }
 
@@ -756,7 +756,7 @@ public class DictionaryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting price list {PriceListId}", id);
-            return StatusCode(500, ApiResponse<PriceListDto>.Error("Error retrieving price list", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<PriceListDto>.Error("Error retrieving price list", ServerError.Details(HttpContext)));
         }
     }
 
@@ -919,7 +919,7 @@ public class DictionaryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting positions of price list {PriceListId}", id);
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving price list positions", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving price list positions", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1270,7 +1270,7 @@ public class DictionaryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting currencies");
-            return StatusCode(500, ApiResponse<List<CurrencyDto>>.Error("Error retrieving currencies", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<CurrencyDto>>.Error("Error retrieving currencies", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1342,7 +1342,7 @@ public class DictionaryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting exchange rates for {Symbol}", symbol);
-            return StatusCode(500, ApiResponse<List<ExchangeRateDto>>.Error("Error retrieving exchange rates", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<ExchangeRateDto>>.Error("Error retrieving exchange rates", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1413,7 +1413,7 @@ public class DictionaryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting exchange rate for {Symbol}", symbol);
-            return StatusCode(500, ApiResponse<ExchangeRateDto>.Error("Error retrieving exchange rate", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ExchangeRateDto>.Error("Error retrieving exchange rate", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1473,7 +1473,7 @@ public class DictionaryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting payment methods");
-            return StatusCode(500, ApiResponse<List<PaymentMethodDto>>.Error("Error retrieving payment methods", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<PaymentMethodDto>>.Error("Error retrieving payment methods", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1577,7 +1577,7 @@ public class DictionaryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting cash operation types");
-            return StatusCode(500, ApiResponse<List<OperationTypeDto>>.Error("Error retrieving cash operation types", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<OperationTypeDto>>.Error("Error retrieving cash operation types", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1650,7 +1650,7 @@ public class DictionaryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting bank operation types");
-            return StatusCode(500, ApiResponse<List<OperationTypeDto>>.Error("Error retrieving bank operation types", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<OperationTypeDto>>.Error("Error retrieving bank operation types", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1738,7 +1738,7 @@ public class DictionaryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting countries");
-            return StatusCode(500, ApiResponse<List<CountryDto>>.Error("Error retrieving countries", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<CountryDto>>.Error("Error retrieving countries", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1789,7 +1789,7 @@ public class DictionaryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting country {IsoCode}", isoCode);
-            return StatusCode(500, ApiResponse<CountryDto>.Error("Error retrieving country", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<CountryDto>.Error("Error retrieving country", ServerError.Details(HttpContext)));
         }
     }
 

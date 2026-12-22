@@ -38,7 +38,8 @@ public static class ReceiptLinePrice
         + "run POST /api/inventory/cost-correction with this warehouse and date range, as a dry run first. "
         + "This endpoint does not run it.";
 
-    public static ReceiptLinePriceDto Change(Uchwyt sfera, int id, ReceiptLinePriceRequest request, IReadOnlyCollection<string> grantedBranches)
+    public static ReceiptLinePriceDto Change(
+        Uchwyt sfera, int id, ReceiptLinePriceRequest request, IReadOnlyCollection<string> grantedBranches, ILogger logger)
     {
         var target = Rules.TargetOf(request);
         var result = new ReceiptLinePriceDto
@@ -83,18 +84,19 @@ public static class ReceiptLinePrice
         }
         catch (Exception ex)
         {
-            result.Refusals.Add($"Nexo will not open {result.FullNumber} for editing: {ex.Message}");
+            result.Refusals.Add($"Nexo will not open {result.FullNumber} for editing: " +
+                SdkRejection.Text(ex, logger, $"Opening receipt {id} for editing"));
             return result;
         }
 
         using (document)
         {
-            return Change(sfera, document, document.Dane, request, target.Value, grantedBranches, result);
+            return Change(sfera, document, document.Dane, request, target.Value, grantedBranches, result, logger);
         }
     }
 
     private static ReceiptLinePriceDto Change(Uchwyt sfera, IPrzychodWewnetrzny document, DokumentPW header,
-        ReceiptLinePriceRequest request, Rules.Target target, IReadOnlyCollection<string> grantedBranches, ReceiptLinePriceDto result)
+        ReceiptLinePriceRequest request, Rules.Target target, IReadOnlyCollection<string> grantedBranches, ReceiptLinePriceDto result, ILogger logger)
     {
         var line = header.Pozycje.FirstOrDefault(p => p.Id == request.LineId);
         if (line == null)
@@ -153,7 +155,7 @@ public static class ReceiptLinePrice
         }
         catch (Exception ex)
         {
-            result.Refusals.Add($"Nexo refused the change: {ex.Message}");
+            result.Refusals.Add($"Nexo refused the change: {SdkRejection.Text(ex, logger, $"Changing the price of line {request.LineId}")}");
             return result;  // disposed unsaved: nothing changes
         }
 

@@ -70,7 +70,7 @@ public class DiscountsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting discounts");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving discounts", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving discounts", ServerError.Details(HttpContext)));
         }
     }
 
@@ -99,7 +99,7 @@ public class DiscountsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting discount {Id}", id);
-            return StatusCode(500, ApiResponse<DiscountDto>.Error("Error retrieving discount", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<DiscountDto>.Error("Error retrieving discount", ServerError.Details(HttpContext)));
         }
     }
 
@@ -138,7 +138,7 @@ public class DiscountsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting discount by symbol {Symbol}", symbol);
-            return StatusCode(500, ApiResponse<DiscountDto>.Error("Error retrieving discount", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<DiscountDto>.Error("Error retrieving discount", ServerError.Details(HttpContext)));
         }
     }
 
@@ -170,7 +170,7 @@ public class DiscountsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting discounts for contractor {ContractorId}", contractorId);
-            return StatusCode(500, ApiResponse<List<DiscountDto>>.Error("Error retrieving discounts", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<DiscountDto>>.Error("Error retrieving discounts", ServerError.Details(HttpContext)));
         }
     }
     #endregion

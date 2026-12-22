@@ -101,7 +101,7 @@ public class ContractsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting contracts");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving contracts", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving contracts", ServerError.Details(HttpContext)));
         }
     }
 
@@ -134,7 +134,7 @@ public class ContractsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting contract {Id}", id);
-            return StatusCode(500, ApiResponse<EmploymentContractDto>.Error("Error retrieving contract", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<EmploymentContractDto>.Error("Error retrieving contract", ServerError.Details(HttpContext)));
         }
     }
 
@@ -179,7 +179,7 @@ public class ContractsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting contracts for employee {EmployeeId}", employeeId);
-            return StatusCode(500, ApiResponse<List<EmploymentContractDto>>.Error("Error retrieving contracts", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<EmploymentContractDto>>.Error("Error retrieving contracts", ServerError.Details(HttpContext)));
         }
     }
 

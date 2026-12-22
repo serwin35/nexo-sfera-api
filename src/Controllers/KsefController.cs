@@ -127,7 +127,7 @@ public class KsefController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting electronic documents");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving electronic documents", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving electronic documents", ServerError.Details(HttpContext)));
         }
     }
 
@@ -174,7 +174,7 @@ public class KsefController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting electronic document {Id}", id);
-            return StatusCode(500, ApiResponse<ElectronicDocumentDto>.Error("Error retrieving electronic document", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ElectronicDocumentDto>.Error("Error retrieving electronic document", ServerError.Details(HttpContext)));
         }
     }
 
@@ -229,7 +229,7 @@ public class KsefController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting electronic document by KSeF number {KsefNumber}", ksefNumber);
-            return StatusCode(500, ApiResponse<ElectronicDocumentDto>.Error("Error retrieving electronic document", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ElectronicDocumentDto>.Error("Error retrieving electronic document", ServerError.Details(HttpContext)));
         }
     }
 
@@ -318,7 +318,7 @@ public class KsefController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error generating e-invoice for document {DocumentId}", documentId);
-            return StatusCode(500, ApiResponse<EInvoiceGenerationResultDto>.Error("Error generating e-invoice", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<EInvoiceGenerationResultDto>.Error("Error generating e-invoice", ServerError.Details(HttpContext)));
         }
     }
 
@@ -410,7 +410,7 @@ public class KsefController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error generating e-invoices batch");
-            return StatusCode(500, ApiResponse<List<EInvoiceGenerationResultDto>>.Error("Error generating e-invoices", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<EInvoiceGenerationResultDto>>.Error("Error generating e-invoices", ServerError.Details(HttpContext)));
         }
     }
 
@@ -484,7 +484,7 @@ public class KsefController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error sending e-invoice to KSeF {ElectronicDocumentId}", electronicDocumentId);
-            return StatusCode(500, ApiResponse<KsefSendResultDto>.Error("Error sending to KSeF", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<KsefSendResultDto>.Error("Error sending to KSeF", ServerError.Details(HttpContext)));
         }
     }
 
@@ -567,7 +567,7 @@ public class KsefController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error sending e-invoices batch to KSeF");
-            return StatusCode(500, ApiResponse<List<KsefSendResultDto>>.Error("Error sending to KSeF", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<KsefSendResultDto>>.Error("Error sending to KSeF", ServerError.Details(HttpContext)));
         }
     }
 
@@ -622,7 +622,7 @@ public class KsefController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error checking KSeF status");
-            return StatusCode(500, ApiResponse<List<KsefStatusResultDto>>.Error("Error checking KSeF status", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<KsefStatusResultDto>>.Error("Error checking KSeF status", ServerError.Details(HttpContext)));
         }
     }
 
@@ -698,7 +698,7 @@ public class KsefController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error checking KSeF status for batch");
-            return StatusCode(500, ApiResponse<List<KsefStatusResultDto>>.Error("Error checking KSeF status", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<KsefStatusResultDto>>.Error("Error checking KSeF status", ServerError.Details(HttpContext)));
         }
     }
 
@@ -776,7 +776,7 @@ public class KsefController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error downloading UPO");
-            return StatusCode(500, ApiResponse<List<KsefUpoResultDto>>.Error("Error downloading UPO", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<KsefUpoResultDto>>.Error("Error downloading UPO", ServerError.Details(HttpContext)));
         }
     }
 
@@ -841,7 +841,7 @@ public class KsefController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting KSeF summary");
-            return StatusCode(500, ApiResponse<KsefSummaryDto>.Error("Error retrieving KSeF summary", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<KsefSummaryDto>.Error("Error retrieving KSeF summary", ServerError.Details(HttpContext)));
         }
     }
 
@@ -904,8 +904,7 @@ public class KsefController : ControllerBase
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogError(ex, "KSeF receive failed (from={From}, to={To})", (object?)dateFrom, (object?)dateTo);
-                    return (false, null, ex.Message);
+                    return (false, null, ServerError.Logged(_logger, ex, $"KSeF receive failed (from={dateFrom:o}, to={dateTo:o})"));
                 }
             });
 
@@ -925,7 +924,7 @@ public class KsefController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error receiving e-invoices from KSeF");
-            return StatusCode(500, ApiResponse<KsefReceiveResultDto>.Error("Error receiving e-invoices from KSeF", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<KsefReceiveResultDto>.Error("Error receiving e-invoices from KSeF", ServerError.Details(HttpContext)));
         }
     }
 
@@ -960,8 +959,7 @@ public class KsefController : ControllerBase
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogError(ex, "KSeF single receive failed for {KsefNumber}", ksefNumber);
-                    return (false, null, ex.Message);
+                    return (false, null, ServerError.Logged(_logger, ex, $"KSeF single receive failed for {ksefNumber}"));
                 }
             });
 
@@ -982,7 +980,7 @@ public class KsefController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error receiving e-invoice {KsefNumber} from KSeF", ksefNumber);
-            return StatusCode(500, ApiResponse<KsefReceivedDocumentDto>.Error("Error receiving e-invoice from KSeF", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<KsefReceivedDocumentDto>.Error("Error receiving e-invoice from KSeF", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1060,7 +1058,7 @@ public class KsefController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error listing KSeF inbox");
-            return StatusCode(500, ApiResponse<object>.Error("Error listing KSeF inbox", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error listing KSeF inbox", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1122,7 +1120,7 @@ public class KsefController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error importing electronic document {Id}", id);
-            return StatusCode(500, ApiResponse<KsefImportResultDto>.Error("Error importing e-invoice", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<KsefImportResultDto>.Error("Error importing e-invoice", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1264,7 +1262,7 @@ public class KsefController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error importing pending e-invoices");
-            return StatusCode(500, ApiResponse<List<KsefImportResultDto>>.Error("Error importing pending e-invoices", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<KsefImportResultDto>>.Error("Error importing pending e-invoices", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1330,7 +1328,7 @@ public class KsefController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Import of e-invoice {KsefNumber} threw", (object?)dto.KsefNumber);
-            dto.Errors.Add(ex.Message);
+            dto.Errors.Add(SdkRejection.Text(ex, _logger, "Importing the e-invoice"));
         }
 
         return dto;

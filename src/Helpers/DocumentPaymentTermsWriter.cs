@@ -133,7 +133,8 @@ public static class DocumentPaymentTermsWriter
         {
             // Znajdz locks the document; another user editing it, or a closed period, refuses here.
             logger.LogWarning(ex, "[PaymentTerms] Nexo did not open document {Id} for editing", id);
-            return Refused($"{name} was not changed", new List<string> { $"{name}: Nexo did not open it for editing: {ex.Message}" });
+            return Refused($"{name} was not changed", new List<string> { $"{name}: Nexo did not open it for editing: " +
+                SdkRejection.Text(ex, logger, $"[PaymentTerms] Opening document {id} for editing") });
         }
 
         if (opened == null)
@@ -178,13 +179,13 @@ public static class DocumentPaymentTermsWriter
             catch (Exception ex)
             {
                 // Not retried: a fiscal write. The client reads the document before trying again.
-                logger.LogError(ex, "[PaymentTerms] Zapisz() threw for document {Id}", id);
                 var failed = new Outcome
                 {
                     Status = Status.SaveFailed,
                     Message = $"Saving {name} failed; read GET /api/documents/{id} before trying again",
                 };
-                failed.Errors.Add("Zapisz() threw; the details are in the bridge log.");
+                failed.Errors.Add("Zapisz() threw: " +
+                    ServerError.Logged(logger, ex, $"[PaymentTerms] Zapisz() threw for document {id}"));
                 return failed;
             }
 

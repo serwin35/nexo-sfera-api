@@ -144,7 +144,7 @@ public class ReportsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting sales summary report");
-            return StatusCode(500, ApiResponse<SalesSummaryReportDto>.Error("Error generating sales summary", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<SalesSummaryReportDto>.Error("Error generating sales summary", ServerError.Details(HttpContext)));
         }
     }
 
@@ -236,7 +236,7 @@ public class ReportsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting sales by product report");
-            return StatusCode(500, ApiResponse<List<ProductSalesDto>>.Error("Error generating sales by product report", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<ProductSalesDto>>.Error("Error generating sales by product report", ServerError.Details(HttpContext)));
         }
     }
 
@@ -319,7 +319,7 @@ public class ReportsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting sales by customer report");
-            return StatusCode(500, ApiResponse<List<CustomerSalesDto>>.Error("Error generating sales by customer report", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<CustomerSalesDto>>.Error("Error generating sales by customer report", ServerError.Details(HttpContext)));
         }
     }
 
@@ -422,7 +422,7 @@ public class ReportsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting purchase summary report");
-            return StatusCode(500, ApiResponse<PurchaseSummaryReportDto>.Error("Error generating purchase summary", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<PurchaseSummaryReportDto>.Error("Error generating purchase summary", ServerError.Details(HttpContext)));
         }
     }
 
@@ -497,7 +497,7 @@ public class ReportsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting inventory turnover report");
-            return StatusCode(500, ApiResponse<List<InventoryTurnoverDto>>.Error("Error generating inventory turnover report", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<InventoryTurnoverDto>>.Error("Error generating inventory turnover report", ServerError.Details(HttpContext)));
         }
     }
 

@@ -61,7 +61,7 @@ public class WarehousesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting warehouses");
-            return StatusCode(500, ApiResponse<List<WarehouseDto>>.Error("Error retrieving warehouses", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<WarehouseDto>>.Error("Error retrieving warehouses", ServerError.Details(HttpContext)));
         }
     }
 
@@ -113,7 +113,7 @@ public class WarehousesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting warehouse {Symbol}", symbol);
-            return StatusCode(500, ApiResponse<WarehouseDto>.Error("Error retrieving warehouse", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<WarehouseDto>.Error("Error retrieving warehouse", ServerError.Details(HttpContext)));
         }
     }
 
@@ -171,7 +171,7 @@ public class WarehousesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting stock for product {ProductSymbol}", productSymbol);
-            return StatusCode(500, ApiResponse<List<StockDto>>.Error("Error retrieving stock", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<StockDto>>.Error("Error retrieving stock", ServerError.Details(HttpContext)));
         }
     }
 }

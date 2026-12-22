@@ -60,6 +60,8 @@ catch (Exception ex)
 
 var builder = WebApplication.CreateBuilder(args);
 
+builder.Logging.AddErrorIdsToConsole();
+
 // Initialize Entity Framework 6 for .NET 8 compatibility before any Sfera operations.
 // HTTP contract tests replace the Sfera service and do not load the vendor SDK.
 if (!builder.Environment.IsEnvironment("Testing"))

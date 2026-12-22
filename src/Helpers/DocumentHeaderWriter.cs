@@ -264,7 +264,8 @@ public static class DocumentHeaderWriter
         catch (Exception ex)
         {
             logger.LogWarning(ex, "[DocumentHeader] Nexo did not open document {Id} for editing", id);
-            return new Opened(null, null, $"{name}: Nexo did not open it for editing: {ex.Message}");
+            return new Opened(null, null, $"{name}: Nexo did not open it for editing: " +
+                SdkRejection.Text(ex, logger, $"[DocumentHeader] Opening document {id} for editing"));
         }
 
         if (result.BusinessObject is not IObiektBiznesowy businessObject)
@@ -375,7 +376,7 @@ public static class DocumentHeaderWriter
             {
                 Status = Status.SaveFailed,
                 Message = $"Saving {name} failed; read GET /api/documents/{id} before trying again.",
-                Errors = new List<string> { $"Zapisz() threw: {ex.Message}" },
+                Errors = new List<string> { $"Zapisz() threw: {SdkRejection.Text(ex, logger, $"[DocumentHeader] Saving document {id}")}" },
             };
         }
 

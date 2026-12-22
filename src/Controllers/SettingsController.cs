@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Options;
 using NexoSferaApi.Configuration;
+using NexoSferaApi.Helpers;
 using NexoSferaApi.Models.Responses;
 using NexoSferaApi.Services;
 using NexoSferaApi.Filters;
@@ -110,8 +111,7 @@ public class SettingsController : ControllerBase
         catch (Exception ex)
         {
             result.Success = false;
-            result.Message = $"Connection failed: {ex.Message}";
-            _logger.LogError(ex, "Connection test failed");
+            result.Message = $"Connection failed: {ServerError.Logged(_logger, ex, "Connection test failed")}";
         }
 
         stopwatch.Stop();
@@ -144,8 +144,7 @@ public class SettingsController : ControllerBase
         catch (Exception ex)
         {
             result.Success = false;
-            result.Message = $"Reconnection failed: {ex.Message}";
-            _logger.LogError(ex, "Reconnection failed");
+            result.Message = $"Reconnection failed: {ServerError.Logged(_logger, ex, "Reconnection failed")}";
         }
 
         stopwatch.Stop();
@@ -231,9 +230,8 @@ public class SettingsController : ControllerBase
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Failed to update settings file");
                 result.Updated = false;
-                result.Message = $"Failed to update settings: {ex.Message}";
+                result.Message = $"Failed to update settings: {ServerError.Logged(_logger, ex, "Failed to update settings file")}";
             }
         }
         else

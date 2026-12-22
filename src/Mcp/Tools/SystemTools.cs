@@ -7,7 +7,7 @@ using NexoSferaApi.Services;
 namespace NexoSferaApi.Mcp.Tools;
 
 [McpServerToolType]
-public class SystemTools(ISferaService sferaService, ILogger<SystemTools> logger)
+public class SystemTools(ISferaService sferaService, ILogger<SystemTools> logger, IHttpContextAccessor httpContextAccessor)
 {
     [McpServerTool, Description("Get system information: connection status, database, product, current operator")]
     public async Task<string> GetSystemInfo()
@@ -38,8 +38,7 @@ public class SystemTools(ISferaService sferaService, ILogger<SystemTools> logger
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "MCP GetSystemInfo error");
-            return McpToolHelper.Error("Failed to get system info", ex.Message);
+            return ServerError.Mcp(httpContextAccessor, logger, ex, "Failed to get system info");
         }
     }
 

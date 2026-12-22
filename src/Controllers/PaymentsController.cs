@@ -138,7 +138,7 @@ public class PaymentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting cash operations");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving cash operations", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving cash operations", ServerError.Details(HttpContext)));
         }
     }
 
@@ -170,7 +170,7 @@ public class PaymentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting cash operation {Id}", id);
-            return StatusCode(500, ApiResponse<PaymentDto>.Error("Error retrieving cash operation", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<PaymentDto>.Error("Error retrieving cash operation", ServerError.Details(HttpContext)));
         }
     }
 
@@ -321,7 +321,7 @@ public class PaymentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating cash operation");
-            return StatusCode(500, ApiResponse<PaymentDto>.Error("Error creating cash operation", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<PaymentDto>.Error("Error creating cash operation", ServerError.Details(HttpContext)));
         }
     }
 
@@ -882,7 +882,7 @@ public class PaymentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting receivables");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving receivables", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving receivables", ServerError.Details(HttpContext)));
         }
     }
 
@@ -914,7 +914,7 @@ public class PaymentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting receivable {Id}", id);
-            return StatusCode(500, ApiResponse<ReceivableDto>.Error("Error retrieving receivable", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ReceivableDto>.Error("Error retrieving receivable", ServerError.Details(HttpContext)));
         }
     }
 
@@ -953,7 +953,7 @@ public class PaymentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting settlements for document {DocumentId}", documentId);
-            return StatusCode(500, ApiResponse<List<ReceivableDto>>.Error("Error retrieving document settlements", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<ReceivableDto>>.Error("Error retrieving document settlements", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1061,7 +1061,7 @@ public class PaymentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting contractor balance for {ContractorId}", contractorId);
-            return StatusCode(500, ApiResponse<ContractorBalanceDto>.Error("Error retrieving contractor balance", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ContractorBalanceDto>.Error("Error retrieving contractor balance", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1130,7 +1130,7 @@ public class PaymentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting overdue receivables");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving overdue receivables", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving overdue receivables", ServerError.Details(HttpContext)));
         }
     }
 

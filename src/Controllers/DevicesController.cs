@@ -57,7 +57,7 @@ public class DevicesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting devices");
-            return StatusCode(500, ApiResponse<List<DeviceDto>>.Error("Error retrieving devices", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<DeviceDto>>.Error("Error retrieving devices", ServerError.Details(HttpContext)));
         }
     }
 
@@ -96,7 +96,7 @@ public class DevicesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting device {Id}", id);
-            return StatusCode(500, ApiResponse<DeviceDto>.Error("Error retrieving device", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<DeviceDto>.Error("Error retrieving device", ServerError.Details(HttpContext)));
         }
     }
 

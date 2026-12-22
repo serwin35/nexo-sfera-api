@@ -57,7 +57,7 @@ public class PermissionsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting permission sets");
-            return StatusCode(500, ApiResponse<List<PermissionSetDto>>.Error("Error retrieving permission sets", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<PermissionSetDto>>.Error("Error retrieving permission sets", ServerError.Details(HttpContext)));
         }
     }
 
@@ -96,7 +96,7 @@ public class PermissionsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting permission set {Id}", id);
-            return StatusCode(500, ApiResponse<PermissionSetDto>.Error("Error retrieving permission set", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<PermissionSetDto>.Error("Error retrieving permission set", ServerError.Details(HttpContext)));
         }
     }
 

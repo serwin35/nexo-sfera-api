@@ -105,7 +105,7 @@ public class OrdersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting supplier orders");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving supplier orders", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving supplier orders", ServerError.Details(HttpContext)));
         }
     }
 
@@ -149,7 +149,7 @@ public class OrdersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting supplier order {Id}", id);
-            return StatusCode(500, ApiResponse<SupplierOrderDto>.Error("Error retrieving supplier order", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<SupplierOrderDto>.Error("Error retrieving supplier order", ServerError.Details(HttpContext)));
         }
     }
 
@@ -323,7 +323,7 @@ public class OrdersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating supplier order");
-            return StatusCode(500, ApiResponse<SupplierOrderDto>.Error("Error creating supplier order", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<SupplierOrderDto>.Error("Error creating supplier order", ServerError.Details(HttpContext)));
         }
     }
 
@@ -406,7 +406,7 @@ public class OrdersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting commercial offers");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving commercial offers", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving commercial offers", ServerError.Details(HttpContext)));
         }
     }
 
@@ -564,7 +564,7 @@ public class OrdersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating commercial offer");
-            return StatusCode(500, ApiResponse<CommercialOfferDto>.Error("Error creating commercial offer", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<CommercialOfferDto>.Error("Error creating commercial offer", ServerError.Details(HttpContext)));
         }
     }
 

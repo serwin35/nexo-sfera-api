@@ -234,7 +234,7 @@ public class ProductsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting products");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving products", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving products", ServerError.Details(HttpContext)));
         }
     }
 
@@ -274,7 +274,7 @@ public class ProductsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting product {Id}", id);
-            return StatusCode(500, ApiResponse<ProductDto>.Error("Error retrieving product", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ProductDto>.Error("Error retrieving product", ServerError.Details(HttpContext)));
         }
     }
 
@@ -313,7 +313,7 @@ public class ProductsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting product by symbol {Symbol}", symbol);
-            return StatusCode(500, ApiResponse<ProductDto>.Error("Error retrieving product", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ProductDto>.Error("Error retrieving product", ServerError.Details(HttpContext)));
         }
     }
 
@@ -362,7 +362,7 @@ public class ProductsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting product by EAN {Ean}", ean);
-            return StatusCode(500, ApiResponse<ProductDto>.Error("Error retrieving product", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ProductDto>.Error("Error retrieving product", ServerError.Details(HttpContext)));
         }
     }
 
@@ -425,7 +425,7 @@ public class ProductsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating product");
-            return StatusCode(500, ApiResponse<ProductDto>.Error("Error creating product", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ProductDto>.Error("Error creating product", ServerError.Details(HttpContext)));
         }
     }
 
@@ -502,7 +502,7 @@ public class ProductsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error updating product {Id}", id);
-            return StatusCode(500, ApiResponse<UpdateProductResultDto>.Error("Error updating product", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<UpdateProductResultDto>.Error("Error updating product", ServerError.Details(HttpContext)));
         }
     }
 
@@ -544,7 +544,7 @@ public class ProductsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error deleting product {Id}", id);
-            return StatusCode(500, ApiResponse<bool>.Error("Error deleting product", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<bool>.Error("Error deleting product", ServerError.Details(HttpContext)));
         }
     }
 
@@ -586,7 +586,7 @@ public class ProductsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting units of product {Id}", id);
-            return StatusCode(500, ApiResponse<List<ProductUnitDto>>.Error("Error retrieving product units", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<ProductUnitDto>>.Error("Error retrieving product units", ServerError.Details(HttpContext)));
         }
     }
 
@@ -687,7 +687,7 @@ public class ProductsController : ControllerBase
                     }
                     catch (Exception ex) when (ex is ArgumentException || ex is InvalidOperationException)
                     {
-                        return (statusCode: 400, data: (List<ProductUnitDto>?)null, error: (string?)"Nexo rejected the unit", errors: (List<string>?)new List<string> { ex.Message });
+                        return (statusCode: 400, data: (List<ProductUnitDto>?)null, error: (string?)"Nexo rejected the unit", errors: (List<string>?)new List<string> { SdkRejection.Text(ex) });
                     }
 
                     if (request.SetAsSaleUnit || request.SetAsPurchaseUnit)
@@ -732,7 +732,7 @@ public class ProductsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error adding unit {Unit} to product {Id}", request.UnitSymbol, id);
-            return StatusCode(500, ApiResponse<List<ProductUnitDto>>.Error("Error adding product unit", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<ProductUnitDto>>.Error("Error adding product unit", ServerError.Details(HttpContext)));
         }
     }
 
@@ -802,7 +802,7 @@ public class ProductsController : ControllerBase
                     }
                     catch (Exception ex) when (ex is ArgumentException || ex is InvalidOperationException)
                     {
-                        return (statusCode: 400, data: (List<ProductUnitDto>?)null, error: (string?)"Nexo rejected removing the unit", errors: (List<string>?)new List<string> { ex.Message });
+                        return (statusCode: 400, data: (List<ProductUnitDto>?)null, error: (string?)"Nexo rejected removing the unit", errors: (List<string>?)new List<string> { SdkRejection.Text(ex) });
                     }
 
                     if (FindProductUnitByDictionaryId(dane, DynamicPropertyHelper.GetId(dictionaryUnit)) != null)
@@ -829,7 +829,7 @@ public class ProductsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error removing unit {Unit} from product {Id}", unitSymbol, id);
-            return StatusCode(500, ApiResponse<List<ProductUnitDto>>.Error("Error removing product unit", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<ProductUnitDto>>.Error("Error removing product unit", ServerError.Details(HttpContext)));
         }
     }
 
@@ -895,7 +895,7 @@ public class ProductsController : ControllerBase
                     }
                     catch (Exception ex) when (ex is ArgumentException || ex is InvalidOperationException)
                     {
-                        return (statusCode: 400, data: (List<ProductUnitDto>?)null, error: (string?)"Nexo rejected the base unit change", errors: (List<string>?)new List<string> { ex.Message });
+                        return (statusCode: 400, data: (List<ProductUnitDto>?)null, error: (string?)"Nexo rejected the base unit change", errors: (List<string>?)new List<string> { SdkRejection.Text(ex) });
                     }
 
                     var baseAfter = DynamicPropertyHelper.GetProperty(dane, "PodstawowaJednostkaMiaryAsortymentu");
@@ -923,7 +923,7 @@ public class ProductsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error changing base unit of product {Id}", id);
-            return StatusCode(500, ApiResponse<List<ProductUnitDto>>.Error("Error changing base unit", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<ProductUnitDto>>.Error("Error changing base unit", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1010,7 +1010,7 @@ public class ProductsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error updating default units of product {Id}", id);
-            return StatusCode(500, ApiResponse<List<ProductUnitDto>>.Error("Error updating default units", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<ProductUnitDto>>.Error("Error updating default units", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1055,7 +1055,7 @@ public class ProductsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting components of product {Id}", id);
-            return StatusCode(500, ApiResponse<List<ProductComponentDto>>.Error("Error retrieving product components", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<ProductComponentDto>>.Error("Error retrieving product components", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1145,7 +1145,7 @@ public class ProductsController : ControllerBase
                     }
                     catch (Exception ex) when (ex is ArgumentException || ex is InvalidOperationException)
                     {
-                        return (statusCode: 400, data: (List<ProductComponentDto>?)null, error: (string?)"Nexo rejected the component", errors: (List<string>?)new List<string> { ex.Message });
+                        return (statusCode: 400, data: (List<ProductComponentDto>?)null, error: (string?)"Nexo rejected the component", errors: (List<string>?)new List<string> { SdkRejection.Text(ex) });
                     }
 
                     if ((bool)edytowanyAsortyment.Zapisz())
@@ -1170,7 +1170,7 @@ public class ProductsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error adding component to kit {Id}", id);
-            return StatusCode(500, ApiResponse<List<ProductComponentDto>>.Error("Error adding kit component", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<ProductComponentDto>>.Error("Error adding kit component", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1223,7 +1223,7 @@ public class ProductsController : ControllerBase
                     }
                     catch (Exception ex) when (ex is ArgumentException || ex is InvalidOperationException)
                     {
-                        return (statusCode: 400, data: (List<ProductComponentDto>?)null, error: (string?)"Nexo rejected removing the component", errors: (List<string>?)new List<string> { ex.Message });
+                        return (statusCode: 400, data: (List<ProductComponentDto>?)null, error: (string?)"Nexo rejected removing the component", errors: (List<string>?)new List<string> { SdkRejection.Text(ex) });
                     }
 
                     if (!removed)
@@ -1250,7 +1250,7 @@ public class ProductsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error removing component {Component} from kit {Id}", componentProductId, id);
-            return StatusCode(500, ApiResponse<List<ProductComponentDto>>.Error("Error removing kit component", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<ProductComponentDto>>.Error("Error removing kit component", ServerError.Details(HttpContext)));
         }
     }
 

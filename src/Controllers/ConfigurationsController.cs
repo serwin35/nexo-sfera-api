@@ -221,7 +221,7 @@ public class ConfigurationsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting VAT configuration");
-            return StatusCode(500, ApiResponse<VatConfigDto>.Error("Error retrieving VAT configuration", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<VatConfigDto>.Error("Error retrieving VAT configuration", ServerError.Details(HttpContext)));
         }
     }
 
@@ -280,7 +280,7 @@ public class ConfigurationsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting currency configuration");
-            return StatusCode(500, ApiResponse<CurrencyConfigDto>.Error("Error retrieving currency configuration", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<CurrencyConfigDto>.Error("Error retrieving currency configuration", ServerError.Details(HttpContext)));
         }
     }
 
@@ -339,7 +339,7 @@ public class ConfigurationsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting payment configuration");
-            return StatusCode(500, ApiResponse<PaymentConfigDto>.Error("Error retrieving payment configuration", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<PaymentConfigDto>.Error("Error retrieving payment configuration", ServerError.Details(HttpContext)));
         }
     }
 

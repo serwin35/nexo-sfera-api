@@ -233,7 +233,7 @@ public static class ProductCreator
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
             {
-                errors.Add($"components[{i}]: Nexo rejected product {component.ProductId} ({ex.Message}).");
+                errors.Add($"components[{i}]: Nexo rejected product {component.ProductId} ({SdkRejection.Text(ex)}).");
             }
         }
     }

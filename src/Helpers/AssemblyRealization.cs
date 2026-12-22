@@ -32,7 +32,7 @@ public static class AssemblyRealization
     private const string IssueSymbol = "RW";
     private const string ReceiptSymbol = "PW";
 
-    public static AssemblyRealizationDto Realize(Uchwyt sfera, RealizeAssemblyRequest request, DateTime today)
+    public static AssemblyRealizationDto Realize(Uchwyt sfera, RealizeAssemblyRequest request, DateTime today, ILogger logger)
     {
         var kitSymbol = request.KitSymbol?.Trim();
         var warehouseSymbol = request.WarehouseSymbol?.Trim();
@@ -179,7 +179,7 @@ public static class AssemblyRealization
         }
         catch (Exception ex)
         {
-            result.Errors.Add($"Zapisz() threw: {ex.Message}");
+            result.Errors.Add($"Zapisz() threw: {SdkRejection.Text(ex, logger, "Saving the realized assembly order")}");
         }
 
         if (!saveReturned)

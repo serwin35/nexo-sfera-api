@@ -191,7 +191,7 @@ public static class PriceListCreator
         }
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
         {
-            errors.Add($"status: Nexo refused the status {status} ({ex.Message}).");
+            errors.Add($"status: Nexo refused the status {status} ({SdkRejection.Text(ex)}).");
             return false;
         }
     }

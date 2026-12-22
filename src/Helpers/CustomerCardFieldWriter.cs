@@ -45,7 +45,8 @@ public static class CustomerCardFieldWriter
     /// Writes <paramref name="fields"/> onto the card of <paramref name="podmiot"/>. Returns the symbol of the credit-limit
     /// currency the bridge set (a limit above 0 on a card without <c>WalutaLimitow</c> gets the system currency), else null.
     /// </summary>
-    public static string? Apply(Uchwyt sfera, IPodmiot podmiot, CustomerCardFieldRules.CardFields fields, List<string> errors)
+    public static string? Apply(
+        Uchwyt sfera, IPodmiot podmiot, CustomerCardFieldRules.CardFields fields, List<string> errors, ILogger logger)
     {
         var dane = podmiot.Dane;
 
@@ -94,7 +95,7 @@ public static class CustomerCardFieldWriter
                     catch (Exception ex) when (ex is not OutOfMemoryException)
                     {
                         errors.Add("tradeCreditLimit: Nexo did not take the system currency as the card's limits currency " +
-                                   $"({ex.Message}); set it in Subiekt. Nothing was saved.");
+                                   $"({SdkRejection.Text(ex, logger, "Setting the credit limit currency")}); set it in Subiekt. Nothing was saved.");
                     }
                 }
             }
@@ -112,7 +113,7 @@ public static class CustomerCardFieldWriter
             Set(errors, "loyaltyProgramParticipant", () => dane.UczestnikProgramuLojalnosciowego = loyalty);
         }
 
-        if (fields.BankAccount is { } number) ApplyBankAccount(podmiot, number, errors);
+        if (fields.BankAccount is { } number) ApplyBankAccount(podmiot, number, errors, logger);
 
         return currencySet;
     }
@@ -199,7 +200,7 @@ public static class CustomerCardFieldWriter
     /// Makes <paramref name="number"/> the card's main account (<see cref="CustomerCardFieldRules.PlanBankAccount"/>): the
     /// account that has it, made active when it is not, or a new one added by Nexo's <c>PodmiotBO.DodajRachunekBankowy</c>.
     /// </summary>
-    private static void ApplyBankAccount(IPodmiot podmiot, string number, List<string> errors)
+    private static void ApplyBankAccount(IPodmiot podmiot, string number, List<string> errors, ILogger logger)
     {
         var dane = podmiot.Dane;
         var accounts = SdkMember.Read(() => dane.Rachunki.Where(r => r != null).ToList(), null);
@@ -236,7 +237,8 @@ public static class CustomerCardFieldWriter
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                errors.Add($"bankAccount: Nexo could not add the account ({ex.Message}); nothing was saved.");
+                errors.Add($"bankAccount: Nexo could not add the account (" +
+                    SdkRejection.Text(ex, logger, "Adding the bank account") + "); nothing was saved.");
                 return;
             }
         }
@@ -283,7 +285,7 @@ public static class CustomerCardFieldWriter
         }
         catch (Exception ex) when (IsRefusal(ex))
         {
-            errors.Add($"{field}: Nexo rejected the value ({ex.Message}).");
+            errors.Add($"{field}: Nexo rejected the value ({SdkRejection.Text(ex)}).");
         }
     }
 }

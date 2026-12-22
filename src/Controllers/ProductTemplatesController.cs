@@ -105,7 +105,7 @@ public class ProductTemplatesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting product templates");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving product templates", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving product templates", ServerError.Details(HttpContext)));
         }
     }
 
@@ -140,7 +140,7 @@ public class ProductTemplatesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting product template {Id}", id);
-            return StatusCode(500, ApiResponse<ProductTemplateDto>.Error("Error retrieving product template", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ProductTemplateDto>.Error("Error retrieving product template", ServerError.Details(HttpContext)));
         }
     }
 
@@ -183,7 +183,7 @@ public class ProductTemplatesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting product template by symbol {Symbol}", symbol);
-            return StatusCode(500, ApiResponse<ProductTemplateDto>.Error("Error retrieving product template", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ProductTemplateDto>.Error("Error retrieving product template", ServerError.Details(HttpContext)));
         }
     }
 
@@ -354,7 +354,7 @@ public class ProductTemplatesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating product template");
-            return StatusCode(500, ApiResponse<ProductTemplateDto>.Error("Error creating product template", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ProductTemplateDto>.Error("Error creating product template", ServerError.Details(HttpContext)));
         }
     }
 
@@ -484,7 +484,7 @@ public class ProductTemplatesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error updating product template {Id}", id);
-            return StatusCode(500, ApiResponse<ProductTemplateDto>.Error("Error updating product template", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ProductTemplateDto>.Error("Error updating product template", ServerError.Details(HttpContext)));
         }
     }
 
@@ -536,7 +536,7 @@ public class ProductTemplatesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error deleting product template {Id}", id);
-            return StatusCode(500, ApiResponse<bool>.Error("Error deleting product template", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<bool>.Error("Error deleting product template", ServerError.Details(HttpContext)));
         }
     }
 
@@ -676,7 +676,7 @@ public class ProductTemplatesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating product from template {Id}", id);
-            return StatusCode(500, ApiResponse<ProductDto>.Error("Error creating product from template", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<ProductDto>.Error("Error creating product from template", ServerError.Details(HttpContext)));
         }
     }
 

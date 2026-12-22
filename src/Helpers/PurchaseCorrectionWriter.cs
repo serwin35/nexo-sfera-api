@@ -187,7 +187,8 @@ public static class PurchaseCorrectionWriter
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             logger.LogWarning(ex, "[{Tag}] Opening a correction of {Id} failed", tag, id);
-            return Refused($"Nexo refused to start a {tag} of {Rules.Name(facts)}; nothing was saved", new List<string> { ex.Message }, result);
+            return Refused($"Nexo refused to start a {tag} of {Rules.Name(facts)}; nothing was saved",
+                new List<string> { SdkRejection.Text(ex, logger, $"[{tag}] Opening a correction of {id}") }, result);
         }
 
         using (opened)
@@ -221,7 +222,8 @@ public static class PurchaseCorrectionWriter
         {
             // Before Zapisz(): whatever threw (Przelicz, a read), nothing was saved.
             logger.LogWarning(ex, "[{Tag}] Calculating a correction of {Id} failed", tag, corrected.Facts.Id);
-            return Refused($"Nexo failed while calculating the {tag}; nothing was saved", new List<string> { ex.Message }, result);
+            return Refused($"Nexo failed while calculating the {tag}; nothing was saved",
+                new List<string> { SdkRejection.Text(ex, logger, $"[{tag}] Calculating a correction of {corrected.Facts.Id}") }, result);
         }
 
         if (request.ValidateOnly)
@@ -242,14 +244,14 @@ public static class PurchaseCorrectionWriter
         catch (Exception ex)
         {
             // Not retried: a fiscal write. The client reads the corrected document before trying again.
-            logger.LogError(ex, "[{Tag}] Zapisz() threw for a correction of {Id}", tag, corrected.Facts.Id);
             var failed = new Outcome
             {
                 Status = Status.SaveFailed,
                 Message = $"Saving the {tag} failed; read GET /api/documents/{corrected.Facts.Id} (relatedDocuments) before trying again",
                 Result = result,
             };
-            failed.Errors.Add("Zapisz() threw; the details are in the bridge log.");
+            failed.Errors.Add("Zapisz() threw: " +
+                ServerError.Logged(logger, ex, $"[{tag}] Zapisz() threw for a correction of {corrected.Facts.Id}"));
             return failed;
         }
 
@@ -267,7 +269,7 @@ public static class PurchaseCorrectionWriter
         logger.LogInformation("[{Tag}] Created {Number} ({SavedId}) correcting {Id}, {Lines} line(s), {Added} new; outside KSeF: {Reason}",
             tag, result.Number, header.Id, corrected.Facts.Id, plan.Lines.Count, plan.NewLines.Count, result.OutsideKsefReason ?? "-");
 
-        var notKept = ReadBack(sfera, header.Id, plan, originals);
+        var notKept = ReadBack(sfera, header.Id, plan, originals, logger);
         if (notKept.Count > 0)
         {
             var outcome = new Outcome
@@ -310,12 +312,13 @@ public static class PurchaseCorrectionWriter
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             logger.LogWarning(ex, "[{Tag}] Setting the header failed", tag);
-            return Refused($"Nexo refused the {tag}'s dates or numbers; nothing was saved", new List<string> { ex.Message }, result);
+            return Refused($"Nexo refused the {tag}'s dates or numbers; nothing was saved",
+                new List<string> { SdkRejection.Text(ex, logger, $"[{tag}] Setting the header") }, result);
         }
 
         var errors = new List<string>();
         errors.AddRange(Rules.CheckLock(tag, PeriodLock.Read(sfera, header), header.DataWydaniaWystawienia, header.DataWprowadzenia, corrected: false));
-        errors.AddRange(SetLines(opened, plan, products));
+        errors.AddRange(SetLines(opened, plan, products, logger));
         (opened.BusinessObject as IPrzelicz)?.Przelicz();
         result.Trace.Add(Snapshot("corrected", header));
 
@@ -451,7 +454,8 @@ public static class PurchaseCorrectionWriter
     /// with no line is added by id (with a new price through the documented overload that takes it), and the new lines of a
     /// swap are added. Returns what Nexo refused.
     /// </summary>
-    private static List<string> SetLines(Opened opened, Rules.LinePlan plan, Dictionary<Rules.NewLine, Asortyment> products)
+    private static List<string> SetLines(
+        Opened opened, Rules.LinePlan plan, Dictionary<Rules.NewLine, Asortyment> products, ILogger logger)
     {
         var errors = new List<string>();
         var planned = plan.Lines.ToDictionary(l => l.OriginalPositionId);
@@ -503,7 +507,7 @@ public static class PurchaseCorrectionWriter
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            errors.Add($"Nexo refused a line: {ex.Message}");
+            errors.Add($"Nexo refused a line: {SdkRejection.Text(ex, logger, "Setting the lines of the purchase correction")}");
         }
 
         return errors;
@@ -801,7 +805,8 @@ public static class PurchaseCorrectionWriter
     /// The saved correction's lines read back from the database (a projection, not the cached entities), against the plan.
     /// Returns the differences; a read that fails is one.
     /// </summary>
-    private static List<string> ReadBack(Uchwyt sfera, int savedId, Rules.LinePlan plan, List<Rules.OriginalLine> originals)
+    private static List<string> ReadBack(
+        Uchwyt sfera, int savedId, Rules.LinePlan plan, List<Rules.OriginalLine> originals, ILogger logger)
     {
         try
         {
@@ -838,7 +843,8 @@ public static class PurchaseCorrectionWriter
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            return new List<string> { $"The saved correction {savedId} could not be read back: {ex.Message}" };
+            return new List<string> { $"The saved correction {savedId} could not be read back: " +
+                ServerError.Logged(logger, ex, $"Reading back correction {savedId}") };
         }
     }
 

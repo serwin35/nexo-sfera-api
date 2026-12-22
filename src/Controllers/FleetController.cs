@@ -94,7 +94,7 @@ public class FleetController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting vehicles");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving vehicles", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving vehicles", ServerError.Details(HttpContext)));
         }
     }
 
@@ -133,7 +133,7 @@ public class FleetController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting vehicle {Id}", id);
-            return StatusCode(500, ApiResponse<VehicleDto>.Error("Error retrieving vehicle", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<VehicleDto>.Error("Error retrieving vehicle", ServerError.Details(HttpContext)));
         }
     }
 

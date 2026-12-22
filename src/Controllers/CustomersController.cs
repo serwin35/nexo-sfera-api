@@ -964,7 +964,7 @@ public class CustomersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting customers");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving customers", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving customers", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1041,7 +1041,7 @@ public class CustomersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting customers (full)");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving customers", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving customers", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1086,7 +1086,7 @@ public class CustomersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting customer {Id}", id);
-            return StatusCode(500, ApiResponse<CustomerDto>.Error("Error retrieving customer", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<CustomerDto>.Error("Error retrieving customer", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1152,7 +1152,7 @@ public class CustomersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting customer by NIP {Nip}", nip);
-            return StatusCode(500, ApiResponse<CustomerDto>.Error("Error retrieving customer", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<CustomerDto>.Error("Error retrieving customer", ServerError.Details(HttpContext)));
         }
     }
 
@@ -1200,7 +1200,7 @@ public class CustomersController : ControllerBase
             var result = await _sferaService.ExecuteWithLockAsync(() =>
             {
                 var sfera = _sferaService.GetSfera();
-                var outcome = CustomerCreator.Create(sfera, request);
+                var outcome = CustomerCreator.Create(sfera, request, _logger);
                 var id = outcome.CustomerId ?? outcome.ExistingCustomerId;
 
                 CustomerDto? dto = null;
@@ -1236,8 +1236,8 @@ public class CustomersController : ControllerBase
                     }
                     catch (Exception readEx) when (readEx is not OutOfMemoryException)
                     {
-                        _logger.LogWarning(readEx, "Customer {Id}: reading ZezwalajNaKredytKupiecki back failed", savedId);
-                        notKept.Add(CustomerTradeCreditRules.ReadBackFailed(savedId, readEx.Message));
+                        notKept.Add(CustomerTradeCreditRules.ReadBackFailed(savedId,
+                            ServerError.Logged(_logger, readEx, $"Customer {savedId}: reading ZezwalajNaKredytKupiecki back")));
                     }
                 }
 
@@ -1252,8 +1252,8 @@ public class CustomersController : ControllerBase
                     }
                     catch (Exception readEx) when (readEx is not OutOfMemoryException)
                     {
-                        _logger.LogWarning(readEx, "Customer {Id}: reading the card fields back failed", createdId);
-                        notKept.Add(CustomerUpdateRules.ReadBackFailed(createdId, readEx.Message));
+                        notKept.Add(CustomerUpdateRules.ReadBackFailed(createdId,
+                            ServerError.Logged(_logger, readEx, $"Customer {createdId}: reading the card fields back")));
                     }
                 }
 
@@ -1301,7 +1301,7 @@ public class CustomersController : ControllerBase
             _logger.LogError(ex, "Error creating customer");
             return StatusCode(500, ApiResponse<CustomerDto>.Error(
                 "Error creating customer; whether it was saved is unknown: look it up (by-nip or search) before sending it again",
-                new List<string> { ex.Message }));
+                ServerError.Details(HttpContext)));
         }
     }
 
@@ -1361,15 +1361,11 @@ public class CustomersController : ControllerBase
             var result = await _sferaService.ExecuteWithLockAsync(() =>
             {
                 var sfera = _sferaService.GetSfera();
-                var outcome = CustomerUpdater.Update(sfera, id, request, card => MapToDtoAs<CustomerDto>(card));
+                var outcome = CustomerUpdater.Update(sfera, id, request, card => MapToDtoAs<CustomerDto>(card), _logger);
                 var notKept = new List<string>();
                 if (!outcome.Saved) return (Outcome: outcome, NotKept: notKept);
 
                 _logger.LogInformation("Updated customer {Id}", id);
-                if (outcome.MapError != null)
-                {
-                    _logger.LogWarning("Customer {Id} could not be mapped after update: {Error}", id, outcome.MapError);
-                }
 
                 // Merchant credit as saved, read in SQL: the response says what Nexo keeps, not what was sent.
                 if (request.AllowTradeCredit is { } requestedCredit)
@@ -1386,8 +1382,8 @@ public class CustomersController : ControllerBase
                     }
                     catch (Exception readEx) when (readEx is not OutOfMemoryException)
                     {
-                        _logger.LogWarning(readEx, "Customer {Id}: reading ZezwalajNaKredytKupiecki back failed", id);
-                        notKept.Add(CustomerTradeCreditRules.ReadBackFailed(id, readEx.Message));
+                        notKept.Add(CustomerTradeCreditRules.ReadBackFailed(id,
+                            ServerError.Logged(_logger, readEx, $"Customer {id}: reading ZezwalajNaKredytKupiecki back")));
                     }
                 }
 
@@ -1402,8 +1398,8 @@ public class CustomersController : ControllerBase
                     }
                     catch (Exception readEx) when (readEx is not OutOfMemoryException)
                     {
-                        _logger.LogWarning(readEx, "Customer {Id}: reading the updated fields back failed", id);
-                        notKept.Add(CustomerUpdateRules.ReadBackFailed(id, readEx.Message));
+                        notKept.Add(CustomerUpdateRules.ReadBackFailed(id,
+                            ServerError.Logged(_logger, readEx, $"Customer {id}: reading the updated fields back")));
                     }
                 }
 
@@ -1418,8 +1414,8 @@ public class CustomersController : ControllerBase
                     }
                     catch (Exception readEx) when (readEx is not OutOfMemoryException)
                     {
-                        _logger.LogWarning(readEx, "Customer {Id}: reading the card fields back failed", id);
-                        notKept.Add(CustomerUpdateRules.ReadBackFailed(id, readEx.Message));
+                        notKept.Add(CustomerUpdateRules.ReadBackFailed(id,
+                            ServerError.Logged(_logger, readEx, $"Customer {id}: reading the card fields back")));
                     }
                 }
 
@@ -1477,7 +1473,7 @@ public class CustomersController : ControllerBase
             _logger.LogError(ex, "Error updating customer {Id}", id);
             return StatusCode(500, ApiResponse<CustomerDto>.Error(
                 $"Error updating customer; whether it was saved is unknown: check with GET /api/customers/{id}",
-                new List<string> { ex.Message }));
+                ServerError.Details(HttpContext)));
         }
     }
 
@@ -1552,7 +1548,7 @@ public class CustomersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error deleting customer {Id}", id);
-            return StatusCode(500, ApiResponse<bool>.Error("Error deleting customer", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<bool>.Error("Error deleting customer", ServerError.Details(HttpContext)));
         }
     }
 

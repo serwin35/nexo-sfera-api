@@ -65,7 +65,7 @@ public class CouriersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting couriers");
-            return StatusCode(500, ApiResponse<List<CourierDto>>.Error("Error retrieving couriers", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<List<CourierDto>>.Error("Error retrieving couriers", ServerError.Details(HttpContext)));
         }
     }
 
@@ -112,7 +112,7 @@ public class CouriersController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting courier {Id}", id);
-            return StatusCode(500, ApiResponse<CourierDto>.Error("Error retrieving courier", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<CourierDto>.Error("Error retrieving courier", ServerError.Details(HttpContext)));
         }
     }
 }

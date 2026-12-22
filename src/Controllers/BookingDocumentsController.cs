@@ -115,7 +115,7 @@ public class BookingDocumentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting booking documents");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving booking documents", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving booking documents", ServerError.Details(HttpContext)));
         }
     }
 
@@ -149,7 +149,7 @@ public class BookingDocumentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting booking document {Id}", id);
-            return StatusCode(500, ApiResponse<BookingDocumentDto>.Error("Error retrieving booking document", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<BookingDocumentDto>.Error("Error retrieving booking document", ServerError.Details(HttpContext)));
         }
     }
 

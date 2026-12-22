@@ -6,7 +6,7 @@ using NexoSferaApi.Services;
 namespace NexoSferaApi.Mcp.Tools;
 
 [McpServerToolType]
-public class ProductTools(ISferaService sferaService, ILogger<ProductTools> logger)
+public class ProductTools(ISferaService sferaService, ILogger<ProductTools> logger, IHttpContextAccessor httpContextAccessor)
 {
     [McpServerTool, Description("Search products (asortyment) by name, symbol, or EAN code. Returns a list of matching products with basic info.")]
     public async Task<string> SearchProducts(
@@ -79,8 +79,7 @@ public class ProductTools(ISferaService sferaService, ILogger<ProductTools> logg
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "MCP SearchProducts error");
-            return McpToolHelper.Error("Search failed", ex.Message);
+            return ServerError.Mcp(httpContextAccessor, logger, ex, "Search failed");
         }
     }
 
@@ -156,8 +155,7 @@ public class ProductTools(ISferaService sferaService, ILogger<ProductTools> logg
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "MCP GetProductDetails error");
-            return McpToolHelper.Error("Failed to get product details", ex.Message);
+            return ServerError.Mcp(httpContextAccessor, logger, ex, "Failed to get product details");
         }
     }
 
@@ -239,8 +237,7 @@ public class ProductTools(ISferaService sferaService, ILogger<ProductTools> logg
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "MCP CheckStock error");
-            return McpToolHelper.Error("Failed to check stock", ex.Message);
+            return ServerError.Mcp(httpContextAccessor, logger, ex, "Failed to check stock");
         }
     }
 }

@@ -114,7 +114,7 @@ public class AbsencesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting absences");
-            return StatusCode(500, ApiResponse<object>.Error("Error retrieving absences", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<object>.Error("Error retrieving absences", ServerError.Details(HttpContext)));
         }
     }
 
@@ -147,7 +147,7 @@ public class AbsencesController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error getting absence {Id}", id);
-            return StatusCode(500, ApiResponse<AbsenceDto>.Error("Error retrieving absence", new List<string> { ex.Message }));
+            return StatusCode(500, ApiResponse<AbsenceDto>.Error("Error retrieving absence", ServerError.Details(HttpContext)));
         }
     }
 

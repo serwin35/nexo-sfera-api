@@ -53,13 +53,14 @@ public sealed class StatesSavedAttributeTests
         Assert.Same(Fallback, StatesSavedAttribute.InvalidModelResponse(Context(Invalid()), _ => Fallback));
     }
 
+    /// <summary>Only the exception of a binder comes without a message; its text is technical (COD-3133).</summary>
     [Fact]
-    public void AnErrorWithoutAMessageGivesItsException()
+    public void AnErrorWithoutAMessageDoesNotGiveTheTextOfItsException()
     {
         var modelState = new ModelStateDictionary();
         modelState.AddModelError("$", new InvalidOperationException("unreadable body"), new EmptyModelMetadataProvider().GetMetadataForType(typeof(object)));
 
-        Assert.Equal(new[] { "unreadable body" }, StatesSavedAttribute.Messages(modelState));
+        Assert.Equal(new[] { "invalid value" }, StatesSavedAttribute.Messages(modelState));
     }
 
     [Theory]

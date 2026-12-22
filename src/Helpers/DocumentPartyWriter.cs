@@ -217,7 +217,8 @@ public static class DocumentPartyWriter
         {
             // Znajdz locks the document; another user editing it, or Nexo's own edit rules, refuse here.
             logger.LogWarning(ex, "[DocumentParty] Nexo did not open document {Id} for editing", id);
-            return Refused($"{name} was not changed", new List<string> { $"{name}: Nexo did not open it for editing: {ex.Message}" }, result);
+            return Refused($"{name} was not changed", new List<string> { $"{name}: Nexo did not open it for editing: " +
+                SdkRejection.Text(ex, logger, $"[DocumentParty] Opening document {id} for editing") }, result);
         }
 
         if (opened == null)
@@ -316,11 +317,11 @@ public static class DocumentPartyWriter
         }
 
         // The links again, on the copy Nexo will save: a link made after the SQL read still refuses.
-        errors.AddRange(CopyLinks(data, name));
+        errors.AddRange(CopyLinks(data, name, logger));
 
         // Nexo's own reading of every role must be the one the facts gave: the document did not change in between, and
         // the role table matches Nexo.
-        var nexoBefore = NexoRoles(data, roles, errors);
+        var nexoBefore = NexoRoles(data, roles, errors, logger);
         errors.AddRange(Rules.CheckRoles(name, roles, before, nexoBefore, "the database"));
         if (errors.Count > 0)
         {
@@ -335,7 +336,8 @@ public static class DocumentPartyWriter
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             return Applied.Refusal(Refused($"{name} was not changed",
-                new List<string> { $"{name}: its amounts, VAT, lines or payments could not be read ({ex.Message}); nothing was changed." }, result));
+                new List<string> { $"{name}: its amounts, VAT, lines or payments could not be read (" +
+                    ServerError.Logged(logger, ex, $"[DocumentParty] Reading the content of document {facts.Id}") + "); nothing was changed." }, result));
         }
 
         LogicznyWynikOperacji set;
@@ -346,7 +348,8 @@ public static class DocumentPartyWriter
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             return Applied.Refusal(Refused($"{name} was not changed",
-                new List<string> { $"{name}: Nexo refused contractor {target} as its {role}: {ex.Message}" }, result));
+                new List<string> { $"{name}: Nexo refused contractor {target} as its {role}: " +
+                    SdkRejection.Text(ex, logger, $"[DocumentParty] Setting contractor {target} on document {facts.Id}") }, result));
         }
 
         if (!set.Wynik)
@@ -358,10 +361,10 @@ public static class DocumentPartyWriter
         // Nexo clears RachunekBankowyKlienta when the main card leaves an FS or FZ (DokumentPart.PodmiotOfDokumentUnset,
         // WeryfikacjaPodatnikowHelpers.DokumentObslugujeRachunekBankowy [IL]): the same number is put back from the new card
         // before the content is compared.
-        var accountErrors = KeepCustomerBankAccount(data, contentBefore.CustomerBankAccount, name, result.Warnings);
+        var accountErrors = KeepCustomerBankAccount(data, contentBefore.CustomerBankAccount, name, result.Warnings, logger);
         errors.AddRange(accountErrors);
 
-        var planned = NexoRoles(data, roles, errors);
+        var planned = NexoRoles(data, roles, errors, logger);
         var plannedFields = Fields(data);
         errors.AddRange(Rules.CheckRoles(name, roles, Rules.Effective(symbol, plannedFields), planned, "its fields"));
 
@@ -384,7 +387,8 @@ public static class DocumentPartyWriter
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            errors.Add($"{name}: its amounts, VAT, lines or payments could not be read after the change ({ex.Message}); nothing was saved.");
+            errors.Add($"{name}: its amounts, VAT, lines or payments could not be read after the change (" +
+                ServerError.Logged(logger, ex, $"[DocumentParty] Reading the content of document {facts.Id} after the change") + "); nothing was saved.");
         }
 
         try
@@ -405,7 +409,8 @@ public static class DocumentPartyWriter
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            errors.Add($"{name}: the contractor data it would print could not be read after the change ({ex.Message}); nothing was saved.");
+            errors.Add($"{name}: the contractor data it would print could not be read after the change (" +
+                ServerError.Logged(logger, ex, $"[DocumentParty] Reading the printed contractor of document {facts.Id}") + "); nothing was saved.");
         }
 
         foreach (var (id2, card) in Contractors(sfera, planned.Values.Where(v => v.HasValue && !cards.ContainsKey(v.Value))))
@@ -482,7 +487,6 @@ public static class DocumentPartyWriter
         catch (Exception ex)
         {
             // Not retried: a fiscal write whose outcome is unknown.
-            logger.LogError(ex, "[DocumentParty] Zapisz() threw for document {Id} ({Role} {Before} -> {Target})", facts.Id, role, current, target);
             result.Saved = null;
             var failed = new Outcome
             {
@@ -490,7 +494,8 @@ public static class DocumentPartyWriter
                 Message = $"Saving {name} failed; read GET /api/documents/{facts.Id} before trying again",
                 Result = result,
             };
-            failed.Errors.Add("Zapisz() threw; the details are in the bridge log.");
+            failed.Errors.Add("Zapisz() threw: " +
+                ServerError.Logged(logger, ex, $"[DocumentParty] Zapisz() threw for document {facts.Id} ({role} {current} -> {target})"));
             return Applied.Refusal(failed);
         }
 
@@ -551,9 +556,8 @@ public static class DocumentPartyWriter
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            logger.LogError(ex, "[DocumentParty] Reading document {Id} back failed", id);
             var failed = new Outcome { Status = Status.NotKept, Message = $"{name} was saved, but reading it back failed", Result = result };
-            failed.Errors.Add(DocumentDatesRules.ReadBackFailed(id, ex.Message));
+            failed.Errors.Add(DocumentDatesRules.ReadBackFailed(id, ServerError.Logged(logger, ex, $"[DocumentParty] Reading document {id} back")));
             return failed;
         }
 
@@ -818,7 +822,7 @@ public static class DocumentPartyWriter
             .ToList();
 
     /// <summary>Links on Nexo's opened copy, the same kinds <see cref="ReadLinks"/> counts; any, or a failure to read them, refuses.</summary>
-    internal static List<string> CopyLinks(Dokument data, string name)
+    internal static List<string> CopyLinks(Dokument data, string name, ILogger logger)
     {
         try
         {
@@ -846,7 +850,8 @@ public static class DocumentPartyWriter
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            return new List<string> { $"{name}: its linked documents could not be read on Nexo's copy ({ex.Message}); nothing was saved." };
+            return new List<string> { $"{name}: its linked documents could not be read on Nexo's copy (" +
+                ServerError.Logged(logger, ex, $"[DocumentParty] Reading the linked documents of {name}") + "); nothing was saved." };
         }
     }
 
@@ -968,7 +973,7 @@ public static class DocumentPartyWriter
     /// Every role as Nexo itself reads it on its copy of the document (<c>DokumentPodmiotExtensions</c>). A role Nexo
     /// cannot read is a refusal in <paramref name="errors"/>.
     /// </summary>
-    private static Dictionary<string, int?> NexoRoles(Dokument data, IReadOnlyList<string> roles, List<string> errors)
+    private static Dictionary<string, int?> NexoRoles(Dokument data, IReadOnlyList<string> roles, List<string> errors, ILogger logger)
     {
         var read = new Dictionary<string, int?>(StringComparer.Ordinal);
         foreach (var role in roles)
@@ -987,7 +992,8 @@ public static class DocumentPartyWriter
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                errors.Add($"{role}: Nexo could not read it ({ex.Message}); nothing was saved.");
+                errors.Add($"{role}: Nexo could not read it (" +
+                    ServerError.Logged(logger, ex, $"[DocumentParty] Reading the {role} of the document") + "); nothing was saved.");
             }
         }
 
@@ -1058,7 +1064,8 @@ public static class DocumentPartyWriter
     /// on Nexo's copy so that it belongs to the copy's context. Without one, a refusal that names the account to add.
     /// Nothing to do when there was no account, or one is still set (the content guard compares the numbers).
     /// </summary>
-    private static List<string> KeepCustomerBankAccount(Dokument data, string? accountBefore, string name, List<string> warnings)
+    private static List<string> KeepCustomerBankAccount(
+        Dokument data, string? accountBefore, string name, List<string> warnings, ILogger logger)
     {
         try
         {
@@ -1088,7 +1095,8 @@ public static class DocumentPartyWriter
         {
             return new List<string>
             {
-                $"{name}: its contractor bank account (RachunekBankowyKlienta) could not be kept ({ex.Message}); nothing was saved.",
+                $"{name}: its contractor bank account (RachunekBankowyKlienta) could not be kept (" +
+                    SdkRejection.Text(ex, logger, $"[DocumentParty] Keeping the contractor bank account of {name}") + "); nothing was saved.",
             };
         }
     }

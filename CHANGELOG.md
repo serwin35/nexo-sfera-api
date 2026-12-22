@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security (2026-12-22) - no exception text in responses (COD-3133)
+- A technical error no longer sends the text of its exception (SQL, paths, connection details) or its stack trace to the
+  client. `errors` of a 500 is `["Internal bridge error; see the bridge log, traceId: <id>"]`; the status and the shape of
+  the answer are unchanged. MCP tools give the same text in `detail`. The exception is in the bridge log under that id: as
+  `RequestId` in the scope of the entry (the console log now prints scopes) or as `traceId` in its text. A 500 after
+  `Zapisz()` threw (outcome unknown) carries the id as well.
+- Unhandled exceptions (`ErrorHandlingMiddleware`): the same for 400 `Invalid operation`, 401, 404 and 500; a bad
+  argument is still named. The extra details of the `Development` environment are gone.
+- `GET /api/health/sdk-sync`, `/api/health/sdk-version-check` and `/api/diagnostics/ef6-config` give the name of the
+  exception's type only. `POST /api/documents/realize-orders` no longer returns a stack trace; its `message` is a fixed
+  text and the reason is in `errors`.
+- A refusal from Nexo (a value or an operation it does not accept) still reaches the client, in one line of at most 300
+  characters. Where such a `catch` also takes technical errors, those now give the error id, database errors of Entity
+  Framework included.
+- Known loss: an explanation the bridge itself threw and answered as 500 (e.g. `Product X has no unit of measure 'Y'` on
+  warehouse documents) is now only in the log; it becomes a 4xx with its text in COD-1462.
+- New project `tests/NexoSferaApi.PortableTests` (net8.0, no SDK, any OS) with a guard that reads all of `src`.
+
 ### Added (2026-12-22) - link a received e-invoice to an existing FZ/KFZ
 - `POST /api/ksef/inbox/{id}/link` with `{ documentId, expectedDocumentNumber, expectedKsefNumber, apply, validateOnly }`
   links an e-invoice received from KSeF (the buffer's `DokumentElektroniczny`) to the FZ, or for a correction the KFZ,
