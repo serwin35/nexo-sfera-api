@@ -34,8 +34,8 @@ namespace NexoSferaApi.Helpers;
 /// it), its links, number and gross total are checked again on Nexo's copy, and the facts are read again in SQL and on the
 /// copy (KSeF status, settlements, payments, stock): any change or refusal now refuses. Cancel: the cancel status is set
 /// on the copy and Nexo's own status handlers run; the stock effect Nexo plans must be Brak; the cancel note goes to the
-/// notes (<c>Uwagi</c>). Delete: Nexo's <c>MoznaUsunac</c>, then <c>Delete()</c> on the copy. Then Nexo's
-/// <c>MoznaZapisac</c>; <c>validateOnly</c> stops here and discards the copy. Before <c>Zapisz()</c> the attempt is
+/// notes (<c>Uwagi</c>). Delete: Nexo's <c>MoznaUsunac</c>, then <c>Delete()</c> on the copy. A cancel then
+/// asks Nexo's <c>MoznaZapisac</c>; <c>validateOnly</c> stops here and discards the copy. Before <c>Zapisz()</c> the attempt is
 /// written to the audit log (<see cref="DocumentRemovalAudit"/>); no line, no save. After the save the document is read
 /// back in SQL: gone, or cancelled with its number, the stock effect Nexo planned and the cancel note; the outcome is
 /// written to the audit log.
@@ -491,7 +491,10 @@ public static class DocumentRemovalWriter
             SdkMember.Text(() => data.NumerWewnetrzny.PelnaSygnatura),
             SdkMember.Read<decimal?>(() => data.Wartosc.BruttoPoRabacie, null));
 
-    /// <summary>Nexo's <c>MoznaZapisac</c>, then the save unless <c>validateOnly</c>.</summary>
+    /// <summary>
+    /// Nexo's <c>MoznaZapisac</c> (a cancel only, <see cref="Rules.ChecksCopyBeforeSave"/>), then the save unless
+    /// <c>validateOnly</c>.
+    /// </summary>
     private static Applied Finish(
         Opened opened,
         DocumentRemovalRequest request,
@@ -505,7 +508,8 @@ public static class DocumentRemovalWriter
         ILogger logger)
     {
         var done = Rules.Done(operation);
-        var canSave = SdkMember.Read<bool?>(() => opened.BusinessObject.MoznaZapisac, null);
+        var checksCopy = Rules.ChecksCopyBeforeSave(operation);
+        var canSave = checksCopy ? SdkMember.Read<bool?>(() => opened.BusinessObject.MoznaZapisac, null) : true;
         if (canSave == null)
         {
             var errors = new List<string>
@@ -523,8 +527,12 @@ public static class DocumentRemovalWriter
                 messages.Count > 0 ? messages : new List<string> { $"{name}: Nexo says it cannot be saved without naming a reason." }, result));
         }
 
-        // Nexo's info and warnings, read from the entities: Bledy is empty now.
-        result.NexoMessages.AddRange(SdkErrors.Notes(opened.BusinessObject));
+        // Nexo's info and warnings, read from the entities: Bledy is empty now. A deleted copy has none left to read.
+        if (checksCopy)
+        {
+            result.NexoMessages.AddRange(SdkErrors.Notes(opened.BusinessObject));
+        }
+
         if (request.ValidateOnly)
         {
             return Applied.Refusal(new Outcome

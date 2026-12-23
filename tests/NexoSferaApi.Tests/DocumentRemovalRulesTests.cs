@@ -87,6 +87,14 @@ public sealed class DocumentRemovalRulesTests
         Assert.Empty(Rules.CheckRequest(new DocumentRemovalRequest { ValidateOnly = true }, operation));
 
     [Fact]
+    public void ADeletedCopyIsNotAskedWhetherItCanBeSaved()
+    {
+        // Delete() takes the copy's links away, so MoznaZapisac refused every deletion (five PZ, 23.12.2026).
+        Assert.False(Rules.ChecksCopyBeforeSave(Rules.Delete));
+        Assert.True(Rules.ChecksCopyBeforeSave(Rules.Cancel));
+    }
+
+    [Fact]
     public void AFullRequestPasses() => Assert.Empty(Rules.CheckRequest(Save(), Rules.Delete));
 
     [Fact]

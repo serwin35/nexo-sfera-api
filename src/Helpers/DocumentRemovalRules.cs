@@ -785,6 +785,13 @@ public static class DocumentRemovalRules
     /// <summary>"cancelled" or "deleted".</summary>
     public static string Done(string operation) => operation == Cancel ? "cancelled" : "deleted";
 
+    /// <summary>
+    /// Whether Nexo's <c>MoznaZapisac</c> is asked before the save: for a cancel only. After <c>Delete()</c> the copy has
+    /// lost its links (warehouse, company, currency), so it always fails ("Nie ustawiono powiązanego obiektu"), and Nexo
+    /// itself goes from <c>Delete()</c> straight to <c>Zapisz()</c> (<c>BusinessObject`3.Usun3rdParty</c> [IL, 63.0.0.9652]).
+    /// </summary>
+    public static bool ChecksCopyBeforeSave(string operation) => operation != Delete;
+
     /// <summary>"cancels" or "deletes".</summary>
     public static string Does(string operation) => operation == Cancel ? "cancels" : "deletes";
 
