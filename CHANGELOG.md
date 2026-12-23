@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-23) - KFZ without a payment, deletion of a document
+- `POST /api/documents/purchase-invoice-correction`: when Nexo leaves the KFZ without a payment, the amount is deferred by
+  the FZ's own deferred payment form, as for a KFS. Before, every such KFZ was refused with "Suma płatności (0,00 PLN)
+  nie jest równa kwocie do zwrotu". An FZ with several payment forms or an immediate one is still refused, with the reason.
+- `DELETE /api/documents/{id}` no longer asks Nexo's `MoznaZapisac` about the copy it has just deleted. That copy has no
+  links left, so every deletion was refused ("Konfiguracja: Nie ustawiono powiązanego obiektu", ...). All other checks,
+  `MoznaUsunac`, the audit log and the read-back after the save are unchanged, and a cancel still asks it.
 ### Added (2026-12-22) - immediate payment on a saved invoice
 - `PUT /api/documents/{id}/payment-terms` takes `paymentDate`: an unpaid deferred payment of an FS or FZ becomes one
   immediate payment (e.g. Gotówka) and Nexo creates the KP/KW or bank operation on that date. `dryRun` shows it as

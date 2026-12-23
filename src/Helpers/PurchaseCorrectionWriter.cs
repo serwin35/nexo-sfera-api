@@ -82,6 +82,9 @@ public static class PurchaseCorrectionWriter
         public required Dokument Header { get; init; }
         public required IBraki Shortages { get; init; }
 
+        /// <summary>The payments of a KFZ; a KPZ has none.</summary>
+        public IPlatnosciNaDokumencie? Payments { get; init; }
+
         public void Dispose() => (BusinessObject as IDisposable)?.Dispose();
     }
 
@@ -371,6 +374,12 @@ public static class PurchaseCorrectionWriter
             errors.Add(branchError);
         }
 
+        if (errors.Count == 0 && opened.Payments != null)
+        {
+            errors.AddRange(AddDeferredPayment(opened.Payments, header, corrected.Entity));
+            result.Trace.Add(Snapshot("payment", header));
+        }
+
         // What Nexo holds before its whole validation; a refusal carries it as before.
         result.NexoMessages.AddRange(SdkErrors.Of(opened.BusinessObject));
         result.Number = SdkMember.Text(() => (opened.BusinessObject as IObiektNumerowany)?.ZrodloNumerowRezerwujace?.PodajPrzewidywanyNumer(header)?.ToString());
@@ -393,6 +402,43 @@ public static class PurchaseCorrectionWriter
         return null;
     }
 
+    /// <summary>
+    /// Defers the amount of the KFZ by the corrected FZ's deferred payment form when Nexo left the correction without
+    /// payments, as <see cref="SalesCorrectionWriter"/> does for a KFS: Nexo refuses the save otherwise ("Suma płatności
+    /// (0,00 PLN) nie jest równa kwocie do zwrotu"). Returns the reasons it could not (empty when the payments are in
+    /// place or none is needed).
+    /// </summary>
+    private static List<string> AddDeferredPayment(IPlatnosciNaDokumencie payments, Dokument header, Dokument original)
+    {
+        var originalPayments = original.PlatnosciDokumentow
+            .Where(p => p.FormaPlatnosci != null)
+            .Select(p => new SalesCorrectionWriter.OriginalPayment(p.FormaPlatnosci.Id, (int)p.RodzajPlatnosci == 3))
+            .ToList();
+        var paid = header.PlatnosciDokumentow.Sum(p => p.KwotaDokumentu);
+        var (formId, error) = SalesCorrectionWriter.InvoiceRefundForm(header.KwotaDoZaplaty, paid, originalPayments);
+        if (error != null)
+        {
+            return new List<string> { error };
+        }
+
+        if (formId == null)
+        {
+            return new List<string>();
+        }
+
+        var form = original.PlatnosciDokumentow.Select(p => p.FormaPlatnosci).First(f => f != null && f.Id == formId);
+        if (!payments.CzyMoznaDodacPlatnosc(form))
+        {
+            return new List<string> { $"refund: Nexo does not allow payment form {form.Nazwa} ({form.Id}) on this correction" };
+        }
+
+        // Read back with the added ones: the collection may not list a new payment before the save.
+        var added = payments.DodajPlatnoscOdroczona(form);
+        var now = header.PlatnosciDokumentow.Concat(added).Distinct().ToList();
+        var mismatch = SalesCorrectionWriter.RefundMismatch(now.Sum(p => p.KwotaDokumentu), header.KwotaDoZaplaty);
+        return mismatch == null ? new List<string>() : new List<string> { mismatch };
+    }
+
     private static Opened Open(Uchwyt sfera, Rules.Kind kind, Dokument entity)
     {
         if (kind == Rules.Kind.InvoiceCorrection)
@@ -400,7 +446,7 @@ public static class PurchaseCorrectionWriter
             var invoice = sfera.KorektyDokumentowZakupu().UtworzKorekteFakturyZakupu((DokumentDZ)entity);
             try
             {
-                return new Opened { BusinessObject = invoice, Lines = invoice.Pozycje, Header = invoice.Dane, Shortages = invoice.Braki };
+                return new Opened { BusinessObject = invoice, Lines = invoice.Pozycje, Header = invoice.Dane, Shortages = invoice.Braki, Payments = invoice.Platnosci };
             }
             catch
             {
