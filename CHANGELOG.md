@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-22) - PZ supplier from the own company's card
+- `PUT /api/documents/{id}/party` with `role: supplier` on a PZ now also moves the supplier from the own company's card
+  (a placeholder used until the purchase invoice arrives) to the real supplier, a card of another taxpayer. The own
+  company is read from Nexo on every request (`PodmiotMojaFirma` cards, or a card with their NIP); no id or NIP is in
+  the code. The answer says which rule applied (`changeKind`: `same-taxpayer` or `supplier-from-own-company`), and
+  `GET /api/documents/capabilities` lists `documentPartyFromOwnCompany: { PZ: [supplier] }`. No new request field.
+- Refused (400) on top of every existing refusal (linked FZ, KPZ, period lock, settlement, `MoznaZapisac`, ...): a target
+  that is an own company card, carries the own company's NIP, or has no valid NIP (Polish check digit or EU VAT); an own
+  company without a valid NIP; a PZ with a separate seller (`NabywcaSprzedawca`); a seller that would not follow the
+  supplier, a buyer or recipient that would move; a PZ that does not print the own company's NIP, or printed data Nexo
+  would not take from the target. The printed NIP is read back after the save (500 `notKept`).
+- Every PZ party change (both rules) reads the lots of its lines, their receipts and every issue or reservation taken
+  from them before (`stockBefore`) and after the save (`stockAfter`); an issuing document in a branch the API key was
+  not granted is shown without its id, number and cost (`documentAccessible: false`), there and in `notKept`, as
+  `line-links` does. A lot, receipt or issue gone or changed, and a new record the save may have made, is 500 `notKept`;
+  an issue or reservation another document took meanwhile is a warning. The stock is read again right before the save,
+  and stock that cannot be read refuses.
+- A retry on a PZ that already names the card also checks the printed NIP (500 `notKept` when it is not the new
+  supplier's), and returns the stock as it is now (`stockAfter`) with a warning that it was not compared.
+- The change is one way: the endpoint moves the supplier neither back to the own company nor on to another taxpayer. The
+  answer says so (`warnings`, `notKept`); a wrong supplier is corrected by hand in Subiekt.
+- `linkedDocuments` and the refusal text of `PUT {id}/party` give a linked document in a branch the API key was not
+  granted without its id and number (`accessible: false`), as `line-links` does. `id` can now be null there.
+- Documents that add cost to a line (`PozycjaDokumentu.DokumentyZwiekszajaceKoszty`, e.g. a carrier's invoice on a PZ
+  line; relation `cost-added-by`) refuse a party change, and also `cancel` and `DELETE`, which share the link readers.
+- Not included: PW (no supplier role, no purchase invoice realizes it) and the net price of a PZ line (follow-up).
 ### Changed (2026-12-22) - configuration split: settings in the repository, secrets on the host
 - `src/appsettings.json` is tracked and ships with every build. It holds every setting that is not a secret:
   logging at `Information` (`Microsoft.AspNetCore` at `Warning`), Kestrel `http://0.0.0.0:5000`,

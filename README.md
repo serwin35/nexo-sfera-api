@@ -1324,6 +1324,33 @@ pozostałe pola zależne od kartoteki.
 Na FZ kontrahentem jest **sprzedawca** (`seller`). „Dostawca” na FZ to w nexo osobny „inny dostawca”; most go nie zmienia
 i odmawia `supplier` na FZ.
 
+**Wyjątek: PZ wprowadzona na własną firmę.** PZ przyjęta przed fakturą zakupu bywa zapisana z dostawcą „zaślepką”:
+kartoteką własnej firmy (w nexo `PodmiotMojaFirma`, albo kartoteka z tym samym NIP). Wtedy `role: supplier` na PZ
+przenosi dostawcę na kartotekę prawdziwego dostawcy, czyli **innego podatnika** (`changeKind: supplier-from-own-company`
+w odpowiedzi, `documentPartyFromOwnCompany` w `capabilities`). Własną firmę most czyta z nexo; nie ma w kodzie żadnego
+id ani NIP. Na takiej PZ nexo czyta sprzedawcę i dostawcę z `Podmiot`, a nabywcę i odbiorcę z `MojaFirma`
+(odczyt PZ MG/2026/12/79): sprzedawca przechodzi razem z dostawcą, nabywca i odbiorca zostają własną firmą.
+Dodatkowe odmowy `400`:
+
+- kartoteka docelowa to kartoteka własnej firmy, ma NIP własnej firmy, nie ma NIP albo NIP jest niepoprawny (NIP z cyfrą
+  kontrolną albo numer VAT UE);
+- własna firma nie ma poprawnego NIP;
+- PZ ma osobnego sprzedawcę (`NabywcaSprzedawca`), który nie poszedłby za dostawcą; nexo nie przeniósłby sprzedawcy albo
+  ruszyłby nabywcę lub odbiorcę;
+- PZ nie drukuje NIP własnej firmy albo nexo nie wydrukowałby danych i NIP nowej kartoteki.
+
+Wszystkie pozostałe odmowy zostają: FZ powiązana z PZ, KPZ, zablokowany okres, rozrachunek, `MoznaZapisac` nexo itd.
+Wymagane są dalej `expectedContractorId` (kartoteka własnej firmy, którą PZ wskazuje teraz) i `expectedNumber`.
+Partie i stany się nie zmieniają: dla każdej PZ (także przy zmianie między kartotekami tego samego NIP) most czyta partie
+jej pozycji, przychody i wszystkie rozchody z nich (np. WZ, które już wydały towar) przed zmianą (`stockBefore`) i po
+zapisie (`stockAfter`). Rekord, który zniknął albo się zmienił, i nowy, który mógł powstać przy zapisie, to `500`
+z `notKept`. Rozchód lub rezerwacja, które w międzyczasie zrobił inny dokument (np. WZ w Subiekcie), to tylko ostrzeżenie
+w `warnings`. Zmiana ceny pozycji PZ to osobna luka, tego endpoint nie robi.
+
+**Tej zmiany most nie cofa.** Po zapisie dostawcą jest prawdziwa firma, więc działa znowu reguła „ten sam NIP”: most
+odmówi powrotu na kartotekę własnej firmy i przejścia na innego podatnika. Zły dostawca → popraw PZ ręcznie w Subiekcie.
+Most pisze o tym w `warnings` (także przy `validateOnly`) i w `notKept`.
+
 ```bash
 curl -X PUT http://localhost:5000/api/documents/120001/party \
   -H "Content-Type: application/json" \
@@ -1344,9 +1371,13 @@ curl -X PUT http://localhost:5000/api/documents/120001/party \
   - dokument w księgowaniu lub zaksięgowany (`StatusKsiegowy` 3–5);
   - którakolwiek data dokumentu w okresie zablokowanym w nexo;
   - korekty, dokumenty powiązane w którąkolwiek stronę (lista w `linkedDocuments`, np. WZ do FS przez
-    `DokumentPowiazany`), także gdy powiązań nie da się odczytać;
+    `DokumentPowiazany`, albo faktura kosztowa doliczona do pozycji PZ: `cost-added-by`), także gdy powiązań nie da się
+    odczytać. Dokument z oddziału, którego klucz nie ma, jest na liście i w tekście odmowy bez id i numeru
+    (`accessible: false`);
   - kartoteka docelowa nieistniejąca, nieaktywna (nexo sam jej nie przyjmie), nieokreślona albo jednorazowa;
-  - inny NIP kartoteki docelowej niż obecnej, brak NIP którejś z nich, pusta rola;
+  - inny NIP kartoteki docelowej niż obecnej, brak NIP którejś z nich, pusta rola (poza wyjątkiem PZ na własnej firmie,
+    patrz wyżej);
+  - przy PZ: partii, przychodów albo rozchodów z jej partii nie da się odczytać;
   - każda odmowa nexo.
 - Nexo przy zmianie kontrahenta może zmienić także inne rzeczy. Odmowa `400`, gdy:
   - zmieniłby wartości, walutę, kursy, sposób liczenia, transakcję, poziom cen, flagi VAT, wyliczanie VAT, przyczynę
@@ -1367,16 +1398,23 @@ curl -X PUT http://localhost:5000/api/documents/120001/party \
   - `before`/`after`: każda rola z kartoteką i polem źródłowym;
   - `mainPartyBefore`/`mainPartyAfter`: dane kontrahenta drukowane na dokumencie (nazwa, NIP, adres); przy
     `validateOnly` `mainPartyAfter` pokazuje, co wydrukowałby nexo;
+  - `changeKind`: `same-taxpayer` albo `supplier-from-own-company`;
   - `followedRoles`, `settlements` (kontrahent i rachunek spłaty rozrachunku przed i po), `nexoMessages`, `warnings`;
+  - `stockBefore`/`stockAfter` (tylko PZ): partie, przychody, rozchody i rezerwacje z partii PZ, z dokumentem, który wydał;
+    dokument wydania z oddziału, którego klucz nie ma, jest bez id, numeru i kosztu (`documentAccessible: false`), jak
+    w `line-links`; tak samo w tekstach `notKept`;
   - `remainingReferences`: pola dokumentu, które nadal wskazują starą kartotekę. Przenieś je, zanim usuniesz duplikat.
 - Po zapisie role, dane kontrahenta, sumy, numer rachunku bankowego kontrahenta, kontrahent i rachunek spłaty
   rozrachunku są odczytane z bazy. Coś niezgodne
   z planem → `500` z `notKept`. Rola, która już wskazuje kartotekę → `200` z `changed: false` (bezpieczne ponowienie);
-  gdy jednak dokument jest niespójny (dane drukowane innej kartoteki, rozrachunek na innym kontrahencie) → `500`
-  z `notKept`.
+  gdy jednak dokument jest niespójny (dane drukowane innej kartoteki, rozrachunek na innym kontrahencie, a na PZ
+  przeniesionej z własnej firmy także drukowany NIP inny niż nowego dostawcy) → `500` z `notKept`. Przy ponowieniu na PZ
+  `stockAfter` to stan obecny, `stockBefore` jest puste, a ostrzeżenie mówi, że stanów nie porównano: `200` po
+  wcześniejszym `500` nie potwierdza stanów. Porównaj je z `stockBefore` z tamtej odpowiedzi albo z `lot-trace`.
 - Pierwsze użycie: najpierw `validateOnly`, człowiek czyta odpowiedź, potem jeden zapis i `GET`
   (`docs/BRIDGE-EDIT-CAPABILITIES.md`, 3.2).
-- Klient sprawdza `GET /api/documents/capabilities` → `documentPartyRoles`, `documentPartyFields`.
+- Klient sprawdza `GET /api/documents/capabilities` → `documentPartyRoles`, `documentPartyFields`,
+  `documentPartyFromOwnCompany`.
 
 ### Unieważnienie i usunięcie dokumentu (`cancel`, `DELETE`)
 

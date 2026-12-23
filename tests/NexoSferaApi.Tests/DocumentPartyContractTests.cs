@@ -31,6 +31,11 @@ public sealed class DocumentPartyContractTests(NexoApiFactory factory) : IClassF
 
         Assert.Equal(DocumentPartyRules.SupportedFields,
             data.GetProperty("documentPartyFields").EnumerateArray().Select(e => e.GetString()!).ToArray());
+
+        var fromOwnCompany = data.GetProperty("documentPartyFromOwnCompany");
+        Assert.Equal(new[] { "PZ" }, fromOwnCompany.EnumerateObject().Select(p => p.Name).ToArray());
+        Assert.Equal(new[] { DocumentPartyRules.Supplier },
+            fromOwnCompany.GetProperty("PZ").EnumerateArray().Select(e => e.GetString()!).ToArray());
     }
 
     [Fact]
