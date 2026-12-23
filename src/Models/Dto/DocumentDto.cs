@@ -670,6 +670,18 @@ public class DocumentCapabilitiesDto
     public IReadOnlyList<string> WarehouseDocumentUpdateFields { get; set; } = Array.Empty<string>();
 
     /// <summary>
+    /// The document symbols whose saved lines <c>PUT /api/warehouse-documents/{id}/receipt-lines</c> changes in one save
+    /// (PZ). A bridge without the entry has no such endpoint.
+    /// </summary>
+    public IReadOnlyList<string> ReceiptLineEdit { get; set; } = Array.Empty<string>();
+
+    /// <summary>The <c>op</c> values of <c>receipt-lines</c>: change, add, remove.</summary>
+    public IReadOnlyList<string> ReceiptLineEditOperations { get; set; } = Array.Empty<string>();
+
+    /// <summary>The body fields of <c>receipt-lines</c>; any other field is refused by name.</summary>
+    public IReadOnlyList<string> ReceiptLineEditFields { get; set; } = Array.Empty<string>();
+
+    /// <summary>
     /// The <c>by-number</c> endpoints, as paths, that compare the full number exactly (letter case aside) and answer 409
     /// when several documents carry it. A bridge without the entry may return a document whose number only contains the
     /// one asked for.
@@ -953,11 +965,19 @@ public class ReceiptLineIssueDto
     public int IssueId { get; set; }
     public DateTime Date { get; set; }
     public decimal Quantity { get; set; }
-    /// <summary>The issue's warehouse cost now (<c>Rozchod.KosztMagazynowy</c>).</summary>
+    /// <summary>
+    /// The issue's warehouse cost now (<c>Rozchod.KosztMagazynowy</c>); null, withheld with the document, when the issuing
+    /// document is outside the API key's branches.
+    /// </summary>
     public decimal? WarehouseCost { get; set; }
     public int? DocumentId { get; set; }
     /// <summary>Full number of the issuing document; null for a document outside the API key's branches.</summary>
     public string? DocumentNumber { get; set; }
+    /// <summary>
+    /// true: the issuing document is shown; false: it is in a branch the API key was not granted, so its id, number and the
+    /// issue's cost are withheld; null: no issuing document.
+    /// </summary>
+    public bool? DocumentAccessible { get; set; }
 }
 
 /// <summary>The <c>POST /api/inventory/cost-correction</c> request the changed receipt needs, dry run first.</summary>

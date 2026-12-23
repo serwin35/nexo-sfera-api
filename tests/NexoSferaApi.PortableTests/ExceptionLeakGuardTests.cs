@@ -49,6 +49,7 @@ public sealed class ExceptionLeakGuardTests
         ("Helpers/PurchaseInvoiceFromReceipts.cs", new[] { "Create", "Create", "Create", "AddPayment" }),
         ("Helpers/ReceiptLinePrice.cs", new[] { "Change", "Change" }),
         ("Helpers/ReceiptLineProduct.cs", new[] { "Replace", "ReplaceOnPurchaseInvoice" }),
+        ("Helpers/ReceiptLinesWriter.cs", new[] { "ChangeCore", "Apply", "Apply" }),
         ("Helpers/RequestedPayment.cs", new[] { "Add" }),
         ("Helpers/VariantCreator.cs", new[] { "Create" }),
         ("Mcp/Tools/DocumentTools.cs", new[] { "AssignCustomer" }),

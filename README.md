@@ -1644,6 +1644,61 @@ zapisuje.
   `costCorrection` podaje magazyn i zakres dat do `POST /api/inventory/cost-correction` (najpierw bez `apply`).
   Endpoint sam korekty kosztów nie robi.
 
+### Pozycje zapisanego PZ (`receipt-lines`)
+
+`PUT /api/warehouse-documents/{id}/receipt-lines` zmienia pozycje zapisanego PZ w jednym zapisie: `change` (ilość i/lub
+cena netto), `add` (nowa pozycja), `remove` (usunięcie). Do tego, by PZ wprowadzone „na zaślepkę” (dostawca [DMS], ceny
+tymczasowe) stało się prawdziwą dostawą, gdy przyjdzie faktura. Szczegóły, dowody i przepis na rozbicie PZ:
+`docs/BRIDGE-EDIT-CAPABILITIES.md` §3.6.
+
+```json
+{
+  "expectedNumber": "PZ MG/2026/09/82",
+  "expectedLines": [ { "lineId": 141851, "productSymbol": "DMSZEKM00434", "quantity": 4, "priceNet": 30.00 } ],
+  "operations": [
+    { "op": "change", "lineId": 141851, "quantity": 1, "priceNet": 31.22 },
+    { "op": "add", "productSymbol": "DMSPIST001", "quantity": 1, "priceNet": 10.15 },
+    { "op": "remove", "lineId": 141852 }
+  ],
+  "validateOnly": true
+}
+```
+
+- Zapis wymaga `expectedNumber` i `expectedLines` (wszystkie pozycje PZ teraz: id, towar, ilość, cena netto; odpowiedź
+  `validateOnly` je podaje). Inny numer albo inne pozycje → `409`, nic nie jest otwierane. Nieznane pole → `400`.
+- `add` nie jest idempotentne: wysłane drugi raz ze świeżym `expectedLines` (odczytanym po pierwszym zapisie) doda
+  pozycję drugi raz. Po `500` albo przerwanym połączeniu najpierw `GET /api/documents/{id}` i porównanie pozycji.
+- Nexo nie przelicza kosztu rozchodów po zmianie ceny: odmawia edycji ceny pozycji, z której dostawy coś już wydano
+  („Nie można edytować, jeśli przyjęcie pozycji jest już rozchodowane.”). Most odmawia wcześniej: zmiany ceny i usunięcia
+  pozycji, z której dostawy coś wzięto (wydania i dyspozycje), oraz ilości poniżej tego, co wzięto. Odpowiedź pokazuje
+  przy pozycji `taken` i `issues` (dokument, data, ilość, koszt), a `costCorrection` zakres KK. Najpierw
+  `POST /api/inventory/lot-swap` przenosi wydania na inną dostawę (np. nowe PZ z datą nie późniejszą niż wydania), potem
+  cena, potem `POST /api/inventory/cost-correction`.
+- Odmowa `400` przed otwarciem: inny typ niż PZ (PW ma `line-price`, FZ korektę KFZ), anulowane, nie PLN, liczone od
+  brutto, VAT albo kwota do zapłaty nie wyliczane przez nexo (`WyliczVAT`, `WyliczKwoteDoZaplaty`), zaksięgowane,
+  wysłane do biura (`StatusWysylki` 2), z KPZ, powiązane z dokumentem handlowym (FZ, KFZ, FW, KFW…), realizujące lub
+  realizowane (np. ZD), automatyczne, z kosztem dodanym przez inny dokument, opłacone albo rozliczone, w okresie
+  zablokowanym; cena z więcej niż 2 miejscami, jakakolwiek zmiana pozycji z rabatem, ilość albo cena powyżej 10 000 000,
+  towar nieznany/niejednoznaczny/w koszu/usługa, brak jednostki; zmieniana pozycja, której przyjęcia nie dają jej ilości
+  albo której koszt dostawy nie jest jej wartością netto (korekta kosztu, koszt dodatkowy); towar do zdjęcia (po
+  odjęciu tego, co zmiana dokłada tego samego towaru) niewolny w dniu PZ albo teraz, albo potrzebny rezerwacjom
+  ilościowym; PZ bez pozycji.
+- Kopia nexo po otwarciu musi mieć te same pozycje, powiązania, KPZ i płatności co odczyt SQL. Po przeliczeniu musi mieć
+  dokładnie plan: pozostałe pozycje bez zmian, zmienione i nowe z planowaną ilością i ceną, netto = ilość × cena, brutto
+  = netto × (1 + stawka VAT), po jednej nowej na `add`, nagłówek bez zmian, suma netto = suma pozycji, suma brutto
+  według sposobu przeliczania dokumentu (`OperacjePrzeliczaniaDokumentu`): od pozycji = suma brutto pozycji, w stawkach
+  = suma zaokrągleń netto każdej stawki (np. PZ MG/2026/12/107: 2999,29 przy 2999,30 na pozycjach); nieznany sposób →
+  odmowa; kwota do zapłaty = brutto.
+- Stan magazynowy (`stockBefore`, `stockAfter`: partie, przyjęcia, wydania, rezerwacje, koszty dostawy) jest czytany
+  przed zmianą, ponownie tuż przed `Zapisz()` (wydanie wprowadzone w Subiekcie w międzyczasie: plan liczony od nowa,
+  różnica jako ostrzeżenie) i po zapisie. Po zapisie: wydania i rezerwacje bez zmian, przyjęcia i koszt zmienionych
+  i nowych pozycji zgodne z zapisaną ilością i wartością netto, przyjęcia usuniętych pozycji zniknęły. Każda inna
+  różnica → `500` z `notKept` (`saved: true`). Wyjątek w `Zapisz()` → `500` bez `saved`: najpierw odczytaj dokument.
+  Wyjątek przed zapisem → `500` z `saved: false`.
+- Dokument wydania z oddziału, do którego klucz nie ma dostępu, jest pokazany bez id, numeru i kosztu
+  (`documentAccessible: false`), tu i w `line-price`.
+- `GET /api/documents/capabilities` → `receiptLineEdit`, `receiptLineEditOperations`, `receiptLineEditFields`.
+
 ### Paragony z NIP-em do zafakturowania (`receipts-to-invoice`)
 
 `GET /api/documents/receipts-to-invoice?dateFrom=2027-01-01&dateTo=2027-01-31` zwraca PA z NIP-em nabywcy, do których
