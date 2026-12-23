@@ -867,7 +867,8 @@ public sealed class DocumentRemovalRulesTests
         foreach (var member in new[]
                  {
                      "AutomatyczneWZ", "AutomatycznePZ", "AutomatyczneKWZ", "AutomatyczneKPZ", "NotyKorygujace", "DokumentZrodlowy",
-                     "DokumentyRW", "DokumentyDS", "PozycjaDlaKtorejDokumentZwiekszaKoszt", "OdbiorSprzedazy",
+                     "DokumentyRW", "DokumentyDS", "PozycjaDlaKtorejDokumentZwiekszaKoszt", "DokumentyZwiekszajaceKoszty",
+                     "OdbiorSprzedazy",
                  })
         {
             Assert.True(readLinks.Contains(member, StringComparison.Ordinal), $"ReadLinks does not count {member}");

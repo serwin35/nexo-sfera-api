@@ -145,8 +145,9 @@ public static class DocumentPaymentTermsRules
         IReadOnlyList<Payment> Payments,
         IReadOnlyList<Link> Links);
 
-    /// <summary>The payment form a request names, as Nexo holds it (<c>FormaPlatnosci</c>, <c>TypPlatnosci</c>).</summary>
-    public sealed record FormFacts(int Id, string? Name, bool Active, bool? Deferred, bool? Sales, bool? Purchase, string? Currency);
+    /// <summary>The payment form a request names, as Nexo holds it (<c>FormaPlatnosci</c>, <c>TypPlatnosci</c>); Cash: <c>Kasowy</c>.</summary>
+    public sealed record FormFacts(
+        int Id, string? Name, bool Active, bool? Deferred, bool? Sales, bool? Purchase, string? Currency, bool? Cash = null);
 
     /// <summary>"Prepayment", "Immediate" or "Deferred" for <c>RodzajPlatnosci</c>, as <c>GET /api/documents/{id}</c> names it.</summary>
     public static string? KindName(byte kind) => kind switch
@@ -183,7 +184,11 @@ public static class DocumentPaymentTermsRules
             errors.Add("paymentMethod: must not be empty.");
         }
 
-        if (request.DueDate.HasValue == request.DueDays.HasValue)
+        if (request.PaymentDate.HasValue)
+        {
+            errors.AddRange(DocumentImmediatePaymentRules.CheckRequest(request));
+        }
+        else if (request.DueDate.HasValue == request.DueDays.HasValue)
         {
             errors.Add("dueDate, dueDays: send one of them.");
         }

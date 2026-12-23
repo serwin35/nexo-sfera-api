@@ -109,6 +109,8 @@ public class ApiKeyAuthenticationHandler : AuthenticationHandler<ApiKeyAuthentic
             claims.Add(new Claim(RequestBranch.AllowedClaim, branch));
         if (!string.IsNullOrEmpty(matchingKey.CompanyDescription))
             claims.Add(new Claim("NexoCompany", matchingKey.CompanyDescription));
+        if (matchingKey.IsAdmin)
+            claims.Add(new Claim(AdminKeyPolicy.ClaimType, "true"));
 
         var identity = new ClaimsIdentity(claims, ApiKeyAuthenticationDefaults.AuthenticationScheme);
         var principal = new ClaimsPrincipal(identity);

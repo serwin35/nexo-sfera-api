@@ -14,6 +14,113 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `DELETE /api/documents/{id}` no longer asks Nexo's `MoznaZapisac` about the copy it has just deleted. That copy has no
   links left, so every deletion was refused ("Konfiguracja: Nie ustawiono powiązanego obiektu", ...). All other checks,
   `MoznaUsunac`, the audit log and the read-back after the save are unchanged, and a cancel still asks it.
+### Added (2026-12-22) - immediate payment on a saved invoice
+- `PUT /api/documents/{id}/payment-terms` takes `paymentDate`: an unpaid deferred payment of an FS or FZ becomes one
+  immediate payment (e.g. Gotówka) and Nexo creates the KP/KW or bank operation on that date. `dryRun` shows it as
+  `createdFinanceDocument`; `remainingAmount` says what is left. Refused, in Polish: a settled or partly settled document, a
+  correction or a corrected invoice, one booked, sent to the accounting office or in KSeF (FS), a locked period, a date
+  within a cash report. A form such as PayNow posts a BP/BW on the bank account (`warnings`). Not tried on a live Nexo yet.
+### Added (2026-12-22) - lines of a saved PZ (`receipt-lines`)
+- `PUT /api/warehouse-documents/{id}/receipt-lines` with `{ expectedNumber, expectedLines, operations, validateOnly }`
+  changes the lines of a saved external receipt (PZ) in one save: `change` (quantity and/or net price), `add`, `remove`.
+  For a placeholder PZ turned into the real delivery. Typed (`ReceiptLinesWriter`, `ReceiptLinesRules`), one
+  `ExecuteWithLockAsync`, `MoznaZapisac`, one `Zapisz()`, read-back in SQL (500 `notKept` otherwise).
+- Nexo refuses a price change on a line whose delivery was issued and never recalculates the issues' cost (IL
+  `BlokujPrzyjecieRozchodowane_Pozycje_Cenowe`; production refusal on PW MG/2026/12/39, 18.12.2026). The bridge refuses
+  first: a price change or removal of a line with anything taken from its delivery (issues and dispositions), a quantity
+  below it. The response lists the issues and the `cost-correction` range; the recipe (new PZ, `lot-swap`, then the
+  price, then KK) is in `docs/BRIDGE-EDIT-CAPABILITIES.md` §3.6.
+- Refused (400, nothing saved): not a PZ, cancelled, not PLN, gross, VAT or the amount to pay not calculated by Nexo
+  (`WyliczVAT`, `WyliczKwoteDoZaplaty`), booked, sent to the accounting office (`StatusWysylki` 2), with a KPZ, linked
+  with any trade document (FZ, KFZ, FW, KFW…), realizing or realized, automatic, with cost added by another document,
+  paid or settled, locked period, prices with more than 2 decimals, any change of a discounted line, quantities or
+  prices above 10 000 000, unknown or ambiguous products, missing units, a changed line whose receipts or delivery cost
+  do not match it, stock not free (net per product of what the change adds back) or held by quantity reservations,
+  links, KPZ or payments made between the SQL read and Nexo's copy, any difference on the copy (gross = net × (1 + VAT
+  rate) per line, net total = Σ lines, gross total = Σ lines or Σ per VAT rate as `OperacjePrzeliczaniaDokumentu` says,
+  amount to pay = gross; an unreadable method refuses). 409 on `expectedNumber`/`expectedLines`.
+  `capabilities`: `receiptLineEdit`, `receiptLineEditOperations`, `receiptLineEditFields`. Gap 2 narrowed to lines of
+  other documents.
+- Stock in the shape of `party` (PR #148): `stockBefore` (read before the change and again right before `Zapisz()`; an
+  issue entered meanwhile is a warning, or refuses when the plan no longer fits) and `stockAfter` (lots, receipts,
+  issues, reservations, delivery costs). After the save every issue and reservation must be as before, each changed or
+  new line received and costed as saved, a removed line's receipts gone; otherwise 500 with `notKept`. An exception
+  before `Zapisz()` gives 500 with `saved: false`.
+- `add` is not idempotent: sent again with a fresh `expectedLines` it adds the line twice.
+- `line-price` and `receipt-lines`: an issuing document in a branch the API key was not granted is shown without its
+  id, number and the issue's cost (`documentAccessible: false`).
+### Added (2026-12-22) - PZ supplier from the own company's card
+- `PUT /api/documents/{id}/party` with `role: supplier` on a PZ now also moves the supplier from the own company's card
+  (a placeholder used until the purchase invoice arrives) to the real supplier, a card of another taxpayer. The own
+  company is read from Nexo on every request (`PodmiotMojaFirma` cards, or a card with their NIP); no id or NIP is in
+  the code. The answer says which rule applied (`changeKind`: `same-taxpayer` or `supplier-from-own-company`), and
+  `GET /api/documents/capabilities` lists `documentPartyFromOwnCompany: { PZ: [supplier] }`. No new request field.
+- Refused (400) on top of every existing refusal (linked FZ, KPZ, period lock, settlement, `MoznaZapisac`, ...): a target
+  that is an own company card, carries the own company's NIP, or has no valid NIP (Polish check digit or EU VAT); an own
+  company without a valid NIP; a PZ with a separate seller (`NabywcaSprzedawca`); a seller that would not follow the
+  supplier, a buyer or recipient that would move; a PZ that does not print the own company's NIP, or printed data Nexo
+  would not take from the target. The printed NIP is read back after the save (500 `notKept`).
+- Every PZ party change (both rules) reads the lots of its lines, their receipts and every issue or reservation taken
+  from them before (`stockBefore`) and after the save (`stockAfter`); an issuing document in a branch the API key was
+  not granted is shown without its id, number and cost (`documentAccessible: false`), there and in `notKept`, as
+  `line-links` does. A lot, receipt or issue gone or changed, and a new record the save may have made, is 500 `notKept`;
+  an issue or reservation another document took meanwhile is a warning. The stock is read again right before the save,
+  and stock that cannot be read refuses.
+- A retry on a PZ that already names the card also checks the printed NIP (500 `notKept` when it is not the new
+  supplier's), and returns the stock as it is now (`stockAfter`) with a warning that it was not compared.
+- The change is one way: the endpoint moves the supplier neither back to the own company nor on to another taxpayer. The
+  answer says so (`warnings`, `notKept`); a wrong supplier is corrected by hand in Subiekt.
+- `linkedDocuments` and the refusal text of `PUT {id}/party` give a linked document in a branch the API key was not
+  granted without its id and number (`accessible: false`), as `line-links` does. `id` can now be null there.
+- Documents that add cost to a line (`PozycjaDokumentu.DokumentyZwiekszajaceKoszty`, e.g. a carrier's invoice on a PZ
+  line; relation `cost-added-by`) refuse a party change, and also `cancel` and `DELETE`, which share the link readers.
+- Not included: PW (no supplier role, no purchase invoice realizes it) and the net price of a PZ line (follow-up).
+### Changed (2026-12-22) - configuration split: settings in the repository, secrets on the host
+- `src/appsettings.json` is tracked and ships with every build. It holds every setting that is not a secret:
+  logging at `Information` (`Microsoft.AspNetCore` at `Warning`), Kestrel `http://0.0.0.0:5000`,
+  `Ksef:InboxLinkEnabled` and `Inventory:LotSwapEnabled` on, `Inventory:LotSwapDatabases` = `Nexo_DMservice`. The
+  switches that open something to every API key ship off: `Diagnostics:*`, `Settings:ConnectionWriteEnabled`,
+  `Swagger:Enabled`, `DocumentRemoval:Enabled`; the owner turns one on deliberately with an environment variable of the
+  service (they are on on the production host today). `src/appsettings.template.json` is gone.
+- New host-only `appsettings.Secrets.json` next to `appsettings.json`: the `Sfera` section and `ApiKeys`, nothing else.
+  Git-ignored, never in a publish output or release (csproj `CopyToPublishDirectory="Never"`), shape in
+  `src/appsettings.Secrets.template.json`. Loaded after `appsettings.json` and `appsettings.{Environment}.json`;
+  environment variables and the command line still override it. The SDK sync before the host reads it too.
+- The bridge does not start without that file or without `Sfera:Server`, `Sfera:Database`, an active `ApiKeys:Keys`
+  entry (and `Sfera:SqlLogin`/`SqlPassword` without Windows authentication). The critical log line names the file's path
+  and the missing keys, never a value. Exit code 1. Development is no exception, so a host left on it cannot run with no
+  key and its old switches on; local work without secrets opts in with `AllowStartWithoutSecrets=true`.
+- A switch that is neither `true` nor `false` (`Swagger__Enabled=1`) stops the start with the name of the key instead of a
+  stack trace. The startup log warns when the bridge runs as Development and when `appsettings.Secrets.json` holds
+  sections other than `Sfera` and `ApiKeys`.
+- `API_KEY` replaces the first entry of `ApiKeys:Keys` and is never an admin, also when that entry has `IsAdmin`.
+- `scripts/migrate-config.ps1` (also in the release package) moves the secrets of an existing host: effective
+  configuration in the bridge's own order, UTF-8, backup and secrets file closed to ordinary users, names of the keys that
+  will differ after the deploy, `-WhatIf`.
+- `appsettings.Development.json` turns `Inventory:LotSwapEnabled` off as well.
+- `appsettings.Development.json` is for local development only and never published; production runs as `Production`.
+  One-time steps on the host: README "Wdrożenie na hoście".
+- `GET /api/settings/info` adds `configuration`: environment, the configuration files in use (in load order), every
+  feature switch (`HostSettings.FeatureFlags`) as a boolean, `Inventory:LotSwapDatabases`, the log levels. No secret,
+  no connection string, no path. The startup log prints the same summary (`Configuration: {...}`) and warns when an
+  `appsettings.{Environment}.json` overrides the repository's file outside Development.
+- `PUT /api/settings/connection` needs, besides `Settings:ConnectionWriteEnabled` (404), a bridge-admin key: new
+  `ApiKeys:Keys[].IsAdmin` (default `false`), claim `NexoAdmin`, policy `AdminApiKey`, enforced by `[AdminKey]` after the
+  switch so a disabled endpoint still answers 404; other keys get 403. `useWindowsAuth: false` without `sqlPassword` is
+  400. It writes the `Sfera` section of
+  `appsettings.Secrets.json` in every environment, keeping its other keys, the API keys and the spelling of existing
+  keys, and swaps the file in atomically. It no longer depends on `Development`, never writes `appsettings.json`, no
+  longer drops `DefaultWarehouse`/`DefaultBranch`/SDK keys, and no longer echoes passwords back as
+  `environmentVariables` (field removed). `requiresRestart` is now `true`: the connection pool keeps the settings it
+  started with, so a reconnect alone did not apply a change.
+- `scripts/build-release.ps1` ships the repository's `appsettings.json` instead of copying the template over it, and
+  refuses an output folder that holds `appsettings.Secrets.json` (a running installation). `scripts/configure.ps1`
+  writes `src/appsettings.Secrets.json` (Sfera + ApiKeys only) and asks before replacing it.
+- Tests: `HostSettingsTests` (portable): layer order with the real host builder, the startup refusal, the summary
+  without secrets, the secrets-file write, and the repository's files (no secrets, pinned production switches, template
+  placeholders, publish exclusion, `.gitignore`). `ApiSecurityTests`: the publish output (risky switches off), every
+  `[ConfigurationFlag]` in the summary, `GET /api/settings/info`, the admin key and the SQL password on the connection
+  write.
 
 ### Security (2026-12-22) - no exception text in responses (COD-3133)
 - A technical error no longer sends the text of its exception (SQL, paths, connection details) or its stack trace to the

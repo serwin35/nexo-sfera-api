@@ -5,7 +5,8 @@ namespace NexoSferaApi.Models.Requests;
 
 /// <summary>
 /// Body of <c>PUT /api/documents/{id}/party</c>: move one party role of a saved document to another contractor card, e.g.
-/// a WZ or FS issued to a duplicate card onto the card that is kept. One role per request.
+/// a WZ or FS issued to a duplicate card onto the card that is kept, or the supplier of a PZ entered on the own company's
+/// card (a placeholder) onto the real supplier. One role per request.
 /// </summary>
 public class DocumentPartyRequest
 {

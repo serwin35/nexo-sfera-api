@@ -4,12 +4,14 @@ using InsERT.Moria.Sfera;
 using InsERT.Mox.ObiektyBiznesowe;
 using NexoSferaApi.Models.Dto;
 using NexoSferaApi.Models.Requests;
+using ImmediateRules = NexoSferaApi.Helpers.DocumentImmediatePaymentRules;
 using Rules = NexoSferaApi.Helpers.DocumentPaymentTermsRules;
 
 namespace NexoSferaApi.Helpers;
 
 /// <summary>
-/// Replaces the payment of a saved FS, KFS, FZ or KFZ with one deferred payment, typed through the document's business
+/// Replaces the payment of a saved FS, KFS, FZ or KFZ with one deferred payment, or of an FS or FZ with one immediate
+/// payment (<c>paymentDate</c>), typed through the document's business
 /// object (<c>IPlatnosciNaDokumencie</c>), in one <c>Zapisz()</c>. Every check runs before the save; any refusal saves
 /// nothing.
 /// </summary>
@@ -28,6 +30,14 @@ namespace NexoSferaApi.Helpers;
 /// payment's settlement entry is undone (<c>UsunRozliczenie</c>) and its KP/KW, bank operation or settlement record is
 /// deleted (<c>PlatnoscNatychmiastowaBase.Usun</c> → <c>KoordynatorPlatnosci.DeleteOrCancel</c> →
 /// <c>IBusinessObject.Delete()</c>), in the same save, as the Subiekt window does. A failure there fails the save.
+/// </para>
+/// <para>
+/// An immediate payment (SDK 63.0.0.9652): <c>DodajPlatnoscNatychmiastowa(FormaPlatnosci, kwota)</c> and
+/// <c>PlatnoscDokumentu.Data</c>. The KP/KW or bank operation is made by <c>AktualizujDokumentyFinansowe()</c>, the
+/// synchronisation <c>Zapisz()</c> runs anyway; it is called here first, so that a dry run shows the finance document and
+/// Nexo's refusals, and because Nexo leaves a bank operation's effective date (<c>DataEfektywna</c>) at today when the
+/// payment has its own date. The cash register is the document's (<c>Dokument.StanowiskoKasowe</c>); a document without one
+/// gets its branch's main register.
 /// </para>
 /// <para>Must run on the SDK thread.</para>
 /// </remarks>
@@ -90,13 +100,19 @@ public static class DocumentPaymentTermsWriter
         }
 
         var dueDate = request.DueDate?.Date;
-        if (Rules.IsAlreadyApplied(facts, form.Id, dueDate, request.DueDays))
+        var paymentDate = request.PaymentDate?.Date;
+        if (paymentDate is DateTime paidOn
+                ? ImmediateRules.IsAlreadyApplied(facts, form.Id, paidOn)
+                : Rules.IsAlreadyApplied(facts, form.Id, dueDate, request.DueDays))
         {
             return new Outcome
             {
                 Status = Status.Ok,
-                Message = $"{name} already has this deferred payment; nothing was changed",
-                Result = Result(facts, request.DryRun, false, paymentsBefore, paymentsBefore, ReadSettlement(sfera, id)),
+                Message = paymentDate == null
+                    ? $"{name} already has this deferred payment; nothing was changed"
+                    : $"{name}: dokument ma już tę płatność natychmiastową; nic nie zmieniono",
+                Result = Result(facts, request.DryRun, false, paymentsBefore, paymentsBefore, ReadSettlement(sfera, id),
+                    created: paymentDate == null ? null : facts.Payments[0].Finance),
             };
         }
 
@@ -116,8 +132,18 @@ public static class DocumentPaymentTermsWriter
             }
         }
 
-        errors.AddRange(Rules.CheckDocument(facts, grantedBranches));
-        errors.AddRange(Rules.CheckForm(FormFacts(form), facts));
+        StanowiskoKasowe? register = null;
+        if (paymentDate is DateTime payOn)
+        {
+            (var state, register) = ReadImmediateState(sfera, facts);
+            errors.AddRange(ImmediateRules.Check(facts, FormFacts(form), state, payOn, DateTime.Today));
+        }
+        else
+        {
+            errors.AddRange(Rules.CheckDocument(facts, grantedBranches));
+            errors.AddRange(Rules.CheckForm(FormFacts(form), facts));
+        }
+
         if (errors.Count > 0)
         {
             return Refused($"{name} was not changed", errors);
@@ -144,7 +170,10 @@ public static class DocumentPaymentTermsWriter
 
         using (opened)
         {
-            var planned = Replace(opened, current, form, dueDate, request.DueDays, facts.AmountToPay, name, errors);
+            Rules.FinanceDocument? created = null;
+            var planned = paymentDate is DateTime date
+                ? ReplaceWithImmediate(opened, current, form, date, register, facts, name, errors, out created)
+                : Replace(opened, current, form, dueDate, request.DueDays, facts.AmountToPay, name, errors);
             if (errors.Count > 0)
             {
                 return Refused($"{name} was not changed", errors);
@@ -162,12 +191,14 @@ public static class DocumentPaymentTermsWriter
             if (request.DryRun)
             {
                 // Nexo removes the finance document and rebuilds the settlement only in Zapisz(), so the settlement is today's.
+                var dryRun = Result(facts, true, true, paymentsBefore, new List<DocumentPaymentDto> { planned! },
+                    ReadSettlement(sfera, id), removed, created);
+                if (paymentDate != null) dryRun.RemainingAmount = 0m;
                 return new Outcome
                 {
                     Status = Status.Ok,
                     Message = $"Dry run: {name} passes every check; nothing was saved",
-                    Result = Result(facts, true, true, paymentsBefore, new List<DocumentPaymentDto> { planned! },
-                        ReadSettlement(sfera, id), removed),
+                    Result = dryRun,
                 };
             }
 
@@ -198,10 +229,230 @@ public static class DocumentPaymentTermsWriter
         }
 
         logger.LogInformation(
-            "[PaymentTerms] Document {Id} ({Number}): payment {Payment} ({Kind}) replaced by a deferred payment in form {Form}; removed {Finance}",
-            id, facts.Number, current.Id, Rules.KindName(current.Kind), form.Id,
+            "[PaymentTerms] Document {Id} ({Number}): payment {Payment} ({Kind}) replaced by {New} in form {Form}; removed {Finance}",
+            id, facts.Number, current.Id, Rules.KindName(current.Kind),
+            paymentDate == null ? "a deferred payment" : "an immediate payment", form.Id,
             current.Finance == null ? "nothing" : Rules.Describe(current.Finance));
-        return Saved(sfera, facts, paymentsBefore, current, form.Id, dueDate, request.DueDays, name, logger);
+        return paymentDate is DateTime savedOn
+            ? SavedImmediate(sfera, facts, paymentsBefore, form.Id, savedOn, name, logger)
+            : Saved(sfera, facts, paymentsBefore, current, form.Id, dueDate, request.DueDays, name, logger);
+    }
+
+    /// <summary>
+    /// Removes the deferred payment <paramref name="current"/> and adds an immediate one of the whole amount on
+    /// <paramref name="date"/>; has Nexo make its finance document in memory and checks it. Returns the payment and
+    /// <paramref name="created"/>, or null with the reasons in <paramref name="errors"/>.
+    /// </summary>
+    private static DocumentPaymentDto? ReplaceWithImmediate(
+        Opened opened,
+        Rules.Payment current,
+        FormaPlatnosci form,
+        DateTime date,
+        StanowiskoKasowe? register,
+        Rules.DocumentFacts facts,
+        string name,
+        List<string> errors,
+        out Rules.FinanceDocument? created)
+    {
+        created = null;
+        var data = opened.Data;
+        var totals = Totals(data);
+        if (data.StanowiskoKasowe == null) data.StanowiskoKasowe = register;
+
+        var payments = data.PlatnosciDokumentow.ToList();
+        var payment = payments.Count == 1 ? payments[0] : null;
+        if (payment == null || payment.Id != current.Id || payment.RodzajPlatnosci != current.Kind || payment.KwotaDokumentu != current.Amount)
+        {
+            errors.Add($"{name}: płatności dokumentu zmieniły się w trakcie sprawdzania; odczytaj go jeszcze raz.");
+            return null;
+        }
+
+        opened.Payments.Usun(payment);
+        if (!opened.Payments.CzyMoznaDodacPlatnosc(form))
+        {
+            errors.Add($"paymentMethod: nexo nie pozwala na formę płatności {form.Nazwa} ({form.Id}) na {name} " +
+                       $"(stanowisko kasowe {SdkMember.Read(() => data.StanowiskoKasowe?.Symbol, null) ?? "brak"}).");
+            return null;
+        }
+
+        var added = opened.Payments.DodajPlatnoscNatychmiastowa(form, facts.AmountToPay);
+        if (added == null)
+        {
+            errors.Add($"{name}: nexo nie dodało płatności {form.Nazwa} ({form.Id}).");
+            return null;
+        }
+
+        added.Data = date;
+        opened.Payments.AktualizujDokumentyFinansowe();
+
+        var pending = SdkErrors.Of(opened.BusinessObject);
+        if (pending.Count > 0)
+        {
+            errors.AddRange(pending);
+            return null;
+        }
+
+        var now = data.PlatnosciDokumentow.Concat(new[] { added }).Distinct().ToList();
+        if (now.Count != 1) errors.Add($"{name}: po zmianie nexo ma {now.Count} płatności, a nie jedną.");
+        if (added.RodzajPlatnosci != Rules.Immediate || added.KwotaDokumentu != facts.AmountToPay || added.FormaPlatnosci?.Id != form.Id)
+        {
+            errors.Add($"{name}: nexo zrobiło inną płatność, niż żądano ({Rules.KindName(added.RodzajPlatnosci)}, " +
+                       $"{added.FormaPlatnosci?.Nazwa}, {Money(added.KwotaDokumentu)}).");
+        }
+
+        // Nexo sets the effective date with the document's date only; with the payment's own date it stays at today.
+        if (added.PrzeplywFinansowy is OperacjaBankowa bank && bank.DataEfektywna?.Date != date) bank.DataEfektywna = date;
+
+        created = Created(added);
+        if (created == null || created.Date?.Date != date || Math.Abs(created.Amount) != facts.AmountToPay)
+        {
+            errors.Add($"{name}: dokument finansowy nexo ma inną datę albo kwotę, niż żądano " +
+                       $"({created?.Date?.ToString("yyyy-MM-dd") ?? "brak"}, {Money(created?.Amount ?? 0m)}).");
+        }
+
+        if (Totals(data) != totals) errors.Add($"{name}: zmiana płatności zmieniła wartości dokumentu; nic nie zapisano.");
+        return errors.Count > 0 ? null : Map(added, form.Nazwa, form.Id);
+    }
+
+    /// <summary>Net, VAT, gross and the amount to pay, which a change of payment must keep.</summary>
+    private static (decimal Net, decimal Vat, decimal Gross, decimal ToPay) Totals(Dokument data) =>
+        (data.Wartosc.NettoPoRabacie, data.Wartosc.VatPoRabacie, data.Wartosc.BruttoPoRabacie, data.KwotaDoZaplaty);
+
+    /// <summary>The finance document of an unsaved immediate payment, as Nexo holds it in memory (no id yet).</summary>
+    private static Rules.FinanceDocument? Created(PlatnoscDokumentu payment)
+    {
+        switch (payment.PrzeplywFinansowy)
+        {
+            case OperacjaKasowa cash:
+                return new Rules.FinanceDocument(
+                    cash.Wplyw ? Rules.FinanceKind.CashReceipt : Rules.FinanceKind.CashDisbursement, 0,
+                    SdkMember.Text(() => cash.Numer), cash.Kwota, cash.Data, SdkMember.Text(() => cash.Stanowisko.Symbol), null,
+                    null, null, false, false);
+            case OperacjaBankowa bank:
+                return new Rules.FinanceDocument(
+                    bank.Wplyw ? Rules.FinanceKind.BankReceipt : Rules.FinanceKind.BankDisbursement, 0,
+                    null, bank.Kwota, bank.Data, null, SdkMember.Text(() => bank.Rachunek.Nazwa), null, null, false, false);
+        }
+
+        var record = payment.Rozrachunek;
+        return record == null
+            ? null
+            : new Rules.FinanceDocument(Rules.FinanceKind.SettlementOnly, 0, null, record.Kwota, record.DataPowstania, null, null,
+                null, null, false, false);
+    }
+
+    /// <summary>
+    /// What <see cref="ImmediateRules.Check"/> needs beyond the facts, read in SQL, and the cash register the document's
+    /// immediate payment uses.
+    /// </summary>
+    private static (ImmediateRules.State State, StanowiskoKasowe? Register) ReadImmediateState(Uchwyt sfera, Rules.DocumentFacts facts)
+    {
+        var id = facts.Id;
+        var row = sfera.Dokumenty().Dane.Wszystkie()
+            .Where(d => d.Id == id)
+            .Select(d => new
+            {
+                Issued = (DateTime?)d.DataWydaniaWystawienia,
+                Entered = (DateTime?)d.DataWprowadzenia,
+                RegisterId = d.StanowiskoKasowe == null ? (int?)null : d.StanowiskoKasowe.Id,
+                BranchId = d.MiejsceWprowadzenia == null ? (int?)null : d.MiejsceWprowadzenia.Id,
+            })
+            .First();
+
+        // Null for a symbol the rules refuse anyway (a correction, a receipt).
+        var accounting = facts.Symbol switch
+        {
+            "FS" => sfera.DokumentySprzedazy().Dane.Wszystkie().Where(d => d.Id == id)
+                .Select(d => new AccountingRow
+                {
+                    Corrections = d.KorektyDokumentuSprzedazy.Count() + d.KorektyZbiorcze.Count(),
+                    Booking = d.DokumentDoKsiegowania == null ? (byte?)null : d.DokumentDoKsiegowania.StatusKsiegowy,
+                    Sent = d.DokumentDoKsiegowania == null ? (byte?)null : d.DokumentDoKsiegowania.StatusWysylki,
+                })
+                .FirstOrDefault(),
+            "FZ" => sfera.DokumentyZakupu().Dane.Wszystkie().Where(d => d.Id == id)
+                .Select(d => new AccountingRow
+                {
+                    Corrections = d.KorektyDokumentuZakupu.Count() + d.KorektyZbiorcze.Count(),
+                    Booking = d.DokumentDoKsiegowania == null ? (byte?)null : d.DokumentDoKsiegowania.StatusKsiegowy,
+                    Sent = d.DokumentDoKsiegowania == null ? (byte?)null : d.DokumentDoKsiegowania.StatusWysylki,
+                })
+                .FirstOrDefault(),
+            _ => null,
+        };
+
+        var registers = sfera.StanowiskaKasowe().Dane.Wszystkie();
+        var register = row.RegisterId is int registerId
+            ? registers.FirstOrDefault(r => r.Id == registerId)
+            : row.BranchId is int branchId
+                ? registers.FirstOrDefault(r => r.JednostkiOrganizacyjneDlaKtorychGlowne.Any(u => u.Id == branchId))
+                : null;
+
+        DateTime? lastReport = null;
+        DateTime? sessionOpened = null;
+        if (register != null)
+        {
+            var usedId = register.Id;
+            var kasaId = registers.Where(r => r.Id == usedId).Select(r => (int?)r.Kasa.Id).FirstOrDefault();
+            lastReport = sfera.RaportyKasowe().Dane.Wszystkie()
+                .Where(r => r.Kasa.Id == kasaId)
+                .Max(r => (DateTime?)r.Okres.DataKoncowa);
+            sessionOpened = sfera.SesjeKasowe().Dane.Wszystkie()
+                .Where(s => s.StanowiskoBiezacejSesji.Id == usedId)
+                .Max(s => s.DataOtwarcia);
+        }
+
+        var entity = sfera.Dokumenty().Dane.Wszystkie().FirstOrDefault(d => d.Id == id);
+        var periodLock = PeriodLock.Read(sfera, entity);
+        var lockDate = periodLock.Field == DocumentDatesRules.IssueField ? row.Issued
+            : periodLock.Field == DocumentDatesRules.EntryField ? row.Entered
+            : null;
+        return (new ImmediateRules.State(
+            SdkMember.Text(() => register!.Symbol), lastReport, sessionOpened, accounting?.Booking, accounting?.Sent,
+            accounting?.Corrections ?? 0,
+            periodLock.Subiekt, periodLock.Accounting, periodLock.Unreadable, lockDate), register);
+    }
+
+    /// <summary>
+    /// The outcome after an immediate payment was saved: the facts read back in SQL and compared with the request; what
+    /// differs is a warning (the save stands).
+    /// </summary>
+    private static Outcome SavedImmediate(
+        Uchwyt sfera,
+        Rules.DocumentFacts before,
+        List<DocumentPaymentDto> paymentsBefore,
+        int formId,
+        DateTime date,
+        string name,
+        ILogger logger)
+    {
+        DocumentPaymentTermsDto result;
+        try
+        {
+            var (facts, payments) = ReadFacts(sfera, before.Id)
+                ?? throw new InvalidOperationException($"Document {before.Id} is gone after the save");
+            var created = facts.Payments.Count == 1 ? facts.Payments[0].Finance : null;
+            result = Result(facts, false, true, paymentsBefore, payments, ReadSettlement(sfera, before.Id), created: created);
+            result.Warnings.AddRange(ImmediateRules.SavedDifferences(before, facts, formId, date, result.RemainingAmount));
+        }
+        catch (Exception ex)
+        {
+            // Saved: a failed read-back is not reported as a failure, so the client does not change it again.
+            logger.LogError(ex, "[PaymentTerms] Could not read back document {Id} after the save", before.Id);
+            return new Outcome
+            {
+                Status = Status.Ok,
+                Message = $"{name}: płatność zmieniona; odczyt po zapisie się nie udał, sprawdź GET /api/documents/{before.Id}",
+                Result = Result(before, false, true, paymentsBefore, new List<DocumentPaymentDto>(), null),
+            };
+        }
+
+        foreach (var warning in result.Warnings)
+        {
+            logger.LogWarning("[PaymentTerms] Document {Id}: {Warning}", before.Id, warning);
+        }
+
+        return new Outcome { Status = Status.Ok, Message = $"{name}: płatność zmieniona na natychmiastową", Result = result };
     }
 
     /// <summary>
@@ -373,7 +624,8 @@ public static class DocumentPaymentTermsWriter
         SdkMember.Read<bool?>(() => form.TypPlatnosci.Odroczony, null),
         SdkMember.Read<bool?>(() => form.TypPlatnosci.Sprzedazy, null),
         SdkMember.Read<bool?>(() => form.TypPlatnosci.Zakupu, null),
-        SdkMember.Read(() => form.Waluta?.Symbol, null));
+        SdkMember.Read(() => form.Waluta?.Symbol, null),
+        SdkMember.Read<bool?>(() => form.TypPlatnosci.Kasowy, null));
 
     /// <summary>
     /// The document's facts and its payments as <c>GET /api/documents/{id}</c> shows them, read in SQL: entities the shared
@@ -459,6 +711,7 @@ public static class DocumentPaymentTermsWriter
                     && p.PrzeplywFinansowy.Rozrachunek.Pozycje.Any(h => h.PlatnosciDokumentu.Any(x => x.Id != p.Id)),
                 SettlementRecordId = p.Rozrachunek == null ? (int?)null : p.Rozrachunek.Id,
                 SettlementRecordAmount = p.Rozrachunek == null ? (decimal?)null : p.Rozrachunek.Kwota,
+                SettlementRecordDate = p.Rozrachunek == null ? (DateTime?)null : p.Rozrachunek.DataPowstania,
                 SettlementRecordUsedAsPrepayment = p.Rozrachunek != null
                     && p.Rozrachunek.Pozycje.Any(h => h.PlatnosciDokumentu.Any(x => x.Id != p.Id)),
             })
@@ -496,7 +749,7 @@ public static class DocumentPaymentTermsWriter
         if (p.SettlementRecordId is int settlementId)
         {
             return new Rules.FinanceDocument(
-                Rules.FinanceKind.SettlementOnly, settlementId, null, p.SettlementRecordAmount ?? 0m, null, null, null,
+                Rules.FinanceKind.SettlementOnly, settlementId, null, p.SettlementRecordAmount ?? 0m, p.SettlementRecordDate, null, null,
                 null, settlementId, false, p.SettlementRecordUsedAsPrepayment);
         }
 
@@ -644,7 +897,8 @@ public static class DocumentPaymentTermsWriter
         List<DocumentPaymentDto> before,
         List<DocumentPaymentDto> after,
         DocumentSettlementDto? settlement,
-        RemovedFinanceDocumentDto? removed = null) => new()
+        RemovedFinanceDocumentDto? removed = null,
+        Rules.FinanceDocument? created = null) => new()
     {
         DocumentId = facts.Id,
         Symbol = facts.Symbol,
@@ -655,6 +909,20 @@ public static class DocumentPaymentTermsWriter
         Payments = after,
         Settlement = settlement,
         RemovedFinanceDocument = removed,
+        CreatedFinanceDocument = created == null
+            ? null
+            : new CreatedFinanceDocumentDto
+            {
+                Kind = created.Kind.ToString(),
+                Id = created.Id,
+                Number = created.Number,
+                Amount = created.Amount,
+                Date = created.Date,
+                CashRegister = created.CashRegister,
+                BankAccount = created.BankAccount,
+            },
+        RemainingAmount = settlement?.RemainingAmount,
+        Warnings = ImmediateRules.Warnings(created),
     };
 
     private static RemovedFinanceDocumentDto? Removed(Rules.FinanceDocument? finance) => finance == null
@@ -736,6 +1004,13 @@ public static class DocumentPaymentTermsWriter
         public int Installments { get; set; }
     }
 
+    private sealed class AccountingRow
+    {
+        public int Corrections { get; set; }
+        public byte? Booking { get; set; }
+        public byte? Sent { get; set; }
+    }
+
     private sealed class PaymentRow
     {
         public int Id { get; set; }
@@ -758,6 +1033,7 @@ public static class DocumentPaymentTermsWriter
         public bool FlowUsedAsPrepayment { get; set; }
         public int? SettlementRecordId { get; set; }
         public decimal? SettlementRecordAmount { get; set; }
+        public DateTime? SettlementRecordDate { get; set; }
         public bool SettlementRecordUsedAsPrepayment { get; set; }
     }
 

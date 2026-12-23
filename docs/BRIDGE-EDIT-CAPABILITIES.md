@@ -45,7 +45,7 @@ endpoint can check without saving (`dryRun`, `validateOnly` or `apply: false`).
 | `POST receipt-return` | ZW | yes | yes |
 | `POST purchase-invoice-correction` | KFZ of a saved FZ: quantities, net prices, product swap (`PurchaseCorrectionWriter`, 3.5.1). Before, lines went through `AddCorrectionItems`, bound to members that do not exist, and were dropped | yes | yes |
 | `PATCH {id}` | See 2.1 (`DocumentHeaderWriter`, all or nothing, read back) | yes | yes |
-| `PUT {id}/payment-terms` | Replace the payment of FS/KFS/FZ/KFZ with one deferred payment (#106) | yes | yes |
+| `PUT {id}/payment-terms` | Replace the payment of FS/KFS/FZ/KFZ with one deferred payment (#106), of FS/FZ with one immediate (`paymentDate`) | yes | yes |
 | `PUT {id}/dates` | **New.** FZ issue, receipt, purchase and due dates; Nexo renumbers into the corrected period | yes | yes |
 | `POST {id}/recalculate-from-gross` | Recalculate an FS from gross (its XML summary wrongly describes `associate`) | yes | yes |
 | `POST {id}/issue-stock` | Issue the goods of a saved FS (status with automatic WZ) | yes | yes |
@@ -81,6 +81,7 @@ number *contained* the one asked for (`FS 2024/07/7` could answer `FS 2024/07/77
 | `POST {id}/receipt-date` | PZ header date back to the day its stock entered (only within the number's month) | yes | yes |
 | `POST {id}/line-product` | Move one PZ line to another card | yes | yes |
 | `POST {id}/line-price` | Net price or net value of one PW line (`priceNet` or `valueNet`), all or nothing; lists the issues that took from it and the cost-correction range they need | yes | yes |
+| `PUT {id}/receipt-lines` | Lines of a saved PZ in one save: change quantity and/or net price, add, remove (`ReceiptLinesWriter`, 3.6) | yes | yes |
 | `POST pz-correction` | KPZ of a saved PZ no FZ realizes (`PurchaseCorrectionWriter`, 3.5.1) | yes | yes |
 | `POST {id}/associate` | Alias of `POST /api/documents/{id}/associate` (`DocumentSkojarzenie.AssociateLegacy`): a `Skojarzenie`, read back, branch-scoped (404). It used to write `DokumentyPowiazane` through `dynamic` and save the whole document, with no read-back | yes | no |
 
@@ -148,13 +149,16 @@ None of them changes business data except the diagnostics pair; diagnostics answ
 | Due date | `PATCH` `dueDate` | **Refused** (400): `Dokument` has no `TerminPlatnosci`; the term is `PlatnoscDokumentu.Termin` [meta]. Use `payment-terms` or, for an FZ, `dates`. |
 | Status | `PATCH` `statusId` | Checked on the opened copy. Refused (400): a status whose `TypyDokumentow` lacks the document's `Konfiguracja.TypDokumentu`, a cancel status (`Uniewazniony`; cancel with `POST {id}/cancel`, 3.4), a status change on a cancelled document, and a status that differs from the current one in anything but `Nazwa`, `Mnemonik`, `Opis`, `Kolejnosc` (allowlist: every other scalar member of `StatusDokumentu`, read by reflection, and the statuses it gives linked documents, read by SQL; stock and reservations go through `issue-stock`, `reservations`). The current status is accepted as is. |
 | Description | none | `PATCH` `description` is refused: `Opis` does not exist on `Dokument` [meta]; it used to overwrite the title (`Tytul`). |
-| Payment form and due date | `PUT {id}/payment-terms` | FS, KFS, FZ, KFZ; one deferred payment; refused when settled by anything else. |
+| Payment form and due date | `PUT {id}/payment-terms` | FS, KFS, FZ, KFZ; one deferred payment (FS, FZ: or one immediate); refused when settled by anything else. |
 | FZ issue, receipt and purchase dates, due date, number | `PUT {id}/dates` | **New.** See section 4. |
 | FS: recalculation from gross, stock issue, warehouse date of the issue | `recalculate-from-gross`, `issue-stock` | |
 | Line product (FZ, PZ) | `line-product` | Same quantity and net price only. |
 | Line net price or value (PW) | `line-price` | **New.** One line; Nexo rounds (price to the document's price precision, value to the currency's). Issue costs follow only after `cost-correction`. |
-| Lines (quantity, price on other documents, VAT, add, remove) | none | Gap report gap 2. |
+| PZ lines: quantity, net price, add, remove | `PUT /api/warehouse-documents/{id}/receipt-lines` | **New.** All operations in one save; a line with anything taken from its delivery keeps its price and cannot go below what was taken or be removed. See 3.6. |
+| Lines of other documents (FS, FZ, WZ, RW, PW quantity, ZK …), VAT rate of a line | none | Gap report gap 2, narrowed to these. An invoiced PZ changes through its FZ (KFZ). |
 | Buyer, recipient, payer (FS, WZ), seller (FZ), supplier (PZ) | `PUT {id}/party` | **New.** See 3.2. |
+| Lines (quantity, price on other documents, VAT, add, remove) | none | Gap report gap 2. The net price of a PZ line is the next gap for the PZ entered on the own company (3.2.1): its price is often a guess until the invoice arrives. |
+| Buyer, recipient, payer (FS, WZ), seller (FZ), supplier (PZ) | `PUT {id}/party` | **New.** See 3.2. A PZ supplier also moves from the own company's card (a placeholder) to the real supplier, another taxpayer: 3.2.1. |
 | Number alone | none | Gap 3.1. |
 
 ### 2.2 Contractors
@@ -183,7 +187,8 @@ read-back, the API key's branches). It opens the document through the manager of
 `DataDokumentuZewnetrznego` does not exist [meta]; which member holds the supplier document date on a PZ is
 [unverified]), `description` (no `Opis`), `wystawilaOsobaId` (never bound: see §2.1) and unknown fields. An MMP is not edited (404).
 Also: `receipt-date` (PZ header date back to its stock date, same month), `line-product` and `line-price` (net price
-or value of one PW line; the issues that took from it keep their cost until `POST /api/inventory/cost-correction`).
+or value of one PW line; the issues that took from it keep their cost until `POST /api/inventory/cost-correction`), and
+`PUT {id}/receipt-lines` (the lines of a saved PZ: quantity, net price, add, remove; 3.6).
 
 ## 3. Gaps
 
@@ -263,8 +268,8 @@ data przyjęcia towaru na magazyn".
 ### 3.2 Buyer, recipient, payer, seller, supplier on a document
 
 **Implemented**: `PUT /api/documents/{id}/party` (`DocumentPartyRules`, `DocumentPartyWriter`), one role per request,
-typed, all or nothing, `validateOnly`, read back in SQL. **This version moves a role only between two cards of one
-taxpayer** (duplicate cards): the card the role names now and the target must carry the same NIP (normalized as in
+typed, all or nothing, `validateOnly`, read back in SQL. **It moves a role only between two cards of one taxpayer**
+(duplicate cards), with one exception, the supplier of a PZ entered on the own company's card (3.2.1): the card the role names now and the target must carry the same NIP (normalized as in
 `CustomerNipRules.Normalize`), neither may be empty, and it must be a plausible tax id: a Polish NIP with a valid check
 digit (weights 6,5,7,2,3,4,5,6,7, not one digit repeated) or an EU VAT number with its country prefix. A placeholder such
 as "BRAK" refuses. A different buyer on an FS needs a correction invoice; a different seller on an FZ is another
@@ -364,10 +369,11 @@ Locks. Each one refuses with 400 before the document is opened, and all of them 
 | Booked | `DokumentDoKsiegowania.StatusKsiegowy` 3–5. `StatusWysylki` 2 (sent to the office) is a warning. |
 | Closed period | Any of `DataWprowadzenia`, `DataWydaniaWystawienia` or `DataSprzedazy` on or before `DoSubiekt`, read through `PeriodLock`. This is every date, not only the one Nexo's lock follows, because the change rewrites the whole document. An unreadable lock refuses. A date on or before `Do` is a warning. |
 | Corrections | FS: `KorektyDokumentuSprzedazy` and `KorektyZbiorcze`. FZ: `KorektyDokumentuZakupu` and `KorektyZbiorcze`. WZ: `DokumentyKWZ`. PZ: `DokumentyKPZ`. |
-| Linked documents | Fails closed, read in SQL: `DokumentPowiazany` (a WZ points to its FS, a PZ to its FZ), documents whose `DokumentPowiazany` is this one, `DokumentyPowiazane`, `DokumentyRealizowane`, `DokumentyRealizujace`, `SkojarzeniaWKtorychGlowny`, `SkojarzeniaWKtorychSkojarzony`, and since gate B of #123 what Nexo cascades over: `DokumentHandlowy.AutomatyczneWZ`/`PZ`/`KWZ`/`KPZ`, `DokumentWZ`/`DokumentPZ.DokumentZrodlowy`, `Dokument.DokumentyRW`, `DokumentyDS`, `PozycjaDlaKtorejDokumentZwiekszaKoszt`, `DokumentHandlowy.NotyKorygujace` and `OdbiorSprzedazy` (`OfType<…>()` on `Dokumenty().Dane`, the shape `BankSettlementWriter` already uses). Counted and listed (`linkedDocuments`, relations `linked-to`, `linked-from`, `related`, `realizes`, `realized-by`, `associates`, `associated-by`, `automatic`, `automatic-of`, `warehouse-document`, `adds-cost-to`; correction notes and the sale pickup are counted, not listed); any refuses, and links that cannot be read refuse. Checked again on the opened copy. (`DocumentLinks.Read` is not used here: it ignores `DokumentPowiazany` and turns a collection that fails into an empty one.) |
+| Linked documents | Fails closed, read in SQL: `DokumentPowiazany` (a WZ points to its FS, a PZ to its FZ), documents whose `DokumentPowiazany` is this one, `DokumentyPowiazane`, `DokumentyRealizowane`, `DokumentyRealizujace`, `SkojarzeniaWKtorychGlowny`, `SkojarzeniaWKtorychSkojarzony`, and since gate B of #123 what Nexo cascades over: `DokumentHandlowy.AutomatyczneWZ`/`PZ`/`KWZ`/`KPZ`, `DokumentWZ`/`DokumentPZ.DokumentZrodlowy`, `Dokument.DokumentyRW`, `DokumentyDS`, `PozycjaDlaKtorejDokumentZwiekszaKoszt`, `DokumentHandlowy.NotyKorygujace` and `OdbiorSprzedazy`, and the other side of the added cost, `PozycjaDokumentu.DokumentyZwiekszajaceKoszty` (documents that add cost to a line of this one, e.g. a carrier's invoice on a PZ line [meta, SDK 63]) (`OfType<…>()` on `Dokumenty().Dane`, the shape `BankSettlementWriter` already uses). Counted and listed (`linkedDocuments`, relations `linked-to`, `linked-from`, `related`, `realizes`, `realized-by`, `associates`, `associated-by`, `automatic`, `automatic-of`, `warehouse-document`, `adds-cost-to`, `cost-added-by`; correction notes and the sale pickup are counted, not listed); any refuses, and links that cannot be read refuse. A linked document in a branch the API key was not granted is given by symbol and relation only, in `linkedDocuments` (`accessible: false`) and in the refusal, as `line-links` does. Checked again on the opened copy. (`DocumentLinks.Read` is not used here: it ignores `DokumentPowiazany` and turns a collection that fails into an empty one.) |
 | Cancelled | `StatusDokumentu.Uniewazniony`. |
 | Target card | Missing, inactive, `Nieokreslony` or `Jednorazowy`. |
-| Another taxpayer | The card the role names now and the target have different NIPs, or either has none, or the NIP is not a plausible tax id (see above), or the role is empty. |
+| Another taxpayer | The card the role names now and the target have different NIPs, or either has none, or the NIP is not a plausible tax id (see above), or the role is empty. Exception: the supplier of a PZ that names the own company (3.2.1). |
+| Stock (PZ) | The lots of the PZ's lines, their receipts, or the issues and reservations taken from them cannot be read (`stockBefore`). |
 | Branch | A document outside the key's branches answers 404, like a missing one. |
 
 A JPK_V7M/V7K file that was exported or sent (`JednolitePlikiKontrolne`: `StatusEksportu` `Wyeksportowany` or
@@ -401,7 +407,7 @@ Not in this version:
   where most FS have a WZ.
 - `supplier` on an FS (`DostawcaWybrany`) and `seller` on a PZ (`NabywcaSprzedawcaWybrany`).
 - Setting a role that is empty: `expectedContractorId` must name a card.
-- A different taxpayer: refused, see above.
+- A different taxpayer: refused, see above, except the PZ supplier entered on the own company (3.2.1).
 
 [unverified], compiled code only:
 
@@ -445,6 +451,93 @@ Not in this version:
 
 Stop at the first answer other than 200. A 400 or 409 means nothing changed. A 500 means: read the document before
 anything else.
+
+#### 3.2.1 A PZ supplier entered on the own company's card
+
+**Implemented** in the same endpoint, no new field. Trigger: DMservice records some PZ before the purchase invoice
+arrives, with its own company card as a placeholder supplier, and sets the real supplier once the invoice is there
+(17 such PZ in Q4 2026). Before, the endpoint refused them: "moves a role only between cards with the same NIP".
+
+What a PZ holds [bridge, read on production 2026-12-22, PZ MG/2026/12/79, `validateOnly`]: `seller` and `supplier`
+are both read from `Podmiot` (the PZ has no `NabywcaSprzedawca`), `buyer` and `recipient` from `MojaFirma`, and all four
+named the own company's card, which is also the document's `MojaFirma`. The printed data (`PodmiotWybrany`) was the own
+company's name and NIP. So the supplier is one field: `SprobujUstawicDostawceWedlugId` sets `Podmiot`, the seller follows
+it (`followedRoles: [seller]`, as the FS payer follows the buyer), and `MojaFirma` stays. `seller` on a PZ stays refused
+("send role supplier"): the separate seller (`NabywcaSprzedawcaWybrany`, `SprobujUstawicSprzedawceWedlugId`) is not this
+case.
+
+The rule (`DocumentPartyRules.KindOf`, `changeKind: supplier-from-own-company`, capabilities
+`documentPartyFromOwnCompany: { PZ: [supplier] }`) applies when:
+
+- the document is a PZ and the role is `supplier`;
+- the card the supplier names now is the own company: one of Nexo's own company cards
+  (`Podmioty().Dane.Wszystkie().OfType<PodmiotMojaFirma>()`, the query `BankSettlementWriter` and Nexo's
+  `OperacjaBankowaBO` use), or a card with a plausible NIP of one of them. Read from Nexo on every request; no id or NIP
+  is written in the code. If those cards cannot be read, nothing is the own company and the same-NIP refusal says so;
+- the target carries another NIP. A target with the own company's NIP stays a same-taxpayer change, as before.
+
+Then, besides every refusal of 3.2 (linked FZ, automatic PZ of an FZ and KPZ among them, the period lock, a settlement,
+booking, cancelled, `MoznaZapisac`, Nexo's own refusal), 400 when:
+
+- the own company has no plausible NIP;
+- the target is an own company card, carries the own company's NIP, has no NIP, or a NIP that is neither a Polish NIP with
+  its check digit nor an EU VAT number. Active, not undefined, not one-time: `CheckTarget`, as before;
+- the PZ has a separate seller (`NabywcaSprzedawca`), which would not follow the supplier;
+- on Nexo's copy the seller does not follow the supplier, or the buyer or recipient moves (`CheckOwnCompanyPlan`;
+  `CheckPlanned` alone would take a buyer moved from the own company to the target for a role that followed);
+- the PZ does not print the own company's NIP now, or Nexo's copy would not print the target's card and NIP
+  (`CheckPrintedSupplierFromOwnCompany`, in place of the "printed NIP must stay" check). The change of the printed data
+  is a warning that lists both.
+
+After the save, as in 3.2, plus the printed NIP (`PodmiotWybrany.NIP`) must be the target's (500 `notKept`).
+
+**One way.** After the save the supplier is not the own company, so the same-NIP rule holds again: the endpoint moves the
+supplier neither back to the placeholder nor on to another taxpayer. A wrong supplier, or a 500 `notKept` that has to be
+taken back, is corrected by hand in Subiekt. `warnings` says so (also with `validateOnly`), and so does `notKept`.
+
+**Retry.** A request for a card the PZ already names saves nothing. It still checks the printed card, the settlements and,
+unless `expectedContractorId` has the target's NIP, that the printed NIP is the target's, so a retry after a 500 for the
+printed NIP answers 500 again. The stock before the change is not known to a retry: `stockBefore` is empty, `stockAfter`
+is the stock now, and a warning says it was not compared. A 200 after a 500 does not confirm the stock: compare
+`stockAfter` with `stockBefore` of the 500, or read `lot-trace`.
+
+**Stock.** Lots (`Partia`) and stock movements (`Przychod`, `Rozchod`) name no contractor [meta: no `Podmiot` member on
+`Partia`, `Przychod`, `Rozchod`, `Przyjecie`, `Wydanie`], so a supplier change has nothing to carry there, and the line
+content guard of 3.2 keeps quantities and prices. That `Zapisz()` of a PZ whose header changed does not post its stock
+again is [unverified at runtime]; the IL was not read for this change. So for every PZ party change (both kinds) the
+bridge reads, in SQL and in the shapes `GET {id}/line-links` uses: the lots of its lines (`Przyjecie.Partie`), the
+receipts into them (`Partia.Przychody`), and every `Rozchod` taken from them (`Przychod.Rozchody`, `Partia.Rozchody`),
+with the document that issued it and its cost (`stockBefore`; an issuing document in a branch the API key was not
+granted is shown without its id, number and cost, `documentAccessible: false`, as `line-links` does, and the `notKept`
+texts name it the same way; the comparison takes the records whole). `stockBefore` is read again right before `Zapisz()`,
+and after the save the bridge reads the same again (`stockAfter`). A record gone or changed (quantity, date, warehouse,
+lot, receipt, issuing document, cost) is 500 `notKept`, and so is a new lot or receipt, another issue of a document that
+had taken from the PZ, and any new record next to a changed one. When every earlier record is unchanged, a new
+reservation, or an issue of a document that had taken nothing from the PZ, is a WZ or reservation made in Subiekt between
+the two reads: a warning, listed in full, and not a failure (`DocumentPartyRules.StockChanges`). On PZ
+MG/2026/12/79 that is lot 117985, receipt 118114 (6 units) and issues 145740 (2) and 145741 (4) of WZ MG/2026/12/28
+[bridge, `lot-trace`]: those issues stay valid only if they still take the same quantities from the same receipt.
+A reservation turned into an issue, or removed, in that short time still shows as a change (500): read the PZ and
+`lot-trace` before anything else.
+
+**PW** is not included: a PW is an internal receipt with no supplier role in this endpoint (`SupportedSymbols`), and no
+purchase invoice realizes it, so there is no placeholder to replace.
+
+**Not in this change (follow-up):** the net price of a PZ line. A PZ entered before its invoice often has a guessed
+price; `POST /api/warehouse-documents/{id}/line-price` changes a PW line only. Changing it on a PZ moves the stock cost of
+the issues already taken (as on PW: `cost-correction`), so it is its own gap.
+
+**First use on production** (nothing of this ran against a Nexo database):
+
+1. `GET /api/documents/capabilities` lists `documentPartyFromOwnCompany`.
+2. Pick one PZ of the list (e.g. PZ MG/2026/12/79), with the supplier's invoice in hand; no FZ realizes it yet. Call
+   `GET /api/documents/{id}` and `GET /api/inventory/lot-trace` for its product.
+3. `PUT /api/documents/{id}/party` with `validateOnly: true`, `role: supplier`, the supplier's `contractorId`,
+   `expectedContractorId` (the own company's card) and `expectedNumber`.
+4. A person reads `changeKind`, `before`/`after`, `followedRoles` (`seller`), `mainPartyAfter`, `warnings`,
+   `nexoMessages` and `stockBefore`. The supplier must be right: the endpoint does not take the change back.
+5. The same `PUT` once without `validateOnly`; then `GET`, `lot-trace` again, and the PZ in Subiekt.
+6. Only then the next PZ, and then the FZ from receipts (`POST purchase-invoice/from-receipts`).
 
 ### 3.3 Contractor card fields
 
@@ -830,6 +923,121 @@ Callers (read on 2026-12-09): the migrator (iluo-to-insert, main c8a98e7) uses o
 `receipt-return`; WolfFire (develop e48162056, main 84a1b102e) uses no correction endpoint; the bridge's MCP tools have
 none. No caller sends the old purchase correction shape.
 
+### 3.6 PZ lines (`PUT /api/warehouse-documents/{id}/receipt-lines`)
+
+Trigger (2026-12-22): placeholder PZ entered before the supplier's invoice (supplier "[DMS]", placeholder prices) must
+become the real delivery once the invoice is in. PZ MG/2026/09/82 (114778): 4 x DMSZEKM00434 at 30.00, two TOYA invoices
+(1 at 31.22, 3 at 31.21); PZ MG/2026/11/98 (116220): two redundant lines (24 x DMSZEKM00240, nothing taken) to be reused
+for another delivery with 7 other lines.
+
+**What Nexo does with a line whose delivery was issued** (SDK 63.0.0.9652, `InsERT.Moria.Logistyka`):
+
+- It does **not** recalculate the issues' cost; it refuses the edit.
+  `WspolneOgraniczeniaEdycjiDokumentow.BlokujPrzyjecieRozchodowane_Pozycje_Cenowe` blocks a price change when the line's
+  delivery is issued (`EgzekutorUtils.CzyRozchodowane(Przyjecie)`) and its cost is not entered by hand
+  (`MetodaWyznaczaniaKosztuPozycji` ≠ `WpisanyRecznie`) [IL], with "Nie można edytować, jeśli przyjęcie pozycji jest już
+  rozchodowane." (`NieMoznaZmienicGdyPozycjaJestRozchodowana`) [res]. Production, 18.12.2026: the `line-price` dry run on
+  PW MG/2026/12/39 (issued on WZ 12/37) got exactly that refusal; the price moved only after the issue was moved to a
+  technical PW with `lot-swap` and back (`paperclipai/data/nexo/stock/pw39-price-fix-20261218`) [bridge].
+- `BlokujPrzyjecieRozchodowane_Pozycje` blocks line edits when the delivery or its returns are issued [IL]; which
+  properties it guards was not found (the registration is not in the IL read), so whether Nexo lets the **quantity** of a
+  partly issued line go down to what was taken is [unverified]: the bridge allows it and Nexo's refusal, if any, comes
+  back in `errors`.
+- Removing a line with issues: `DyspozytorPrzyjec.UsunPrzyjecia` → "Nie można usunąć przyjęcia z rozchodami."
+  (`NieMoznaUsunacPrzyjeciaZRozchodami`) [IL, res]. Below what was issued: "Nie można zmniejszyć ilości poniżej ilości
+  rozchodowanej: {0}." (`NieMoznaZmniejszycPonizejIlosciRozchodowanej`, used by the KPZ and the specification
+  propagation) [res].
+- What is taken: `IDokumentPrzyjmujacy.PodajIloscNierozchodowana(PozycjaDokumentu)` ("Ilość w jednostce bazowej" [doc])
+  → `DyspozycjeHelper.PodajIloscNierozchodowana(pozycja, null)`: Σ over the line's receipts of (`Przychod.Ilosc` − Σ
+  `Rozchody.Ilosc`), dispositions included [IL].
+- `lot-swap` moves an issue to another delivery but does not recalculate document cost fields; the cost of the issue
+  follows the new delivery only after `POST /api/inventory/cost-correction` (KK) over the issue days [bridge].
+
+**What the endpoint does.** One `ExecuteWithLockAsync`: SQL facts and stock → checks → Nexo's copy
+(`PrzyjeciaZewnetrzne().Znajdz`) → its lines, links, KPZ and payments against the SQL read → operations in request order
+(`Ilosc`, `Cena.NettoPrzedRabatem`, `Pozycje.Remove`, `Pozycje.Dodaj(Asortyment, decimal, JednostkaMiaryAsortymentu)`) →
+`Przelicz()` → the copy against the plan → `MoznaZapisac` → the stock read again → (`validateOnly` stops) → `Zapisz()` →
+SQL read-back of the lines, totals, header and stock. Guards:
+
+- `expectedNumber` and `expectedLines` (every line now: `lineId`, `productSymbol`, `quantity`, `priceNet`) required to
+  save; another number or any line missing, extra or different → 409, nothing opened. A `validateOnly` response lists
+  `expectedLines`. Unknown fields at any level → 400.
+- **Not idempotent for `add`.** `expectedLines` guards against a stale view, not against a repeat: an `add` sent again
+  with a fresh `expectedLines` (read after the first save) adds the line a second time. After a 500 or a timeout read
+  `GET /api/documents/{id}` and compare its lines before sending anything again.
+- Refused before Nexo opens anything: not a PZ (PW → `line-price`, FZ → KFZ), cancelled, not PLN, calculated from gross,
+  VAT or the amount to pay not calculated by Nexo (`WyliczVAT`, `WyliczKwoteDoZaplaty` off), booked or being booked
+  (3–5), sent to the accounting office (`DokumentDoKsiegowania.StatusWysylki` 2), with a KPZ, linked with any trade
+  document (`DokumentHandlowy`: FZ, KFZ, FW, KFW…) in any relation (told by entity type), realizing or realized by
+  another document (e.g. ZD), automatic (an FZ's PZ), adding cost to another document or with a document adding cost to
+  its lines (`PozycjaDokumentu.DokumentyZwiekszajaceKoszty`), paid or settled, payments or links unreadable, in Nexo's
+  locked period (`PeriodLock`, both dates when the setting is unreadable). Associations and related documents are listed
+  (`linkedDocuments`), not refused.
+- Per line, against what was taken from its delivery (SQL: `Przyjecie.Partie[].Przychody[].Rozchody`, issues and
+  dispositions, base unit, the larger of that sum and the stock records below; Nexo's own `PodajIloscNierozchodowana` on
+  the copy must not show more): a price change with anything taken, a removal with anything taken, a quantity below what
+  was taken; a line in a line realization; any change of a discounted line (its value is not quantity × price); a change
+  that changes nothing; prices > 2 decimals, ≤ 0 or above 10 000 000; quantities ≤ 0 (removal is `remove`), > 4 decimals
+  or above 10 000 000 (a huge number threw `OverflowException` before); a receipt left without lines.
+- Stock of each changed line before anything is opened (`Przyjecie.Partie`, `Przychody`, `Rozchody`,
+  `Przyjecie.KosztPierwotny`/`KorektyKosztow`, `KosztyDodatkowe`): its own receipts (returns and transfers aside) bring in
+  its quantity in the base unit, its delivery's cost now (the `KosztPrzyjecia` with the highest `Lp`) is its net value
+  for that quantity, no cost was added. Otherwise (a cost correction, a cost added, VAT not deducted) it is changed in
+  Nexo: the read-back could not tell what the save did.
+- New lines: product by `productId` or a unique `productSymbol`; refused when missing, ambiguous, in the recycle bin, a
+  service, or without the unit named (symbol or name; default the base unit); refused when Nexo gives it a discount.
+- Stock going out per product (lowered or removed lines, less lines of the same product raised or added; an added line
+  counts only in the card's base unit): free on the receipt's day and now (`IloscWolna`) and enough left now for
+  quantity reservations (`IloscZarezerwowanaIlosciowo`, which `IloscWolna` does not subtract).
+- On the copy, before any operation: its lines are the ones read, and its links, KPZ, payments and settlements are
+  counted as in SQL (`DokumentPowiazany`, `DokumentyPowiazane`, realization, associations, RW/DS, cost lines, sale
+  pickup, `DokumentZrodlowy`, `DokumentyZwiekszajaceKoszty`, `DokumentyKPZ`, `PlatnosciDokumentow`, `Rozrachunek`);
+  anything made in between refuses.
+- On the copy, after the operations: untouched lines identical (product, quantity, unit, VAT and its rate, price,
+  values), changed and new lines exactly as planned with net value = quantity × price and gross value = net × (1 + VAT
+  rate), each ± 0.005; one new line per `add` and nothing else (e.g. no deposit line); header (number, dates, warehouse,
+  status, supplier, currency, `WyliczVAT`, `WyliczKwoteDoZaplaty`, how Nexo totals it) unchanged; net total = Σ of the
+  lines' net; gross total as Nexo totals the receipt (`Dokument.OperacjePrzeliczaniaDokumentu`): from the lines
+  (`OdPozycji_ID`) = Σ of the lines' gross, per VAT rate (`WStawkach_ID`) = Σ over the rates of round(rate net × (1 +
+  rate), 2), which may differ from the lines' sum by a grosz or more (PZ MG/2026/12/107: 2999.29, lines 2999.30; 249 of
+  1447 multi-line net PZ read on 22.12 total per rate); another or an unreadable method refuses; amount to pay
+  (`KwotaDoZaplaty`) = gross total.
+- Right before `Zapisz()` the stock is read again and the plan made again with what is taken now (an issue entered in
+  Subiekt meanwhile): if it no longer fits, nothing is saved; if it does, the difference is a warning. This read is what
+  the read-back compares with (`stockBefore`).
+- After `Zapisz()`: lines, totals, amount to pay, header and stock read back in SQL. Stock (`stockAfter`): every record
+  of an untouched line as it was; on a changed line every issue, reservation and return as it was, its own receipts
+  bringing in the saved quantity in the warehouses they were in, its cost now the saved net value; a removed line's
+  receipts gone (also looked up by id); a new line received into the receipt's warehouse at its net value. A new issue of
+  another document is a warning. Any other difference → 500 with `notKept` (`saved: true`). `Zapisz()` throwing → 500,
+  `saved` absent. Any exception before `Zapisz()` → 500 with `saved: false`.
+- The response lists every line before (with `taken` and `issues`: document, date, quantity, warehouse cost) and after,
+  the stock before and after (`stockBefore`, `stockAfter`: kind, id, line, lot, receipt, quantity, date, warehouse,
+  issuing document, cost; the shape of `party`'s stock), and, when a line the operations name has issues, the
+  `cost-correction` range they need once moved and repriced. An issuing document in a branch the API key was not granted
+  is shown without its id, number and cost (`documentAccessible: false`), here and in `line-price`.
+
+**Recipe: split a placeholder PZ** (PZ MG/2026/09/82, 3 of 4 issued on RW MG/2026/09/22 on 28.09.2026):
+
+1. `POST /api/warehouse-documents/pz`: a new PZ for the part that was issued (3 x DMSZEKM00434 at 31.21, supplier TOYA,
+   external number of that invoice), dated **on or before the issues** (28.09.2026): `lot-swap` refuses a delivery later
+   than the issue.
+2. `GET /api/inventory/lot-trace?symbol=DMSZEKM00434&warehouse=MG` (or `GET /api/documents/{newId}/line-links`): the new
+   PZ's receipt id (`Przychody.Id`) and the issue id of RW 09/22 (129474).
+3. `POST /api/inventory/lot-swap` `{ issueId: 129474, toReceiptId: <new>, quantity: 3 }`, dry run, then `apply`.
+4. `PUT /api/warehouse-documents/114778/receipt-lines` `{ expectedNumber, expectedLines, operations: [ { op: "change",
+   lineId: 141851, quantity: 1, priceNet: 31.22 } ] }`: `validateOnly` first, then save. Nothing is taken from the line
+   any more, so its price may change and it may go down to 1. Other goods of the same invoice (e.g. a blow gun at 10.15)
+   go in with `{ op: "add", productSymbol, quantity, priceNet }`.
+5. Supplier [DMS] → TOYA: `PUT /api/documents/114778/party` (placeholder supplier, separate PR) or Subiekt.
+6. `POST /api/inventory/cost-correction` `{ warehouse: "MG", dateFrom: "2026-09-28", dateTo: "2026-09-28" }` (range from
+   the response's `costCorrection`), dry run, then `apply`: RW 09/22 takes the real cost (whether PW 09/22, the kit it
+   feeds, follows in the same KK is shown by its dry run).
+7. The FZ from the PZ: `POST /api/documents/purchase-invoice/from-receipts`.
+
+When nothing was issued from the placeholder (PZ 11/98), step 4 alone does it: `remove` the old lines and `add` the
+delivery's lines in one save; the supplier still needs step 5 (a supplier with another NIP is outside `party`).
+
 ## 4. What this branch adds: `PUT /api/documents/{id}/dates`
 
 Why a dedicated endpoint and not `PATCH`: `PATCH` is dynamic, saves whatever part worked, has no `validateOnly`, and
@@ -970,4 +1178,16 @@ Whether Nexo's JPK generator takes exactly `DataWprowadzenia` was not read from 
   whether `IstniejeRachunekOTymSamymNumerzeBlad` (another contractor's number) blocks the save or only warns; whether a
   VATIN on a card that is not an EU taxpayer is refused (the docs say `NIPUE` needs `PodatnikUE`, the validator only
   checks the reverse; the bridge always sets both).
+- `PUT /api/warehouse-documents/{id}/receipt-lines` (3.6) compiled against SDK 63.0.0.9652 but never ran: that EF6
+  translates the line and stock projections (`Cena.NettoPrzedRabatem`, `Cena.RabatWartosc`, `StawkaVat.Stawka`,
+  `Przyjecie.Partie[].Przychody[].Rozchody`, `Przyjecie.KosztPierwotny`/`KorektyKosztow`/`KosztyDodatkowe`,
+  `DokumentyZwiekszajaceKoszty`), that `Pozycje.Remove` and `Pozycje.Dodaj(Asortyment, decimal,
+  JednostkaMiaryAsortymentu)` on a saved PZ's copy save as expected, that Nexo keeps a 2-decimal price exactly, that it
+  allows a quantity change on a partly issued line, whether it adds lines of its own (deposits), and what it does to the
+  stock on a save: whether a changed line's receipt and lot keep their ids (issues point at them), whether its cost is
+  rewritten in `KosztPierwotny` or added as a correction with a higher `Lp` (both pass), and whether a PZ line's gross is
+  net × (1 + rate) and its gross total the lines' sum or the per-rate sum as `OperacjePrzeliczaniaDokumentu` says (PZ
+  totalled per rate: PZ MG/2026/12/107, 2999.29 against 2999.30 on its lines); the copy and read-back checks refuse or
+  report whatever differs. Before the first production write, try it on a copy of the database (the list is in PR
+  #149); then `validateOnly` on PZ 09/82 after the `lot-swap`.
 - Everything marked [unverified] above.
