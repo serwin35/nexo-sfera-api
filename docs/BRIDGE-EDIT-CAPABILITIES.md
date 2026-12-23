@@ -861,6 +861,8 @@ exceed the lowest of: the sum over its lots (`Przyjecie.Partie`) of `IloscWolna(
 warehouse day and with no date (receipts up to the day, issues and reservations of any day, so the days from the
 warehouse date to today are covered), and `IloscDostepna(day, Przyjecie, Magazyn)` at the end of the day and with no
 date (what is left after every movement). Otherwise Nexo would move earlier issues of that delivery to other deliveries.
+Every stock figure is read before the correction's lines are set: Nexo disposes the goods as soon as a line's quantity goes
+down, and `IloscWolna` read after that already lacks what the correction takes out (it would be counted twice).
 
 Money: the expected change is compared with the document's change, the sums of Nexo's VAT table (`Dokument.TabeleVat`:
 `WartoscNetto`, `WartoscVat`, `WartoscBrutto` per rate, what the VAT register takes; `changeSource: "TabeleVat"`). The
