@@ -542,32 +542,4 @@ public sealed class KsefInboxLinkRulesTests
 
         Assert.Equal(enabled, Rules.Enabled(configuration));
     }
-
-    [Fact]
-    public void TheTemplateShipsTheFlagOff()
-    {
-        var template = Path.Combine(SourceRoot(), "appsettings.template.json");
-        using var json = JsonDocument.Parse(File.ReadAllText(template));
-
-        Assert.False(json.RootElement.GetProperty("Ksef").GetProperty("InboxLinkEnabled").GetBoolean());
-    }
-
-    private static string SourceRoot()
-    {
-        var configured = Environment.GetEnvironmentVariable("NEXO_SOURCE_ROOT");
-        if (!string.IsNullOrWhiteSpace(configured))
-        {
-            return configured;
-        }
-
-        for (var current = new DirectoryInfo(AppContext.BaseDirectory); current is not null; current = current.Parent)
-        {
-            if (File.Exists(Path.Combine(current.FullName, "src", "NexoSferaApi.csproj")))
-            {
-                return Path.Combine(current.FullName, "src");
-            }
-        }
-
-        throw new DirectoryNotFoundException("src/NexoSferaApi.csproj not found above the test binaries; set NEXO_SOURCE_ROOT.");
-    }
 }

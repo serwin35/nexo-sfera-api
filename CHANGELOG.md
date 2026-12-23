@@ -36,6 +36,78 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `add` is not idempotent: sent again with a fresh `expectedLines` it adds the line twice.
 - `line-price` and `receipt-lines`: an issuing document in a branch the API key was not granted is shown without its
   id, number and the issue's cost (`documentAccessible: false`).
+### Added (2026-12-22) - PZ supplier from the own company's card
+- `PUT /api/documents/{id}/party` with `role: supplier` on a PZ now also moves the supplier from the own company's card
+  (a placeholder used until the purchase invoice arrives) to the real supplier, a card of another taxpayer. The own
+  company is read from Nexo on every request (`PodmiotMojaFirma` cards, or a card with their NIP); no id or NIP is in
+  the code. The answer says which rule applied (`changeKind`: `same-taxpayer` or `supplier-from-own-company`), and
+  `GET /api/documents/capabilities` lists `documentPartyFromOwnCompany: { PZ: [supplier] }`. No new request field.
+- Refused (400) on top of every existing refusal (linked FZ, KPZ, period lock, settlement, `MoznaZapisac`, ...): a target
+  that is an own company card, carries the own company's NIP, or has no valid NIP (Polish check digit or EU VAT); an own
+  company without a valid NIP; a PZ with a separate seller (`NabywcaSprzedawca`); a seller that would not follow the
+  supplier, a buyer or recipient that would move; a PZ that does not print the own company's NIP, or printed data Nexo
+  would not take from the target. The printed NIP is read back after the save (500 `notKept`).
+- Every PZ party change (both rules) reads the lots of its lines, their receipts and every issue or reservation taken
+  from them before (`stockBefore`) and after the save (`stockAfter`); an issuing document in a branch the API key was
+  not granted is shown without its id, number and cost (`documentAccessible: false`), there and in `notKept`, as
+  `line-links` does. A lot, receipt or issue gone or changed, and a new record the save may have made, is 500 `notKept`;
+  an issue or reservation another document took meanwhile is a warning. The stock is read again right before the save,
+  and stock that cannot be read refuses.
+- A retry on a PZ that already names the card also checks the printed NIP (500 `notKept` when it is not the new
+  supplier's), and returns the stock as it is now (`stockAfter`) with a warning that it was not compared.
+- The change is one way: the endpoint moves the supplier neither back to the own company nor on to another taxpayer. The
+  answer says so (`warnings`, `notKept`); a wrong supplier is corrected by hand in Subiekt.
+- `linkedDocuments` and the refusal text of `PUT {id}/party` give a linked document in a branch the API key was not
+  granted without its id and number (`accessible: false`), as `line-links` does. `id` can now be null there.
+- Documents that add cost to a line (`PozycjaDokumentu.DokumentyZwiekszajaceKoszty`, e.g. a carrier's invoice on a PZ
+  line; relation `cost-added-by`) refuse a party change, and also `cancel` and `DELETE`, which share the link readers.
+- Not included: PW (no supplier role, no purchase invoice realizes it) and the net price of a PZ line (follow-up).
+### Changed (2026-12-22) - configuration split: settings in the repository, secrets on the host
+- `src/appsettings.json` is tracked and ships with every build. It holds every setting that is not a secret:
+  logging at `Information` (`Microsoft.AspNetCore` at `Warning`), Kestrel `http://0.0.0.0:5000`,
+  `Ksef:InboxLinkEnabled` and `Inventory:LotSwapEnabled` on, `Inventory:LotSwapDatabases` = `Nexo_DMservice`. The
+  switches that open something to every API key ship off: `Diagnostics:*`, `Settings:ConnectionWriteEnabled`,
+  `Swagger:Enabled`, `DocumentRemoval:Enabled`; the owner turns one on deliberately with an environment variable of the
+  service (they are on on the production host today). `src/appsettings.template.json` is gone.
+- New host-only `appsettings.Secrets.json` next to `appsettings.json`: the `Sfera` section and `ApiKeys`, nothing else.
+  Git-ignored, never in a publish output or release (csproj `CopyToPublishDirectory="Never"`), shape in
+  `src/appsettings.Secrets.template.json`. Loaded after `appsettings.json` and `appsettings.{Environment}.json`;
+  environment variables and the command line still override it. The SDK sync before the host reads it too.
+- The bridge does not start without that file or without `Sfera:Server`, `Sfera:Database`, an active `ApiKeys:Keys`
+  entry (and `Sfera:SqlLogin`/`SqlPassword` without Windows authentication). The critical log line names the file's path
+  and the missing keys, never a value. Exit code 1. Development is no exception, so a host left on it cannot run with no
+  key and its old switches on; local work without secrets opts in with `AllowStartWithoutSecrets=true`.
+- A switch that is neither `true` nor `false` (`Swagger__Enabled=1`) stops the start with the name of the key instead of a
+  stack trace. The startup log warns when the bridge runs as Development and when `appsettings.Secrets.json` holds
+  sections other than `Sfera` and `ApiKeys`.
+- `API_KEY` replaces the first entry of `ApiKeys:Keys` and is never an admin, also when that entry has `IsAdmin`.
+- `scripts/migrate-config.ps1` (also in the release package) moves the secrets of an existing host: effective
+  configuration in the bridge's own order, UTF-8, backup and secrets file closed to ordinary users, names of the keys that
+  will differ after the deploy, `-WhatIf`.
+- `appsettings.Development.json` turns `Inventory:LotSwapEnabled` off as well.
+- `appsettings.Development.json` is for local development only and never published; production runs as `Production`.
+  One-time steps on the host: README "Wdrożenie na hoście".
+- `GET /api/settings/info` adds `configuration`: environment, the configuration files in use (in load order), every
+  feature switch (`HostSettings.FeatureFlags`) as a boolean, `Inventory:LotSwapDatabases`, the log levels. No secret,
+  no connection string, no path. The startup log prints the same summary (`Configuration: {...}`) and warns when an
+  `appsettings.{Environment}.json` overrides the repository's file outside Development.
+- `PUT /api/settings/connection` needs, besides `Settings:ConnectionWriteEnabled` (404), a bridge-admin key: new
+  `ApiKeys:Keys[].IsAdmin` (default `false`), claim `NexoAdmin`, policy `AdminApiKey`, enforced by `[AdminKey]` after the
+  switch so a disabled endpoint still answers 404; other keys get 403. `useWindowsAuth: false` without `sqlPassword` is
+  400. It writes the `Sfera` section of
+  `appsettings.Secrets.json` in every environment, keeping its other keys, the API keys and the spelling of existing
+  keys, and swaps the file in atomically. It no longer depends on `Development`, never writes `appsettings.json`, no
+  longer drops `DefaultWarehouse`/`DefaultBranch`/SDK keys, and no longer echoes passwords back as
+  `environmentVariables` (field removed). `requiresRestart` is now `true`: the connection pool keeps the settings it
+  started with, so a reconnect alone did not apply a change.
+- `scripts/build-release.ps1` ships the repository's `appsettings.json` instead of copying the template over it, and
+  refuses an output folder that holds `appsettings.Secrets.json` (a running installation). `scripts/configure.ps1`
+  writes `src/appsettings.Secrets.json` (Sfera + ApiKeys only) and asks before replacing it.
+- Tests: `HostSettingsTests` (portable): layer order with the real host builder, the startup refusal, the summary
+  without secrets, the secrets-file write, and the repository's files (no secrets, pinned production switches, template
+  placeholders, publish exclusion, `.gitignore`). `ApiSecurityTests`: the publish output (risky switches off), every
+  `[ConfigurationFlag]` in the summary, `GET /api/settings/info`, the admin key and the SQL password on the connection
+  write.
 
 ### Security (2026-12-22) - no exception text in responses (COD-3133)
 - A technical error no longer sends the text of its exception (SQL, paths, connection details) or its stack trace to the

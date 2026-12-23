@@ -513,6 +513,14 @@ public class DocumentCapabilitiesDto
     public IReadOnlyList<string> DocumentPartyFields { get; set; } = Array.Empty<string>();
 
     /// <summary>
+    /// Document symbols and the party roles <c>PUT /api/documents/{id}/party</c> also moves from the own company's card (a
+    /// placeholder: Nexo's <c>PodmiotMojaFirma</c>, or a card with its NIP) to a card of another taxpayer, e.g.
+    /// <c>PZ: [supplier]</c>. A bridge without the entry moves a role only between cards with the same NIP.
+    /// </summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<string>> DocumentPartyFromOwnCompany { get; set; } =
+        new Dictionary<string, IReadOnlyList<string>>();
+
+    /// <summary>
     /// The document symbols <c>POST /api/documents/{id}/cancel</c> (<c>cancel</c>) and <c>DELETE /api/documents/{id}</c>
     /// (<c>delete</c>) take, e.g. <c>cancel: [FZ, PZ, WZ]</c>. Absent while the bridge has them off
     /// (<c>DocumentRemoval:Enabled</c> not true): then both answer 404, as on a bridge without them.

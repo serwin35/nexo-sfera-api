@@ -1,11 +1,12 @@
 # Nexo Sfera API Configuration Script
-# This script helps configure the API connection settings
+# Writes the host-only secrets file: the Sfera connection and the API keys (appsettings.Secrets.json).
+# Every other setting (port, logging, feature switches) lives in src/appsettings.json in the repository.
 
 param(
     [switch]$UseEnvFile,
     [switch]$Interactive,
     [switch]$Test,
-    [string]$ConfigPath = "src\appsettings.json"
+    [string]$ConfigPath = "src\appsettings.Secrets.json"
 )
 
 $ErrorActionPreference = "Stop"
@@ -28,7 +29,6 @@ $defaults = @{
     UseWindowsAuth = "true"
     Product = "Subiekt"
     NexoLogin = "Szef"
-    Port = "5000"
 }
 
 function Read-ConfigValue {
@@ -120,7 +120,6 @@ if ($Interactive) {
 
     Write-Host ""
     Write-Host "--- API Settings ---" -ForegroundColor Cyan
-    $port = Read-ConfigValue -Prompt "API Port" -Default $defaults.Port
     $apiKey = Read-ConfigValue -Prompt "API Key (leave empty to generate)" -Default ""
 
     if ([string]::IsNullOrWhiteSpace($apiKey)) {
@@ -142,23 +141,16 @@ if ($Interactive) {
         }
     }
 
-    # Create configuration
+    # The whole file is rewritten: other Sfera keys (DefaultWarehouse, NexoInstallPath...) and other API keys are lost.
+    if (Test-Path $configFullPath) {
+        $overwrite = Read-Host "$configFullPath exists and will be replaced (other Sfera keys and API keys are lost). Continue? (y/n)"
+        if ($overwrite -ne "y") {
+            exit 1
+        }
+    }
+
+    # Create configuration: secrets only (appsettings.json in the repository holds the rest)
     $config = @{
-        Logging = @{
-            LogLevel = @{
-                Default = "Information"
-                "Microsoft.AspNetCore" = "Warning"
-                NexoSferaApi = "Information"
-            }
-        }
-        AllowedHosts = "*"
-        Kestrel = @{
-            Endpoints = @{
-                Http = @{
-                    Url = "http://0.0.0.0:$port"
-                }
-            }
-        }
         Sfera = @{
             Server = $server
             Database = $database
@@ -193,7 +185,6 @@ if ($Interactive) {
     Write-Host "  Auth:       $(if($useWindowsAuth){'Windows'}else{'SQL'})"
     Write-Host "  Product:    $product"
     Write-Host "  Operator:   $nexoLogin"
-    Write-Host "  API Port:   $port"
     Write-Host "  API Key:    $apiKey"
 }
 elseif ($UseEnvFile) {
@@ -235,7 +226,7 @@ else {
     Write-Host "  .\configure.ps1 -Interactive -Test # With SQL connection test"
     Write-Host "  .\configure.ps1 -UseEnvFile       # Generate .env template file"
     Write-Host ""
-    Write-Host "Environment Variables (alternative to appsettings.json):" -ForegroundColor Yellow
+    Write-Host "Environment Variables (alternative to appsettings.Secrets.json):" -ForegroundColor Yellow
     Write-Host "  SFERA_SERVER          - SQL Server instance"
     Write-Host "  SFERA_DATABASE        - Database name"
     Write-Host "  SFERA_USE_WINDOWS_AUTH - true/false"

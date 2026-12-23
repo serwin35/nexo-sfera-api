@@ -52,7 +52,35 @@ Rozwijane przez **[DMservice](https://dmservice.pl)** | 📧 mateusz.serwinowski
 
 ## 🔧 Konfiguracja
 
-Skopiuj `src/appsettings.template.json` do `src/appsettings.json` i uzupełnij:
+Konfiguracja ma trzy warstwy; każda następna nadpisuje poprzednie:
+
+| Warstwa | Co trzyma | Gdzie żyje |
+|---------|-----------|------------|
+| `src/appsettings.json` | Wszystko, co nie jest sekretem: logowanie, port (`Kestrel`), przełączniki endpointów (`Diagnostics`, `Settings`, `Swagger`, `DocumentRemoval`, `Ksef`, `Inventory`). Stan w repo = stan produkcji, z wyjątkiem przełączników ryzyka (niżej). | Repo; jest w każdym buildzie i każdej paczce. Zmiana = PR. |
+| `appsettings.Secrets.json` | Tylko sekcje `Sfera` (połączenie, operator Nexo, ustawienia SDK) i `ApiKeys`. Kształt: `src/appsettings.Secrets.template.json`. | Tylko na hoście, obok `appsettings.json` (folder usługi). Ignorowany przez git, nigdy w paczce, deploy go nie nadpisuje. |
+| zmienne środowiskowe, wiersz poleceń | Nadpisują wszystko: `SFERA_*`, `API_KEY`, `API_PORT`, `Sekcja__Klucz`. | Usługa (NSSM `AppEnvironmentExtra`) albo sesja. |
+
+**Przełączniki ryzyka są w repo wyłączone**: `Settings:ConnectionWriteEnabled`, `Swagger:Enabled`,
+`DocumentRemoval:Enabled` (i `Diagnostics:*`). Każdy z nich otwiera coś dla każdego ważnego klucza API, więc właściciel
+włącza go świadomie na hoście, zmienną środowiskową usługi (`Settings__ConnectionWriteEnabled=true`, `Swagger__Enabled=true`,
+`DocumentRemoval__Enabled=true` w NSSM `AppEnvironmentExtra`); `GET /api/settings/info` pokazuje skuteczny stan. Zapis
+połączenia wymaga dodatkowo klucza administratora (`"IsAdmin": true` przy kluczu w `ApiKeys:Keys`; domyślnie `false`).
+
+`appsettings.Development.json` (wyłącza wszystkie przełączniki) jest tylko do lokalnego developmentu
+(`ASPNETCORE_ENVIRONMENT=Development`), nie trafia do publish ani paczki. Produkcja działa jako `Production`, więc
+żaden `appsettings.{Środowisko}.json` jej nie nadpisuje; gdyby taki plik leżał na hoście, log startu ostrzega.
+
+Most bez `appsettings.Secrets.json` albo bez `Sfera:Server`, `Sfera:Database`, aktywnego klucza w `ApiKeys:Keys` (i
+`Sfera:SqlLogin`/`SqlPassword` przy `UseWindowsAuth: false`) nie startuje, także jako `Development`: log podaje ścieżkę
+pliku i nazwy brakujących kluczy, nigdy wartości. Lokalnie można świadomie wystartować bez sekretów:
+`ASPNETCORE_ENVIRONMENT=Development` i `AllowStartWithoutSecrets=true` (każdy klucz API dostanie wtedy 401). Przełącznik z
+wartością inną niż `true`/`false` (np. `Swagger__Enabled=1`) też zatrzymuje start, z nazwą klucza w logu. Log ostrzega, gdy
+most działa jako `Development` i gdy `appsettings.Secrets.json` ma sekcje inne niż `Sfera` i `ApiKeys`.
+
+Skuteczną konfigurację (środowisko, pliki w użyciu, przełączniki, listy, poziomy logów; bez sekretów) pokazuje
+`GET /api/settings/info` (pole `configuration`, wymaga klucza API) i ta sama linia `Configuration: {...}` w logu startu.
+
+Sekcja `Sfera` w `appsettings.Secrets.json`:
 
 ```json
 {
@@ -84,9 +112,12 @@ Skopiuj `src/appsettings.template.json` do `src/appsettings.json` i uzupełnij:
 
 Kolejność źródeł DLL-i SDK przy starcie: **deployment nexo na maszynie klienta** (zawsze zgodny z wersją bazy) → instalacja w Program Files → zip z `SdkFallbackUrl`.
 
-Wszystkie parametry można nadpisać zmiennymi środowiskowymi `SFERA_*` (np. `SFERA_SERVER`, `SFERA_NEXO_LOGIN`); klucz API — `API_KEY`, port — `API_PORT`.
+Wszystkie parametry można nadpisać zmiennymi środowiskowymi `SFERA_*` (np. `SFERA_SERVER`, `SFERA_NEXO_LOGIN`); klucz API — `API_KEY` (zastępuje pierwszy klucz z listy i nigdy nie jest administratorem), port — `API_PORT`.
 
-> ⚠️ **Nie commituj `appsettings.json` z realnymi danymi.** Używaj zmiennych środowiskowych w produkcji.
+> ⚠️ **Sekrety tylko w `appsettings.Secrets.json`.** `src/appsettings.json` jest w repo: żadnych haseł, kluczy ani
+> nazw serwerów. Checkout z lokalnym `src/appsettings.json` sprzed tej zmiany: przed `git pull` przenieś z niego
+> `Sfera` i `ApiKeys` do `src/appsettings.Secrets.json` (i zrób kopię) — git bez pytania nadpisze ignorowany dotąd plik
+> wersją z repo.
 
 ## 🚀 Build i uruchomienie
 
@@ -100,8 +131,8 @@ Wszystkie parametry można nadpisać zmiennymi środowiskowymi `SFERA_*` (np. `S
 .\scripts\setup-sdk.ps1
 #    własne źródło: .\scripts\setup-sdk.ps1 -SdkSourcePath "C:\Program Files (x86)\InsERT\nexo"
 
-# 2. Konfiguracja
-copy src\appsettings.template.json src\appsettings.json   # i uzupełnij dane
+# 2. Sekrety (połączenie Sfera, klucze API); reszta jest w src\appsettings.json z repo
+copy src\appsettings.Secrets.template.json src\appsettings.Secrets.json   # i uzupełnij dane
 ```
 
 ### Build i start
@@ -112,8 +143,8 @@ dotnet run --project src\NexoSferaApi.csproj  # build + start
 ```
 
 - API: `http://localhost:5000` (port: env `API_PORT` albo `Kestrel:Endpoints:Http:Url`)
-- Swagger UI i specyfikacja OpenAPI są domyślnie wyłączone. Aby je udostępnić,
-  ustaw `Swagger:Enabled=true`; żądania nadal wymagają klucza API.
+- Swagger UI i specyfikacja OpenAPI działają tylko przy `Swagger:Enabled=true` (w repo wyłączone; na hoście zmienna
+  `Swagger__Enabled=true`); żądania nadal wymagają klucza API.
 
 ### Release / publish
 
@@ -124,6 +155,88 @@ dotnet publish src\NexoSferaApi.csproj -c Release -o publish
 .\scripts\build-release.ps1
 ```
 
+Paczka zawiera `appsettings.json` z repo i `appsettings.Secrets.template.json`; nigdy `appsettings.Secrets.json` ani
+`appsettings.Development.json` (csproj, `build-release.ps1`). `build-release.ps1` odmawia budowania do folderu, w którym
+leży `appsettings.Secrets.json` (folder działającej usługi).
+
+### Wdrożenie na hoście
+
+Most działa jako usługa NSSM uruchamiająca `NexoSferaApi.exe`; konfigurację czyta z folderu usługi (`AppDirectory`).
+Zwykły deploy: zatrzymaj usługę, skopiuj paczkę na folder usługi bez `appsettings.Secrets.json`, uruchom, sprawdź:
+
+```powershell
+nssm stop <usługa>
+robocopy dist <folder-usługi> /E /XF appsettings.Secrets.json
+nssm start <usługa>
+```
+
+**Jednorazowo, przy pierwszym wdrożeniu tej wersji** (dotąd most działał jako `Development` z ręcznie edytowanymi
+`appsettings.json` + `appsettings.Development.json`). Kolejność ma znaczenie: sekrety najpierw, deploy na końcu. Sekrety
+przenosi `migrate-config.ps1` z paczki (w repo `scripts\`): liczy skuteczną konfigurację usługi tak jak most (oba pliki,
+zmienne maszyny i usługi), robi kopię, zapisuje `appsettings.Secrets.json` i wypisuje nazwy kluczy, które po deployu będą
+inne. Wartości nie pokazuje. Uruchamiaj w Windows PowerShell 5.1 jako administrator, z rozpakowanej paczki (nie z folderu
+usługi).
+
+```powershell
+# 0. Nazwa usługi i jej folder
+Get-ChildItem HKLM:\SYSTEM\CurrentControlSet\Services |
+    Where-Object { (Get-ItemProperty "$($_.PSPath)\Parameters" -ErrorAction SilentlyContinue).Application -like '*NexoSferaApi.exe' } |
+    Select-Object -ExpandProperty PSChildName
+$svc = '<nazwa usługi z wyniku wyżej>'
+nssm get $svc AppDirectory
+$dir = '<AppDirectory z wyniku wyżej>'
+cd <folder-paczki>
+
+# 1. Próba: nic nie zapisuje, wypisuje klucze, które się zmienią (changed), znikną (lost) albo dojdą (added)
+powershell -ExecutionPolicy Bypass -File .\migrate-config.ps1 -ServiceName $svc -WhatIf
+#    O każdym kluczu z listy zdecyduj: zostaje nowa wartość z repo albo trzymasz starą zmienną usługi (Sekcja__Klucz=wartość).
+#    Przełączniki ryzyka są w repo wyłączone, dziś na hoście włączone; zostawia je włączone tylko decyzja właściciela.
+#    Powtórz próbę z wybranymi zmiennymi, aż na liście zostanie tylko to, co ma się zmienić, np.:
+powershell -ExecutionPolicy Bypass -File .\migrate-config.ps1 -ServiceName $svc -NewEnvironment "DocumentRemoval__Enabled=true" -WhatIf
+
+# 2. Właściwe uruchomienie: to samo polecenie bez -WhatIf. Kopia trafia do %ProgramData%\NexoSferaApi-config-backup-<data>-<id>
+#    (tylko administratorzy i SYSTEM). Inne miejsce: -BackupRoot z istniejącym folderem administratorów, w którym inne konta
+#    nie mają prawa usuwania ani zmiany uprawnień; w innym razie skrypt odmówi.
+#    Sekrety trafiają do $dir\appsettings.Secrets.json (dostęp: administratorzy, SYSTEM i konto usługi).
+powershell -ExecutionPolicy Bypass -File .\migrate-config.ps1 -ServiceName $svc   # plus -NewEnvironment z kroku 1
+
+# 3. Zatrzymaj usługę i ustaw środowisko. AppEnvironmentExtra zastępuje całą listę: podaj też zmienne z kroku 1 i te, które
+#    skrypt kazał powtórzyć (NAZWA=wartość, oddzielone spacją).
+nssm stop $svc
+nssm set $svc AppEnvironmentExtra ASPNETCORE_ENVIRONMENT=Production   # plus zmienne z kroku 1
+
+# 4. Plik Development tylko dla lokalnego developmentu: z hosta usuń (kopia jest z kroku 2)
+Remove-Item "$dir\appsettings.Development.json"
+
+# 5. Deploy nowej wersji; appsettings.json z repo zastępuje hostowy
+robocopy . $dir /E /XF appsettings.Secrets.json
+nssm start $svc
+```
+
+`Settings__ConnectionWriteEnabled=true` działa tylko z kluczem, który ma `"IsAdmin": true` w `appsettings.Secrets.json`.
+Skrypt nie widzi ustawień z `AppParameters` usługi (ostrzega) ani zmiennych użytkownika konta usługi.
+
+6. Sprawdzenie:
+   - log startu: `Configuration: {"Environment":"Production","Files":["appsettings.json","appsettings.Secrets.json"],…}`
+     i brak ostrzeżeń o konfiguracji;
+   - `Invoke-RestMethod http://localhost:5000/api/settings/info -Headers @{ Authorization = "Bearer <klucz>" } | ConvertTo-Json -Depth 6`:
+     `configuration.environment = Production`, `secretsFileFound = true`, `flags` jak w `src/appsettings.json` plus
+     przełączniki włączone w kroku 3,
+     `lists."Inventory:LotSwapDatabases" = ["Nexo_DMservice"]`, `logLevels`;
+   - `GET /api/health/sfera` połączona, WolfFire synchronizuje.
+7. Kopię z kroku 2 usuń po kilku dniach poprawnej pracy (zawiera sekrety).
+
+Gdy usługa działa z checkoutu repo (`AppDirectory` w `src` albo `src\bin\…`), kroki 1–2 zrób przed `git pull`: git
+nadpisze ignorowany dotąd `src\appsettings.json` wersją z repo. Skrypt uruchom z osobnego checkoutu nowej wersji
+(`git fetch`, `git worktree add ..\bridge-new origin/main`, potem `..\bridge-new\scripts\migrate-config.ps1`).
+`appsettings.Secrets.json` ma leżeć w `src` (build kopiuje go do `bin`), a zamiast usuwać
+`src\appsettings.Development.json` przywróć wersję z repo (`git checkout -- src/appsettings.Development.json`) — w
+`Production` i tak nie jest wczytywany.
+
+Wycofanie: `nssm stop`, przywróć poprzednie pliki usługi i oba pliki z kopii z kroku 2, `nssm set $svc
+AppEnvironmentExtra ASPNETCORE_ENVIRONMENT=Development` (plus pozostałe zmienne usługi), `nssm start` (stara wersja nie
+czyta `appsettings.Secrets.json`).
+
 ### Przydatne warianty
 
 ```powershell
@@ -132,16 +245,17 @@ dotnet build src\NexoSferaApi.csproj -p:NexoSdkPath="C:\Program Files (x86)\InsE
 
 # Tryb Development nie włącza diagnostyki automatycznie. Aby udostępnić endpointy debug/* i diagnostics,
 # jawnie ustaw Diagnostics:Enabled=true; endpointy zmieniające stan wymagają też Diagnostics:WriteEnabled=true.
+# Bez src\appsettings.Secrets.json dodaj $env:AllowStartWithoutSecrets="true".
 $env:ASPNETCORE_ENVIRONMENT="Development"; dotnet run --project src\NexoSferaApi.csproj
 ```
 
 ### Build w CI (GitHub Actions)
 
-`appsettings.json` **nie jest potrzebny do builda** — konfiguracja jest wyłącznie runtime'owa (env vars `SFERA_*`, `API_KEY`, `ApiKeys__Keys__0__Key`… albo `appsettings.Production.json` obok exe). Workflow `.github/workflows/build.yml` uruchamia build, testy i lokalny publish na `windows-latest`, pobierając SDK z prywatnego zipa przez sekrety `NEXO_SDK_ZIP_URL` i `NEXO_SDK_ZIP_TOKEN`. Nie publikuje artefaktu z bibliotekami SDK. Runner self-hosted i workflow release zostały usunięte. Szczegóły: `docs/CI-CD-SETUP.md`.
+Sekrety **nie są potrzebne do builda** — `appsettings.Secrets.json` jest wyłącznie runtime'owy (albo env vars `SFERA_*`, `API_KEY`, `ApiKeys__Keys__0__Key`…). Workflow `.github/workflows/build.yml` uruchamia build, testy i lokalny publish na `windows-latest`, pobierając SDK z prywatnego zipa przez sekrety `NEXO_SDK_ZIP_URL` i `NEXO_SDK_ZIP_TOKEN`. Nie publikuje artefaktu z bibliotekami SDK. Runner self-hosted i workflow release zostały usunięte. Szczegóły: `docs/CI-CD-SETUP.md`.
 
 ## 🔐 Autentykacja
 
-Każde żądanie API wymaga klucza API poza anonimowym `GET /api/health`. Swagger i przekierowanie `/` są domyślnie ukryte; po jawnym włączeniu `Swagger:Enabled` również wymagają klucza API. Diagnostyka jest domyślnie wyłączona przez `Diagnostics:Enabled`; endpointy diagnostyczne zmieniające stan wymagają dodatkowo `Diagnostics:WriteEnabled`. Zapis konfiguracji połączenia wymaga `Settings:ConnectionWriteEnabled`. Unieważnianie i usuwanie dokumentów (`POST /api/documents/{id}/cancel`, `DELETE /api/documents/{id}`) wymaga `DocumentRemoval:Enabled`; dziennik audytu tych operacji trafia do `DocumentRemoval:AuditLog` (domyślnie `%ProgramData%\NexoSferaApi\audit\document-removal.jsonl`).
+Każde żądanie API wymaga klucza API poza anonimowym `GET /api/health`. Swagger i przekierowanie `/` są ukryte, dopóki `Swagger:Enabled` nie jest `true`; po włączeniu również wymagają klucza API. Przełącznik bez wartości oznacza „wyłączone”; repo wyłącza przełączniki ryzyka, host włącza je zmienną usługi, a skuteczny stan pokazuje `GET /api/settings/info`. Diagnostyka jest domyślnie wyłączona przez `Diagnostics:Enabled`; endpointy diagnostyczne zmieniające stan wymagają dodatkowo `Diagnostics:WriteEnabled`. Zapis konfiguracji połączenia (`PUT /api/settings/connection`) wymaga `Settings:ConnectionWriteEnabled` (inaczej 404) i klucza administratora, `"IsAdmin": true` przy kluczu w `ApiKeys:Keys` (inaczej 403); przy `useWindowsAuth: false` wymaga `sqlLogin` i `sqlPassword`. Zapisuje sekcję `Sfera` w `appsettings.Secrets.json` (nigdy w `appsettings.json`), działa po restarcie usługi. Unieważnianie i usuwanie dokumentów (`POST /api/documents/{id}/cancel`, `DELETE /api/documents/{id}`) wymaga `DocumentRemoval:Enabled`; dziennik audytu tych operacji trafia do `DocumentRemoval:AuditLog` (domyślnie `%ProgramData%\NexoSferaApi\audit\document-removal.jsonl`).
 
 Obsługiwane formy klucza API (w kolejności preferencji):
 
@@ -1210,6 +1324,33 @@ pozostałe pola zależne od kartoteki.
 Na FZ kontrahentem jest **sprzedawca** (`seller`). „Dostawca” na FZ to w nexo osobny „inny dostawca”; most go nie zmienia
 i odmawia `supplier` na FZ.
 
+**Wyjątek: PZ wprowadzona na własną firmę.** PZ przyjęta przed fakturą zakupu bywa zapisana z dostawcą „zaślepką”:
+kartoteką własnej firmy (w nexo `PodmiotMojaFirma`, albo kartoteka z tym samym NIP). Wtedy `role: supplier` na PZ
+przenosi dostawcę na kartotekę prawdziwego dostawcy, czyli **innego podatnika** (`changeKind: supplier-from-own-company`
+w odpowiedzi, `documentPartyFromOwnCompany` w `capabilities`). Własną firmę most czyta z nexo; nie ma w kodzie żadnego
+id ani NIP. Na takiej PZ nexo czyta sprzedawcę i dostawcę z `Podmiot`, a nabywcę i odbiorcę z `MojaFirma`
+(odczyt PZ MG/2026/12/79): sprzedawca przechodzi razem z dostawcą, nabywca i odbiorca zostają własną firmą.
+Dodatkowe odmowy `400`:
+
+- kartoteka docelowa to kartoteka własnej firmy, ma NIP własnej firmy, nie ma NIP albo NIP jest niepoprawny (NIP z cyfrą
+  kontrolną albo numer VAT UE);
+- własna firma nie ma poprawnego NIP;
+- PZ ma osobnego sprzedawcę (`NabywcaSprzedawca`), który nie poszedłby za dostawcą; nexo nie przeniósłby sprzedawcy albo
+  ruszyłby nabywcę lub odbiorcę;
+- PZ nie drukuje NIP własnej firmy albo nexo nie wydrukowałby danych i NIP nowej kartoteki.
+
+Wszystkie pozostałe odmowy zostają: FZ powiązana z PZ, KPZ, zablokowany okres, rozrachunek, `MoznaZapisac` nexo itd.
+Wymagane są dalej `expectedContractorId` (kartoteka własnej firmy, którą PZ wskazuje teraz) i `expectedNumber`.
+Partie i stany się nie zmieniają: dla każdej PZ (także przy zmianie między kartotekami tego samego NIP) most czyta partie
+jej pozycji, przychody i wszystkie rozchody z nich (np. WZ, które już wydały towar) przed zmianą (`stockBefore`) i po
+zapisie (`stockAfter`). Rekord, który zniknął albo się zmienił, i nowy, który mógł powstać przy zapisie, to `500`
+z `notKept`. Rozchód lub rezerwacja, które w międzyczasie zrobił inny dokument (np. WZ w Subiekcie), to tylko ostrzeżenie
+w `warnings`. Zmiana ceny pozycji PZ to osobna luka, tego endpoint nie robi.
+
+**Tej zmiany most nie cofa.** Po zapisie dostawcą jest prawdziwa firma, więc działa znowu reguła „ten sam NIP”: most
+odmówi powrotu na kartotekę własnej firmy i przejścia na innego podatnika. Zły dostawca → popraw PZ ręcznie w Subiekcie.
+Most pisze o tym w `warnings` (także przy `validateOnly`) i w `notKept`.
+
 ```bash
 curl -X PUT http://localhost:5000/api/documents/120001/party \
   -H "Content-Type: application/json" \
@@ -1230,9 +1371,13 @@ curl -X PUT http://localhost:5000/api/documents/120001/party \
   - dokument w księgowaniu lub zaksięgowany (`StatusKsiegowy` 3–5);
   - którakolwiek data dokumentu w okresie zablokowanym w nexo;
   - korekty, dokumenty powiązane w którąkolwiek stronę (lista w `linkedDocuments`, np. WZ do FS przez
-    `DokumentPowiazany`), także gdy powiązań nie da się odczytać;
+    `DokumentPowiazany`, albo faktura kosztowa doliczona do pozycji PZ: `cost-added-by`), także gdy powiązań nie da się
+    odczytać. Dokument z oddziału, którego klucz nie ma, jest na liście i w tekście odmowy bez id i numeru
+    (`accessible: false`);
   - kartoteka docelowa nieistniejąca, nieaktywna (nexo sam jej nie przyjmie), nieokreślona albo jednorazowa;
-  - inny NIP kartoteki docelowej niż obecnej, brak NIP którejś z nich, pusta rola;
+  - inny NIP kartoteki docelowej niż obecnej, brak NIP którejś z nich, pusta rola (poza wyjątkiem PZ na własnej firmie,
+    patrz wyżej);
+  - przy PZ: partii, przychodów albo rozchodów z jej partii nie da się odczytać;
   - każda odmowa nexo.
 - Nexo przy zmianie kontrahenta może zmienić także inne rzeczy. Odmowa `400`, gdy:
   - zmieniłby wartości, walutę, kursy, sposób liczenia, transakcję, poziom cen, flagi VAT, wyliczanie VAT, przyczynę
@@ -1253,16 +1398,23 @@ curl -X PUT http://localhost:5000/api/documents/120001/party \
   - `before`/`after`: każda rola z kartoteką i polem źródłowym;
   - `mainPartyBefore`/`mainPartyAfter`: dane kontrahenta drukowane na dokumencie (nazwa, NIP, adres); przy
     `validateOnly` `mainPartyAfter` pokazuje, co wydrukowałby nexo;
+  - `changeKind`: `same-taxpayer` albo `supplier-from-own-company`;
   - `followedRoles`, `settlements` (kontrahent i rachunek spłaty rozrachunku przed i po), `nexoMessages`, `warnings`;
+  - `stockBefore`/`stockAfter` (tylko PZ): partie, przychody, rozchody i rezerwacje z partii PZ, z dokumentem, który wydał;
+    dokument wydania z oddziału, którego klucz nie ma, jest bez id, numeru i kosztu (`documentAccessible: false`), jak
+    w `line-links`; tak samo w tekstach `notKept`;
   - `remainingReferences`: pola dokumentu, które nadal wskazują starą kartotekę. Przenieś je, zanim usuniesz duplikat.
 - Po zapisie role, dane kontrahenta, sumy, numer rachunku bankowego kontrahenta, kontrahent i rachunek spłaty
   rozrachunku są odczytane z bazy. Coś niezgodne
   z planem → `500` z `notKept`. Rola, która już wskazuje kartotekę → `200` z `changed: false` (bezpieczne ponowienie);
-  gdy jednak dokument jest niespójny (dane drukowane innej kartoteki, rozrachunek na innym kontrahencie) → `500`
-  z `notKept`.
+  gdy jednak dokument jest niespójny (dane drukowane innej kartoteki, rozrachunek na innym kontrahencie, a na PZ
+  przeniesionej z własnej firmy także drukowany NIP inny niż nowego dostawcy) → `500` z `notKept`. Przy ponowieniu na PZ
+  `stockAfter` to stan obecny, `stockBefore` jest puste, a ostrzeżenie mówi, że stanów nie porównano: `200` po
+  wcześniejszym `500` nie potwierdza stanów. Porównaj je z `stockBefore` z tamtej odpowiedzi albo z `lot-trace`.
 - Pierwsze użycie: najpierw `validateOnly`, człowiek czyta odpowiedź, potem jeden zapis i `GET`
   (`docs/BRIDGE-EDIT-CAPABILITIES.md`, 3.2).
-- Klient sprawdza `GET /api/documents/capabilities` → `documentPartyRoles`, `documentPartyFields`.
+- Klient sprawdza `GET /api/documents/capabilities` → `documentPartyRoles`, `documentPartyFields`,
+  `documentPartyFromOwnCompany`.
 
 ### Unieważnienie i usunięcie dokumentu (`cancel`, `DELETE`)
 
@@ -1273,8 +1425,8 @@ Zawsze jeden dokument: dokument powiązany z czymkolwiek (FS↔WZ, FZ↔PZ, doku
 skojarzenia) jest odrzucany, nic nie jest unieważniane ani usuwane „przy okazji”.
 
 **Domyślnie wyłączone.** Oba endpointy odpowiadają `404`, a `capabilities` ich nie wymienia, dopóki w ustawieniach mostu
-nie ma `"DocumentRemoval": { "Enabled": true }` (jak `Diagnostics:WriteEnabled`; to nie jest sekret). Produkcja zostaje
-wyłączona do pierwszego użycia według protokołu z `docs/BRIDGE-EDIT-CAPABILITIES.md` (3.4).
+nie ma `"DocumentRemoval": { "Enabled": true }` (jak `Diagnostics:WriteEnabled`; to nie jest sekret). W repo wyłączone;
+host włącza zmienną `DocumentRemoval__Enabled=true`; protokół pierwszego użycia w `docs/BRIDGE-EDIT-CAPABILITIES.md` (3.4).
 
 | Dokument | `cancel` | `DELETE` |
 |---|---|---|
@@ -1579,7 +1731,8 @@ curl -X POST "http://localhost:5000/api/ksef/inbox/import-pending?maxCount=50" -
 
 Gdy FZ już jest (np. z PZ przez `POST /api/documents/purchase-invoice/from-receipts`), e-Faktury z bufora nie importuje
 się drugi raz, tylko wiąże z tą FZ, tak jak „Powiąż ręcznie” w Subiekcie (`IDokumentImportowanyEFaktury.Powiaz`).
-Domyślnie wyłączone: wymaga `"Ksef": { "InboxLinkEnabled": true }` w ustawieniach mostu (inaczej 404).
+Domyślnie wyłączone: wymaga `"Ksef": { "InboxLinkEnabled": true }` w ustawieniach mostu (inaczej 404); stan produkcji:
+`src/appsettings.json`.
 
 - Bez `apply` i `validateOnly`: suchy przebieg, tylko odczyt i sprawdzenia, nic nie otwiera.
 - `validateOnly: true`: nexo wiąże w pamięci i waliduje (komunikaty nexo w odpowiedzi), nic nie zapisuje.
@@ -1969,7 +2122,8 @@ każdej karty magazynu stan na **koniec** dnia `date`, policzony z ruchu magazyn
   oddziału. Klucz z częścią oddziałów dostaje `403` z nazwą brakujących, zanim most cokolwiek policzy; `403` jest też,
   gdy jednostek nie da się odczytać. Nowy oddział w Nexo trzeba dopisać do `AllowedBranches` klucza.
 - Zapis (`apply: true`) wszystkich trzech: tylko z `Inventory:LotSwapEnabled=true` i tylko na bazach z listy
-  `Inventory:LotSwapDatabases` (domyślnie pusta, czyli wszędzie tylko symulacja; najpierw kopia bazy). Każdy zapis
+  `Inventory:LotSwapDatabases` (bez listy wszędzie tylko symulacja; najpierw kopia bazy; stan produkcji:
+  `src/appsettings.json`). Każdy zapis
   w logu mostu (`LOT SWAP`, `RETURNED REISSUE`, `COST CORRECTION`).
 
 ### Statusy dokumentów w odpowiedziach
