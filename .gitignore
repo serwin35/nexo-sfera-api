@@ -19,6 +19,11 @@ out/
 .env.*
 !.env.example
 
+# Host-only secrets of the bridge (Sfera connection, API keys); src/appsettings.json is tracked and holds no secrets.
+# Shape: src/appsettings.Secrets.template.json
+appsettings.Secrets.json
+appsettings.Secrets.json.tmp
+
 # Logs
 *.log
 
@@ -36,7 +41,6 @@ scratchpad/
 /lib/Eksporter stanów z Subiekta nexo PRO
 /lib/Importer Dokumentów XML do Subiekta nexo PRO
 /docs/nexoSDK_59.1.1.9137/
-src/appsettings.json
 /docs/nexoSDK_60.0.0.9195
 /docs/nexoSDK_60.1.1.9292
 

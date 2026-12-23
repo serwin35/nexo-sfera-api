@@ -433,6 +433,101 @@ public class WarehouseDocumentsController : ControllerBase
     }
 
     /// <summary>
+    /// Changes the lines of a saved external receipt (PZ) in one save: <c>change</c> a line's quantity and/or net price,
+    /// <c>add</c> a line, <c>remove</c> a line. For a placeholder PZ turned into the supplier's real delivery.
+    /// </summary>
+    /// <remarks>
+    /// Typed (<see cref="ReceiptLinesWriter"/>), in one <c>ExecuteWithLockAsync</c>: SQL facts, stock and checks; Nexo's copy
+    /// checked against the SQL read (lines, links, KPZ, payments); the operations, <c>Przelicz()</c>, Nexo's own validation
+    /// (<c>MoznaZapisac</c>); the stock read again; one <c>Zapisz()</c>; the read-back in SQL. <c>expectedNumber</c> and
+    /// <c>expectedLines</c> (every line now: id, product, quantity, net price; a <c>validateOnly</c> response lists them) are
+    /// required to save. <c>add</c> is not idempotent: sent again with a fresh <c>expectedLines</c> it adds the line twice.
+    /// Refused (400, every reason at once, nothing saved): another type (PW has <c>line-price</c>, FZ a KFZ), cancelled, not
+    /// in PLN, calculated from gross, VAT or the amount to pay not calculated by Nexo (<c>WyliczVAT</c>,
+    /// <c>WyliczKwoteDoZaplaty</c>), booked or being booked, sent to the accounting office (<c>StatusWysylki</c> 2), with a
+    /// KPZ, linked with any trade document (FZ, KFZ, FW, KFW…, in any relation), realizing or realized by another document,
+    /// automatic, adding cost to another document or with cost added to its lines, paid or settled, in Nexo's locked period;
+    /// a price change on a line with anything taken from its delivery (issues or dispositions: Nexo refuses it and never
+    /// recalculates the issues' cost), a quantity below what was taken, removing a line with anything taken; any change of a
+    /// discounted line; a price with more than 2 decimals; a quantity or price above 10 000 000; a changed line whose own
+    /// receipts or delivery cost do not match it (a cost correction or cost added); a product that is missing, ambiguous, in
+    /// the recycle bin, a service, or without the unit named; stock the change takes out (net per product) that is not free
+    /// (on the receipt's day and now) or that quantity reservations hold; anything linked, corrected or paid between the SQL
+    /// read and the opening; any difference between Nexo's copy and the plan (other lines, header, net and gross per line,
+    /// totals as Nexo totals the receipt (<c>OperacjePrzeliczaniaDokumentu</c>: from the lines or per VAT rate; another or
+    /// an unreadable method refuses), amount to pay, a discount on a new line); a plan that no longer fits the stock read
+    /// right before the save;
+    /// and whatever Nexo refuses. The issues of a line are listed in <c>linesBefore[].issues</c>, with the
+    /// <c>cost-correction</c> range they need once moved (<c>POST /api/inventory/lot-swap</c>) and repriced; the stock in
+    /// <c>stockBefore</c> and <c>stockAfter</c> (an issuing document of another branch without its id, number and cost).
+    /// 409: <c>expectedNumber</c> or <c>expectedLines</c> does not match. 404, one message for both: no such document, or
+    /// one in a branch the API key was not granted. 500: an error before the save (<c>saved: false</c>), <c>Zapisz()</c>
+    /// threw (no <c>saved</c>: read the document before retrying), or the receipt was saved but holds other figures or stock
+    /// than were checked (<c>notKept</c>; an issue another document took meanwhile is only a warning).
+    /// </remarks>
+    [HttpPut("{id}/receipt-lines")]
+    [StatesSaved]
+    [ProducesResponseType(typeof(ApiResponse<ReceiptLinesDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<ReceiptLinesDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<ReceiptLinesDto>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<ReceiptLinesDto>), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ApiResponse<ReceiptLinesDto>), StatusCodes.Status500InternalServerError)]
+    public async Task<ActionResult<ApiResponse<ReceiptLinesDto>>> ChangeReceiptLines(int id, [FromBody] ReceiptLinesRequest request)
+    {
+        var invalid = ReceiptLinesRules.CheckRequest(request);
+        if (invalid.Count > 0)
+        {
+            var refused = ApiResponse<ReceiptLinesDto>.Error("Invalid receipt line change; nothing was saved", invalid);
+            refused.Saved = false;
+            return BadRequest(refused);
+        }
+
+        var grantedBranches = RequestBranch.Granted(User);
+        ReceiptLinesWriter.Outcome outcome;
+        try
+        {
+            outcome = await _sferaService.ExecuteWithLockAsync(() =>
+                ReceiptLinesWriter.Change(_sferaService.GetSfera(), id, request, grantedBranches, _logger));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[ReceiptLines] {Id}: failed", id);
+            var failed = ApiResponse<ReceiptLinesDto>.Error(request.ValidateOnly
+                ? "Checking the receipt line change failed; nothing was saved"
+                : $"Changing the receipt lines failed; read GET /api/documents/{id} before trying again", ServerError.Details(HttpContext));
+            failed.Saved = request.ValidateOnly ? false : null;
+            return StatusCode(500, failed);
+        }
+
+        var response = new ApiResponse<ReceiptLinesDto>
+        {
+            Success = outcome.Status == ReceiptLinesWriter.Status.Ok,
+            Data = outcome.Result,
+            Message = outcome.Message,
+            Errors = outcome.Errors,
+            Saved = ReceiptLinesWriter.SavedOf(outcome),
+        };
+        if (outcome.Status is ReceiptLinesWriter.Status.Ok or ReceiptLinesWriter.Status.NotKept or ReceiptLinesWriter.Status.SaveFailed
+            or ReceiptLinesWriter.Status.Failed)
+        {
+            var log = outcome.Status == ReceiptLinesWriter.Status.Ok ? LogLevel.Information : LogLevel.Error;
+            _logger.Log(log, "[ReceiptLines] {Id} {Number}: {Status}, validateOnly {ValidateOnly}, {Operations} operation(s), "
+                + "net {NetBefore} -> {NetAfter}: {Message} {Errors}",
+                id, outcome.Result?.FullNumber, outcome.Status, request.ValidateOnly, request.Operations?.Count,
+                outcome.Result?.TotalNetBefore, outcome.Result?.TotalNetAfter, outcome.Message, string.Join(" | ", outcome.Errors));
+        }
+
+        return outcome.Status switch
+        {
+            ReceiptLinesWriter.Status.Ok => Ok(response),
+            ReceiptLinesWriter.Status.NotFound => NotFound(response),
+            ReceiptLinesWriter.Status.NotAsExpected => Conflict(response),
+            ReceiptLinesWriter.Status.SaveFailed or ReceiptLinesWriter.Status.NotKept or ReceiptLinesWriter.Status.Failed => StatusCode(500, response),
+            _ => BadRequest(response),
+        };
+    }
+
+    /// <summary>
     /// Create external release (WZ - Wydanie zewnętrzne)
     /// </summary>
     /// <remarks>

@@ -81,7 +81,7 @@ public static class KsefInboxLinkWriter
         }
 
         result.Document = DocumentDto(document);
-        var read = ReadEInvoice(sfera, eInvoiceId, result.Warnings);
+        var read = ReadEInvoice(sfera, eInvoiceId, result.Warnings, logger);
         var eInvoice = read != null && Visible(grantedBranches, read.Branch) ? read : null;
         if (eInvoice != null)
         {
@@ -157,7 +157,8 @@ public static class KsefInboxLinkWriter
         {
             // Znajdz locks the document; another user editing it, or Nexo's own edit rules, refuse here.
             logger.LogWarning(ex, "[KsefInboxLink] Nexo did not open document {Id} for editing", document.Id);
-            return Refuse(result, $"{name} was not changed", $"{name}: Nexo did not open it for editing: {ex.Message}");
+            return Refuse(result, $"{name} was not changed", $"{name}: Nexo did not open it for editing: " +
+                SdkRejection.Text(ex, logger, $"[KsefInboxLink] Opening document {document.Id} for editing"));
         }
 
         if (opened == null)
@@ -202,7 +203,8 @@ public static class KsefInboxLinkWriter
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             logger.LogWarning(ex, "[KsefInboxLink] Nexo refused to link e-invoice {EInvoiceId} to document {Id}", eInvoice.Id, document.Id);
-            return Refuse(result, refused, $"Nexo refused to link it: {ex.Message}");
+            return Refuse(result, refused, "Nexo refused to link it: " +
+                SdkRejection.Text(ex, logger, $"[KsefInboxLink] Linking e-invoice {eInvoice.Id} to document {document.Id}"));
         }
 
         result.NexoMessage = string.IsNullOrWhiteSpace(message) ? null : message.Trim();
@@ -431,7 +433,7 @@ public static class KsefInboxLinkWriter
     /// The e-invoice's facts in SQL, its total and currency from its XML (<c>PobierzDane</c>; the SQL value when the XML
     /// cannot be read, with a warning); null when the buffer holds no e-document with this id.
     /// </summary>
-    private static Rules.EInvoiceFacts? ReadEInvoice(Uchwyt sfera, int id, List<string> warnings)
+    private static Rules.EInvoiceFacts? ReadEInvoice(Uchwyt sfera, int id, List<string> warnings, ILogger logger)
     {
         var buffer = sfera.DokumentyElektroniczne();
         var row = buffer.Dane.Wszystkie()
@@ -475,8 +477,9 @@ public static class KsefInboxLinkWriter
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                warnings.Add($"e-invoice {id}: its XML could not be read ({ex.Message}); the gross is DokumentElektroniczny.Wartosc " +
-                             "and the currency its Waluta.");
+                warnings.Add($"e-invoice {id}: its XML could not be read (" +
+                             ServerError.Logged(logger, ex, $"[KsefInboxLink] Reading the XML of e-invoice {id}") +
+                             "); the gross is DokumentElektroniczny.Wartosc and the currency its Waluta.");
             }
         }
 

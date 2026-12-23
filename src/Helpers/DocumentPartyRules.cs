@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using NexoSferaApi.Models.Dto;
 using NexoSferaApi.Models.Requests;
 
 namespace NexoSferaApi.Helpers;
@@ -22,6 +23,12 @@ namespace NexoSferaApi.Helpers;
 /// Every setter goes through <c>SferyczneUstawianiePodmiotu.SprobujUstawicPodmiot</c>, which itself refuses a missing
 /// card, a role the document type does not have, and an inactive card (<c>PodmiotJestNieaktywnyKomunikat</c>), so no
 /// request flag can put an inactive card on a document.
+/// </para>
+/// <para>
+/// A role moves between two cards with the same NIP (<see cref="SameTaxpayer"/>), with one exception
+/// (<see cref="SupplierFromOwnCompany"/>): the supplier of a PZ that names the own company's card as a placeholder moves
+/// to the real supplier's card, another taxpayer. A PZ's stock is read before and after every save
+/// (<see cref="StockChanges"/>).
 /// </para>
 /// </remarks>
 public static class DocumentPartyRules
@@ -50,6 +57,24 @@ public static class DocumentPartyRules
             ["FZ"] = new[] { Seller },
             ["PZ"] = new[] { Supplier },
         };
+
+    /// <summary>
+    /// The one exception to the same-taxpayer rule, per symbol: the roles that move from the own company's card (a
+    /// placeholder) to a card of another taxpayer. A PZ received before its purchase invoice is entered with the own
+    /// company as its supplier; the real supplier is set once the invoice arrives. See <see cref="KindOf"/> and
+    /// <see cref="CheckSupplierFromOwnCompany"/>.
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> FromOwnCompanyRoles =
+        new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
+        {
+            ["PZ"] = new[] { Supplier },
+        };
+
+    /// <summary>The change kind of a role that moves between two cards with the same NIP (duplicate cards).</summary>
+    public const string SameTaxpayer = "same-taxpayer";
+
+    /// <summary>The change kind of a PZ supplier that moves from the own company's card to the real supplier.</summary>
+    public const string SupplierFromOwnCompany = "supplier-from-own-company";
 
     /// <summary>The body fields the endpoint applies.</summary>
     public static readonly IReadOnlyList<string> SupportedFields = new[]
@@ -94,6 +119,12 @@ public static class DocumentPartyRules
     public const string AddsCostTo = "adds-cost-to";
 
     /// <summary>
+    /// A document that adds cost to a line of this one (<c>PozycjaDokumentu.DokumentyZwiekszajaceKoszty</c>), e.g. a
+    /// carrier's invoice added to a PZ line; the other side of <see cref="AddsCostTo"/>.
+    /// </summary>
+    public const string CostAddedBy = "cost-added-by";
+
+    /// <summary>
     /// The contractor cards a document's party fields name: <c>Podmiot</c>, <c>Odbiorca</c>, <c>NabywcaSprzedawca</c>
     /// (with <c>RolaInnegoPodmiotu</c>), <c>Dostawca</c>, <c>MojaFirma</c>, and the card of <c>Platnik</c> (a
     /// <c>PodmiotHistoria</c>).
@@ -134,7 +165,15 @@ public static class DocumentPartyRules
     /// <summary>A payment of the document (<c>PlatnoscDokumentu</c>).</summary>
     public sealed record Payment(int Id, byte Kind, decimal Amount, bool HasCashFlow);
 
-    public sealed record LinkedDocument(int Id, string? Symbol, string? Number, string Relation);
+    /// <summary>A document linked to this one.</summary>
+    public sealed record LinkedDocument(int Id, string? Symbol, string? Number, string Relation)
+    {
+        /// <summary>
+        /// The unit it was entered in (<see cref="DocumentReadScope.Readable"/>); null when it was not read, which hides the
+        /// document from a key with branches (fail closed).
+        /// </summary>
+        public DocumentUnit? Unit { get; init; }
+    }
 
     /// <summary>
     /// The contractor data the document prints: <c>PodmiotWybrany</c> (name, NIP, the card it was taken from) and
@@ -273,7 +312,104 @@ public static class DocumentPartyRules
     {
         /// <summary>The contractor bank account's key (<see cref="Content.CustomerBankAccount"/>), read back in SQL.</summary>
         public string? CustomerBankAccount { get; init; }
+
+        /// <summary>The NIP of the printed contractor data (<c>PodmiotWybrany.NIP</c>), read back in SQL.</summary>
+        public string? MainHistoryNip { get; init; }
     }
+
+    /// <summary>A stock record of a receipt's line: its lot, a receipt into the lot, or an issue taken from it.</summary>
+    public const string StockLot = "lot";
+
+    /// <summary>A receipt (<c>Przychod</c>) into a lot of the document.</summary>
+    public const string StockReceipt = "receipt";
+
+    /// <summary>An issue (<c>Rozchod</c> with a <c>Wydanie</c>) taken from a lot of the document, e.g. by a WZ.</summary>
+    public const string StockIssue = "issue";
+
+    /// <summary>A <c>Rozchod</c> without a <c>Wydanie</c> on a lot of the document: a reservation or the like.</summary>
+    public const string StockReservation = "reservation";
+
+    /// <summary>
+    /// One stock record of the document's receiving lines (<c>Przyjecie.Partie</c>, their <c>Przychody</c>, and the
+    /// <c>Rozchody</c> taken from them), compared before and after the save: a party change moves no stock.
+    /// <paramref name="DocumentId"/> and <paramref name="DocumentNumber"/> name the document that issued it (an issue only);
+    /// <paramref name="Cost"/> is its stock cost (<c>Rozchod.KosztMagazynowy</c>).
+    /// </summary>
+    public sealed record StockRecord(
+        string Kind,
+        int Id,
+        int LineId,
+        int? LotId,
+        int? ReceiptId,
+        decimal Quantity,
+        DateTime? Date,
+        string? Warehouse,
+        int? DocumentId,
+        string? DocumentNumber,
+        decimal? Cost)
+    {
+        /// <summary>
+        /// The unit the issuing document was entered in (<see cref="DocumentReadScope.Readable"/>); null when it was not
+        /// read, which hides the document from a key with branches (fail closed).
+        /// </summary>
+        public DocumentUnit? IssuingUnit { get; init; }
+
+        /// <summary>
+        /// The issuing document's id, number and the issue's cost were withheld (<see cref="RedactStock"/>): the document
+        /// is in a branch the API key was not granted.
+        /// </summary>
+        public bool Withheld { get; init; }
+    }
+
+    /// <summary>
+    /// Whether a key granted <paramref name="grantedBranches"/> (empty: no limit) may see the document that issued
+    /// <paramref name="record"/>, as <c>GET {id}/line-links</c> decides it (<see cref="DocumentReadScope.Readable"/>). A
+    /// record without an issuing document has nothing to hide; an issuing document whose unit was not read is hidden.
+    /// </summary>
+    public static bool IssuerReadable(StockRecord record, IReadOnlyCollection<string> grantedBranches) =>
+        record.DocumentId == null
+        || (record.IssuingUnit is DocumentUnit unit && DocumentReadScope.Readable(grantedBranches, unit));
+
+    /// <summary>
+    /// The record as answered to a key granted <paramref name="grantedBranches"/>: whole when <see cref="IssuerReadable"/>,
+    /// else without the issuing document's id and number and without the issue's cost (<see cref="StockRecord.Withheld"/>).
+    /// The comparison before and after the save takes the records whole; only what is answered is redacted.
+    /// </summary>
+    public static StockRecord RedactStock(StockRecord record, IReadOnlyCollection<string> grantedBranches) =>
+        IssuerReadable(record, grantedBranches)
+            ? record
+            : record with { DocumentId = null, DocumentNumber = null, Cost = null, Withheld = true };
+
+    /// <summary>
+    /// Whether a key granted <paramref name="grantedBranches"/> (empty: no limit) may see <paramref name="document"/>, as
+    /// <c>GET {id}/line-links</c> decides it. A document whose unit was not read is hidden.
+    /// </summary>
+    private static bool LinkReadable(LinkedDocument document, IReadOnlyCollection<string> grantedBranches) =>
+        grantedBranches.Count == 0
+        || (document.Unit is DocumentUnit unit && DocumentReadScope.Readable(grantedBranches, unit));
+
+    /// <summary>
+    /// The linked document as answered to a key granted <paramref name="grantedBranches"/>: whole when the key may see it,
+    /// else only its symbol and relation, <c>accessible: false</c>, as <c>GET {id}/line-links</c> answers such a link.
+    /// </summary>
+    public static DocumentPartyLinkDto Link(LinkedDocument document, IReadOnlyCollection<string> grantedBranches)
+    {
+        var readable = LinkReadable(document, grantedBranches);
+        return new DocumentPartyLinkDto
+        {
+            Id = readable ? document.Id : null,
+            Number = readable ? document.Number : null,
+            Symbol = document.Symbol,
+            RelationType = document.Relation,
+            Accessible = readable,
+        };
+    }
+
+    /// <summary>
+    /// True when a party change of <paramref name="symbol"/> reads the stock of its receiving lines before and after the
+    /// save (<see cref="StockChanges"/>): a PZ, whose lots other documents take from.
+    /// </summary>
+    public static bool ChecksStock(string symbol) => symbol == "PZ";
 
     /// <summary>The role name in lower case, or null when it is not one of <see cref="AllRoles"/>.</summary>
     public static string? NormalizeRole(string? role)
@@ -422,7 +558,8 @@ public static class DocumentPartyRules
                                 "UstawSprzedawceWedlugId); supplier is a separate \"other supplier\" (DostawcaWybrany) this " +
                                 "endpoint does not change. Send role \"seller\".",
             ("PZ", Seller) => $"{name}: on an external receipt the contractor is the supplier; the separate seller " +
-                              "(NabywcaSprzedawcaWybrany) is not changed by this endpoint. Send role \"supplier\".",
+                              "(NabywcaSprzedawcaWybrany) is not changed by this endpoint, and a seller read from the " +
+                              "supplier follows it. Send role \"supplier\".",
             _ => $"{name}: the {role} of a {symbol} is not changed by this endpoint; it changes {string.Join(", ", roles)}.",
         };
     }
@@ -555,7 +692,7 @@ public static class DocumentPartyRules
         else if (document.Linked.Count > 0 || document.LinkCount > 0)
         {
             var listed = document.Linked.Count > 0
-                ? string.Join(", ", document.Linked.Select(Describe))
+                ? string.Join(", ", document.Linked.Select(d => Describe(d, grantedBranches)))
                 : $"{document.LinkCount} document(s) Nexo keeps a link to";
             errors.Add($"{name}: it is linked to {listed}; linked documents are not moved together by this endpoint, so nothing " +
                        "was changed. Each is listed in linkedDocuments.");
@@ -565,9 +702,10 @@ public static class DocumentPartyRules
     }
 
     /// <summary>
-    /// The refusal of a role whose previous card and target are not two cards of one taxpayer. This version moves documents
-    /// between duplicate cards only: both cards must carry the same NIP (<see cref="CustomerNipRules.Normalize"/>), and
-    /// neither may be empty. <paramref name="previousId"/> is the card the role names now (null: the role is empty);
+    /// The refusal of a role whose previous card and target are not two cards of one taxpayer. This rule moves documents
+    /// between duplicate cards: both cards must carry the same NIP (<see cref="CustomerNipRules.Normalize"/>), and
+    /// neither may be empty. Its one exception, a PZ supplier placed on the own company's card, is
+    /// <see cref="CheckSupplierFromOwnCompany"/> (<see cref="KindOf"/> chooses). <paramref name="previousId"/> is the card the role names now (null: the role is empty);
     /// <paramref name="previous"/> is that card, null when it could not be read.
     /// </summary>
     public static List<string> CheckSameTaxpayer(string symbol, string role, int? previousId, Contractor? previous, Contractor target)
@@ -609,6 +747,274 @@ public static class DocumentPartyRules
 
         return errors;
     }
+
+    /// <summary>
+    /// The normalized, plausible NIPs (<see cref="IsPlausibleTaxId"/>) of Nexo's own company cards
+    /// (<c>PodmiotMojaFirma</c>).
+    /// </summary>
+    public static IReadOnlyList<string> OwnCompanyNips(IReadOnlyList<Contractor> ownCompany) =>
+        ownCompany
+            .Select(card => CustomerNipRules.Normalize(card.Nip))
+            .OfType<string>()
+            .Where(IsPlausibleTaxId)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+    /// <summary>
+    /// True when <paramref name="card"/> stands for the own company: it is one of Nexo's own company cards
+    /// (<c>PodmiotMojaFirma</c>), or it carries a plausible NIP of one of them.
+    /// </summary>
+    public static bool IsOwnCompany(Contractor card, IReadOnlyList<Contractor> ownCompany)
+    {
+        if (ownCompany.Any(own => own.Id == card.Id))
+        {
+            return true;
+        }
+
+        var nip = CustomerNipRules.Normalize(card.Nip);
+        return nip != null && IsPlausibleTaxId(nip) && OwnCompanyNips(ownCompany).Contains(nip, StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// Which rule a change follows. <see cref="SupplierFromOwnCompany"/> when the role is one of
+    /// <see cref="FromOwnCompanyRoles"/> of the symbol (the supplier of a PZ), the card it names now is the own company
+    /// (<see cref="IsOwnCompany"/>), and the target carries another NIP; otherwise <see cref="SameTaxpayer"/>, the rule of
+    /// every other change (<see cref="CheckSameTaxpayer"/>). A target with the previous card's NIP stays a same-taxpayer
+    /// change, as before. <paramref name="ownCompany"/> null: Nexo's own company cards could not be read, so no card is
+    /// recognised as the own company.
+    /// </summary>
+    public static string KindOf(string symbol, string role, Contractor? previous, Contractor target, IReadOnlyList<Contractor>? ownCompany)
+    {
+        if (previous == null || ownCompany == null
+            || !FromOwnCompanyRoles.TryGetValue(symbol, out var roles) || !roles.Contains(role, StringComparer.Ordinal)
+            || !IsOwnCompany(previous, ownCompany))
+        {
+            return SameTaxpayer;
+        }
+
+        var was = CustomerNipRules.Normalize(previous.Nip);
+        return was != null && was == CustomerNipRules.Normalize(target.Nip) ? SameTaxpayer : SupplierFromOwnCompany;
+    }
+
+    /// <summary>
+    /// The refusal added to a failed same-taxpayer check of a role that could move from the own company
+    /// (<see cref="FromOwnCompanyRoles"/>) when Nexo's own company cards could not be read; null otherwise.
+    /// </summary>
+    public static string? OwnCompanyUnreadable(string symbol, string role, IReadOnlyList<Contractor>? ownCompany) =>
+        ownCompany == null && FromOwnCompanyRoles.TryGetValue(symbol, out var roles) && roles.Contains(role, StringComparer.Ordinal)
+            ? $"role: Nexo's own company cards (PodmiotMojaFirma) could not be read, so it cannot be shown whether the {role} " +
+              "now is the own company as a placeholder; nothing was changed."
+            : null;
+
+    /// <summary>
+    /// Refusals of a <see cref="SupplierFromOwnCompany"/> change before the document is opened, one per problem. The
+    /// supplier the PZ names now (<paramref name="previous"/>) is the own company (<see cref="KindOf"/>); the own company
+    /// must carry a plausible NIP; the target must not be an own company card, must carry a plausible NIP and not the own
+    /// company's; and the PZ's seller must be read from its supplier (<c>Podmiot</c>, no separate
+    /// <c>NabywcaSprzedawca</c>), so that it follows the supplier. Every refusal of <see cref="CheckDocument"/> (a linked
+    /// FZ, a KPZ, the period lock, a settlement, booking) and <see cref="CheckTarget"/> applies as well.
+    /// </summary>
+    public static List<string> CheckSupplierFromOwnCompany(DocumentFacts document, Contractor previous, Contractor target, IReadOnlyList<Contractor> ownCompany)
+    {
+        var errors = new List<string>();
+        var name = Name(document);
+        var ownNips = OwnCompanyNips(ownCompany);
+        if (ownNips.Count == 0)
+        {
+            errors.Add($"role: {Label(previous)}, the supplier now, stands for the own company, but no own company card " +
+                       "(PodmiotMojaFirma) has a valid NIP, so it cannot be shown that the new supplier is another taxpayer. " +
+                       "Correct the own company's NIP in Nexo first; nothing was changed.");
+        }
+
+        if (ownCompany.Any(own => own.Id == target.Id))
+        {
+            errors.Add($"contractorId: {Label(target)} is Nexo's own company card (PodmiotMojaFirma); the supplier moves from the " +
+                       "own company to the real supplier's card.");
+        }
+
+        var nip = CustomerNipRules.Normalize(target.Nip);
+        if (nip == null)
+        {
+            errors.Add($"contractorId: {Label(target)} has no NIP; the supplier moves from the own company only to a card with a " +
+                       "valid NIP. Add the NIP to the card first; nothing was changed.");
+        }
+        else if (!IsPlausibleTaxId(nip))
+        {
+            errors.Add($"contractorId: {Label(target)} has NIP \"{target.Nip}\", which is neither a Polish NIP with a valid check " +
+                       "digit nor an EU VAT number with its country prefix. Correct it on the card first; nothing was changed.");
+        }
+        else if (ownNips.Contains(nip, StringComparer.Ordinal))
+        {
+            errors.Add($"contractorId: {Label(target)} carries the own company's NIP {target.Nip}; it is not a supplier.");
+        }
+
+        if (document.Parties.Other is int seller)
+        {
+            errors.Add($"{name}: its seller is a separate card (NabywcaSprzedawca, contractor {seller}), which would not follow the " +
+                       "supplier; the supplier moves from the own company only on a PZ whose seller is its supplier. Correct the " +
+                       "PZ in Nexo; nothing was changed.");
+        }
+
+        return errors;
+    }
+
+    /// <summary>
+    /// The change as Nexo made it in memory, for a <see cref="SupplierFromOwnCompany"/> change, on top of
+    /// <see cref="CheckPlanned"/>: the seller must follow the supplier to <paramref name="target"/>, and the buyer and the
+    /// recipient (the own company, <c>MojaFirma</c>) must not move. <see cref="CheckPlanned"/> alone would take a buyer
+    /// that moved from the own company to the target for a role that followed.
+    /// </summary>
+    public static List<string> CheckOwnCompanyPlan(
+        string name,
+        int target,
+        IReadOnlyDictionary<string, int?> before,
+        IReadOnlyDictionary<string, int?> after)
+    {
+        var errors = new List<string>();
+        if (Value(after, Seller) != target)
+        {
+            errors.Add($"{name}: its seller would be {Card(Value(after, Seller))}, not contractor {target}; the supplier moves " +
+                       "from the own company only when the seller follows it. Nothing was saved.");
+        }
+
+        foreach (var role in new[] { Buyer, Recipient }.Where(r => Value(before, r) != Value(after, r)))
+        {
+            errors.Add($"{name}: Nexo would move its {role} from {Card(Value(before, role))} to {Card(Value(after, role))}; on a " +
+                       "PZ it is the own company (MojaFirma) and stays. Nothing was saved.");
+        }
+
+        return errors;
+    }
+
+    /// <summary>
+    /// What Nexo would print after a <see cref="SupplierFromOwnCompany"/> change, in place of <see cref="CheckPrinted"/>
+    /// for the main contractor: the PZ must print the own company now (a NIP of <paramref name="ownNips"/>), and Nexo's
+    /// copy must print the target's card and NIP. The change of the printed data is reported as a warning.
+    /// </summary>
+    public static Checked CheckPrintedSupplierFromOwnCompany(
+        string name,
+        Printed? before,
+        Printed? after,
+        IReadOnlyList<string> ownNips,
+        Contractor target)
+    {
+        var errors = new List<string>();
+        var warnings = new List<string>();
+        var was = CustomerNipRules.Normalize(before?.Nip);
+        if (was == null || !ownNips.Contains(was, StringComparer.Ordinal))
+        {
+            errors.Add($"{name}: it prints NIP {Text(before?.Nip)} (PodmiotWybrany), not the own company's; the supplier moves from " +
+                       "the own company only on a PZ that prints the own company. Nothing was saved.");
+        }
+
+        if (after?.ContractorId != target.Id)
+        {
+            errors.Add($"{name}: Nexo would print the data of {Card(after?.ContractorId)} (PodmiotWybrany), not of contractor " +
+                       $"{target.Id}. Nothing was saved.");
+        }
+
+        if (CustomerNipRules.Normalize(after?.Nip) != CustomerNipRules.Normalize(target.Nip))
+        {
+            errors.Add($"{name}: Nexo would print NIP {Text(after?.Nip)} (PodmiotWybrany), {Label(target)} has NIP " +
+                       $"{Text(target.Nip)}. Nothing was saved.");
+        }
+
+        if (errors.Count == 0)
+        {
+            warnings.Add($"{name}: the printed supplier changes from the own company \"{Text(before?.Name)}\", NIP " +
+                         $"{Text(before?.Nip)}, \"{Text(before?.Address)}\" to \"{Text(after?.Name)}\", NIP {Text(after?.Nip)}, " +
+                         $"\"{Text(after?.Address)}\". Check the printout.");
+        }
+
+        return new Checked(errors, warnings);
+    }
+
+    /// <summary>
+    /// The stock after the save against before it (<see cref="StockChanges"/>): what the save may have changed, and what
+    /// another document took meanwhile.
+    /// </summary>
+    public sealed record StockDifferences(List<string> Changed, List<string> TakenMeanwhile);
+
+    /// <summary>
+    /// The stock of the document's receiving lines after the save against before it, one message per difference.
+    /// <see cref="StockDifferences.Changed"/> is what a party change must not do: a lot, receipt, issue or reservation that
+    /// is gone, or changed in any field (quantity, date, warehouse, the lot or receipt it belongs to, the document that
+    /// issued it, its cost), and a new record the save itself may have made. <see cref="StockDifferences.TakenMeanwhile"/>
+    /// lists issues and reservations another document took from the lots between the two reads (a WZ entered in Subiekt):
+    /// the save moved nothing. A new record counts as such only when every record read before is unchanged and it is
+    /// <see cref="MayBeTakenMeanwhile"/>. The records are compared whole; the messages describe them as answered to a key
+    /// granted <paramref name="grantedBranches"/> (<see cref="RedactStock"/>).
+    /// </summary>
+    public static StockDifferences StockChanges(
+        IReadOnlyList<StockRecord> before,
+        IReadOnlyList<StockRecord> after,
+        IReadOnlyCollection<string> grantedBranches)
+    {
+        // An issue and a reservation are both a Rozchod: a reservation that became an issue is one changed record.
+        static (string Table, int Id) Key(StockRecord record) => (record.Kind == StockReservation ? StockIssue : record.Kind, record.Id);
+
+        var changes = new List<string>();
+        var was = before.GroupBy(Key).ToDictionary(g => g.Key, g => g.First());
+        var now = after.GroupBy(Key).ToDictionary(g => g.Key, g => g.First());
+        string Shown(StockRecord record) => Describe(RedactStock(record, grantedBranches));
+        foreach (var (key, record) in was.OrderBy(p => p.Key.Table, StringComparer.Ordinal).ThenBy(p => p.Key.Id))
+        {
+            if (!now.TryGetValue(key, out var saved))
+            {
+                changes.Add($"stock: {Shown(record)} is gone.");
+            }
+            else if (saved != record)
+            {
+                var (from, to) = (Shown(record), Shown(saved));
+                if (from != to)
+                {
+                    changes.Add($"stock: {from} is now {to}.");
+                }
+                else if (!IssuerReadable(record, grantedBranches) || !IssuerReadable(saved, grantedBranches))
+                {
+                    changes.Add($"stock: {from} changed in a field of a document in a branch this API key was not granted.");
+                }
+                else
+                {
+                    changes.Add($"stock: {from} changed the unit of the document that issued it.");
+                }
+            }
+        }
+
+        var added = now.Where(p => !was.ContainsKey(p.Key))
+            .OrderBy(p => p.Key.Table, StringComparer.Ordinal)
+            .ThenBy(p => p.Key.Id)
+            .Select(p => p.Value)
+            .ToList();
+
+        // Next to a changed or missing record, a new one may be the same goods posted again by the save.
+        var unchanged = changes.Count == 0;
+        var meanwhile = new List<string>();
+        foreach (var record in added)
+        {
+            if (unchanged && MayBeTakenMeanwhile(record, before))
+            {
+                meanwhile.Add($"stock: {Shown(record)} is new: another document took it from the PZ while the supplier was being " +
+                              "changed. Every lot, receipt and issue read right before the save is unchanged.");
+            }
+            else
+            {
+                changes.Add($"stock: {Shown(record)} is new.");
+            }
+        }
+
+        return new StockDifferences(changes, meanwhile);
+    }
+
+    /// <summary>
+    /// Whether a record that was not in <paramref name="before"/> can come from another document: a reservation, or an
+    /// issue of a known document that had taken nothing from the PZ, taken from a receipt that was there before. A new lot
+    /// or receipt, and another issue of a document that took from the PZ already, may come from the save.
+    /// </summary>
+    private static bool MayBeTakenMeanwhile(StockRecord record, IReadOnlyList<StockRecord> before) =>
+        before.Any(r => r.Kind == StockReceipt && r.Id == record.ReceiptId && r.LotId == record.LotId)
+        && (record.Kind == StockReservation
+            || (record.Kind == StockIssue && record.DocumentId != null && before.All(r => r.DocumentId != record.DocumentId)));
 
     /// <summary>
     /// EU VAT number prefixes (VIES) other than Poland's: a Polish number must be a NIP with a valid check digit. Greece is
@@ -825,11 +1231,23 @@ public static class DocumentPartyRules
 
     /// <summary>
     /// The checks of <see cref="NotKept"/> that hold for any saved document, on a document whose role already names the
-    /// target (a replay): the printed data belongs to the main contractor, and each settlement names the financial party.
+    /// target (a replay): the printed data belongs to the main contractor and carries <paramref name="expectedPrintedNip"/>
+    /// (<see cref="PrintedNipOnReplay"/>; null: not compared), and each settlement names the financial party.
     /// </summary>
-    public static List<string> NotKeptOnReplay(string symbol, PartyFields fields, int? mainHistoryContractorId, IReadOnlyList<Settlement> settlements)
+    public static List<string> NotKeptOnReplay(
+        string symbol,
+        PartyFields fields,
+        int? mainHistoryContractorId,
+        IReadOnlyList<Settlement> settlements,
+        string? printedNip = null,
+        string? expectedPrintedNip = null)
     {
         var errors = new List<string>();
+        if (PrintedNipNotKept(printedNip, expectedPrintedNip) is { } nipError)
+        {
+            errors.Add(nipError);
+        }
+
         if (mainHistoryContractorId != fields.Main)
         {
             errors.Add($"the printed contractor data (PodmiotWybrany) belongs to {Card(mainHistoryContractorId)}, the document " +
@@ -845,6 +1263,42 @@ public static class DocumentPartyRules
 
         return errors;
     }
+
+    /// <summary>
+    /// The NIP the printed contractor data must carry on a replay, as <see cref="NotKept"/> checks it after a
+    /// <see cref="SupplierFromOwnCompany"/> save: the target's, when the role is one of <see cref="FromOwnCompanyRoles"/>.
+    /// Null (not compared) for every other role, and when <paramref name="previous"/> (the card the request expected) has the
+    /// target's NIP: between two cards of one taxpayer the save keeps the printed NIP, which an old document may hold from
+    /// before the card's NIP was corrected.
+    /// </summary>
+    public static string? PrintedNipOnReplay(string symbol, string role, Contractor? previous, Contractor? target)
+    {
+        var nip = CustomerNipRules.Normalize(target?.Nip);
+        return nip != null
+               && FromOwnCompanyRoles.TryGetValue(symbol, out var roles) && roles.Contains(role, StringComparer.Ordinal)
+               && CustomerNipRules.Normalize(previous?.Nip) != nip
+            ? target!.Nip
+            : null;
+    }
+
+    /// <summary>The warning of a replay on a document whose stock is checked (<see cref="ChecksStock"/>).</summary>
+    public static string ReplayStockWarning(string name, bool read) =>
+        (read
+            ? $"{name}: stockAfter is its stock now; it was not compared with the stock before the change, which this request " +
+              "cannot know. "
+            : $"{name}: its stock could not be read, and it was not compared with the stock before the change. ") +
+        "This answer does not confirm the stock: if an earlier answer to this change was a 500, compare it with that answer's " +
+        "stockBefore, or check lot-trace.";
+
+    /// <summary>What a person must know of a <see cref="SupplierFromOwnCompany"/> change that has to be taken back.</summary>
+    public static string OneWay(string name) =>
+        $"{name}: this endpoint does not undo the change: it moves the supplier neither back to the own company nor on to " +
+        "another taxpayer. If the supplier is wrong, correct the PZ by hand in Subiekt.";
+
+    private static string? PrintedNipNotKept(string? printed, string? expected) =>
+        expected != null && CustomerNipRules.Normalize(printed) != CustomerNipRules.Normalize(expected)
+            ? $"the printed contractor data (PodmiotWybrany) has NIP {Text(printed)}, the new supplier's card has NIP {expected}."
+            : null;
 
     /// <summary>Refusals of the card the role moves to.</summary>
     public static List<string> CheckTarget(Contractor? card, int id)
@@ -1095,7 +1549,8 @@ public static class DocumentPartyRules
     /// What Nexo did not keep, compared in SQL after the save: the requested role, every other role against Nexo's plan,
     /// the main party's printed data, the totals, each settlement's contractor against the document's financial party
     /// (<c>DokumentPodmiotExtensions.PodmiotFinansowy</c>, read before the save), and each settlement's repayment bank
-    /// account against <paramref name="settlementsBefore"/>.
+    /// account against <paramref name="settlementsBefore"/>. <paramref name="expectedPrintedNip"/> (a
+    /// <see cref="SupplierFromOwnCompany"/> change: the target's NIP) is the NIP the printed contractor data must carry.
     /// </summary>
     public static List<string> NotKept(
         string symbol,
@@ -1107,10 +1562,16 @@ public static class DocumentPartyRules
         decimal netBefore,
         decimal grossBefore,
         IReadOnlyList<Settlement> settlementsBefore,
-        string? customerBankAccountBefore)
+        string? customerBankAccountBefore,
+        string? expectedPrintedNip = null)
     {
         var errors = new List<string>();
         var effective = Effective(symbol, saved.Parties);
+        if (PrintedNipNotKept(saved.MainHistoryNip, expectedPrintedNip) is { } nipError)
+        {
+            errors.Add(nipError);
+        }
+
         if (saved.CustomerBankAccount != customerBankAccountBefore)
         {
             errors.Add($"the contractor bank account (RachunekBankowyKlienta) is {MaskAccount(saved.CustomerBankAccount)}, it was " +
@@ -1217,9 +1678,29 @@ public static class DocumentPartyRules
     internal static string Describe(LinkedDocument document) =>
         $"{document.Number ?? document.Symbol ?? "document"} (id {document.Id}, {document.Relation})";
 
+    /// <summary><see cref="Describe(LinkedDocument)"/>, without the id and number of a document the key may not see.</summary>
+    private static string Describe(LinkedDocument document, IReadOnlyCollection<string> grantedBranches) =>
+        LinkReadable(document, grantedBranches)
+            ? Describe(document)
+            : $"{document.Symbol ?? "a document"} in a branch this API key was not granted ({document.Relation})";
+
     private static string Describe(Line line) =>
         $"{line.Quantity.ToString(CultureInfo.InvariantCulture)} × {Money(line.UnitNet)} net / {Money(line.UnitGross)} gross, " +
         $"{Money(line.Net)} net / {Money(line.Gross)} gross, VAT {line.VatRate ?? "(none)"}";
+
+    private static string Describe(StockRecord r)
+    {
+        var parts = new List<string> { $"{r.Kind} {r.Id} of line {r.LineId}" };
+        if (r.Kind != StockLot && r.LotId is int lot) parts.Add($"lot {lot}");
+        if (r.Kind is StockIssue or StockReservation && r.ReceiptId is int receipt) parts.Add($"receipt {receipt}");
+        parts.Add($"quantity {r.Quantity.ToString(CultureInfo.InvariantCulture)}");
+        if (r.Date is DateTime date) parts.Add(DocumentDatesRules.Day(date));
+        if (r.Warehouse != null) parts.Add($"warehouse {r.Warehouse}");
+        if (r.DocumentId is int document) parts.Add($"by {r.DocumentNumber ?? "document"} (id {document})");
+        if (r.Withheld) parts.Add("by a document in a branch this API key was not granted");
+        if (r.Cost is decimal cost) parts.Add($"cost {Money(cost)}");
+        return $"({string.Join(", ", parts)})";
+    }
 
     private static string Describe(PaymentTerms payment) =>
         $"kind {payment.Kind}, {Money(payment.Amount)}, due {DocumentDatesRules.Day(payment.DueDate)}, form {Id(payment.FormId)}";
@@ -1230,6 +1711,9 @@ public static class DocumentPartyRules
         "FS" => $"A different {role} is a different invoice: issue a correction invoice (KFS); that is out of scope here.",
         "FZ" => "A different seller is another supplier's invoice: correct it, or delete it and enter the supplier's invoice; " +
                 "that is out of scope here.",
+        "PZ" when role == Supplier => "A different supplier is out of scope here, unless the PZ names the own company " +
+                                      "(Nexo's PodmiotMojaFirma card, or a card with its NIP) as a placeholder supplier: " +
+                                      "correct the PZ in Nexo.",
         _ => $"A different {role} is out of scope here: correct the {symbol} in Nexo.",
     };
 
