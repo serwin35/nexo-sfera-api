@@ -4,8 +4,8 @@ using System.Text.Json.Serialization;
 namespace NexoSferaApi.Models.Requests;
 
 /// <summary>
-/// Body of <c>PUT /api/documents/{id}/payment-terms</c>: the one deferred payment a saved FS, KFS, FZ or KFZ is to have
-/// instead of its current payment, for the document's full amount. Name the payment form by <see cref="PaymentMethodId"/>
+/// Body of <c>PUT /api/documents/{id}/payment-terms</c>: the one payment a saved FS, KFS, FZ or KFZ is to have
+/// instead of its current one, for the document's full amount: deferred, or immediate with <see cref="PaymentDate"/>. Name the payment form by <see cref="PaymentMethodId"/>
 /// or <see cref="PaymentMethod"/>, and the due date by <see cref="DueDate"/> or <see cref="DueDays"/>.
 /// </summary>
 public class DocumentPaymentTermsRequest
@@ -21,6 +21,12 @@ public class DocumentPaymentTermsRequest
 
     /// <summary>Term in days (<c>PlatnoscDokumentu.TerminDni</c>); Nexo computes the due date. Or <see cref="DueDate"/>.</summary>
     public int? DueDays { get; set; }
+
+    /// <summary>
+    /// Date of an immediate payment (FS and FZ; <c>PlatnoscDokumentu.Data</c>): the date of the KP/KW or bank operation
+    /// Nexo creates for it. Instead of <see cref="DueDate"/> and <see cref="DueDays"/>; always stated, never defaulted.
+    /// </summary>
+    public DateTime? PaymentDate { get; set; }
 
     /// <summary>Check everything and report what would change, without saving.</summary>
     public bool DryRun { get; set; }

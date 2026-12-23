@@ -228,9 +228,10 @@ public static class ReceiptLinePrice
     /// <summary>
     /// The issues (<c>Rozchody</c> with a <c>Wydanie</c>) that took from the lot of the line's receipt
     /// (<c>Partia.Przyjecie</c>), returns re-issued included. Read only. A document outside the API key's branches keeps
-    /// its row, date and quantity, not its id and number (<see cref="DocumentReadScope.Readable"/>).
+    /// its row, date and quantity, not its id, number and the issue's cost (<see cref="DocumentReadScope.Readable"/>), as
+    /// <c>receipt-lines</c> and <c>party</c> withhold them in their stock.
     /// </summary>
-    private static List<ReceiptLineIssueDto> Issues(Uchwyt sfera, int intakeId, IReadOnlyCollection<string> grantedBranches)
+    internal static List<ReceiptLineIssueDto> Issues(Uchwyt sfera, int intakeId, IReadOnlyCollection<string> grantedBranches)
     {
         var magazynier = sfera.PodajObiektTypu<IMagazynier>();
         return magazynier.Dane.Rozchody()
@@ -257,16 +258,17 @@ public static class ReceiptLinePrice
                     IssueId = r.Id,
                     Date = r.Data,
                     Quantity = r.Ilosc,
-                    WarehouseCost = r.Cost,
+                    WarehouseCost = readable ? r.Cost : null,
                     DocumentId = readable ? r.DocumentId : null,
                     DocumentNumber = readable ? r.Number : null,
+                    DocumentAccessible = r.DocumentId == null ? null : readable,
                 };
             })
             .ToList();
     }
 
     /// <summary>The first day the line's receipt entered stock (<c>Przychody.Data</c>, returns aside), read only.</summary>
-    private static DateTime? ReceiptDay(Uchwyt sfera, int intakeId)
+    internal static DateTime? ReceiptDay(Uchwyt sfera, int intakeId)
     {
         var magazynier = sfera.PodajObiektTypu<IMagazynier>();
         var days = magazynier.Dane.Przychody("Partia")

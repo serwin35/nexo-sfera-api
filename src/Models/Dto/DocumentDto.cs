@@ -513,6 +513,14 @@ public class DocumentCapabilitiesDto
     public IReadOnlyList<string> DocumentPartyFields { get; set; } = Array.Empty<string>();
 
     /// <summary>
+    /// Document symbols and the party roles <c>PUT /api/documents/{id}/party</c> also moves from the own company's card (a
+    /// placeholder: Nexo's <c>PodmiotMojaFirma</c>, or a card with its NIP) to a card of another taxpayer, e.g.
+    /// <c>PZ: [supplier]</c>. A bridge without the entry moves a role only between cards with the same NIP.
+    /// </summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<string>> DocumentPartyFromOwnCompany { get; set; } =
+        new Dictionary<string, IReadOnlyList<string>>();
+
+    /// <summary>
     /// The document symbols <c>POST /api/documents/{id}/cancel</c> (<c>cancel</c>) and <c>DELETE /api/documents/{id}</c>
     /// (<c>delete</c>) take, e.g. <c>cancel: [FZ, PZ, WZ]</c>. Absent while the bridge has them off
     /// (<c>DocumentRemoval:Enabled</c> not true): then both answer 404, as on a bridge without them.
@@ -595,6 +603,12 @@ public class DocumentCapabilitiesDto
     public IReadOnlyList<string> DocumentPaymentTerms { get; set; } = Array.Empty<string>();
 
     /// <summary>
+    /// Document symbols the same endpoint gives one immediate payment (<c>paymentDate</c>). A bridge without the entry
+    /// refuses the field.
+    /// </summary>
+    public IReadOnlyList<string> DocumentImmediatePayment { get; set; } = Array.Empty<string>();
+
+    /// <summary>
     /// Endpoints (relative to <c>/api/documents</c>) that add the payment the request asks for (form, kind, due date or
     /// term) instead of Nexo's default, and refuse one Nexo does not allow: <c>sales-invoice</c>, <c>receipt</c>.
     /// </summary>
@@ -660,6 +674,18 @@ public class DocumentCapabilitiesDto
     /// every warehouse document update.
     /// </summary>
     public IReadOnlyList<string> WarehouseDocumentUpdateFields { get; set; } = Array.Empty<string>();
+
+    /// <summary>
+    /// The document symbols whose saved lines <c>PUT /api/warehouse-documents/{id}/receipt-lines</c> changes in one save
+    /// (PZ). A bridge without the entry has no such endpoint.
+    /// </summary>
+    public IReadOnlyList<string> ReceiptLineEdit { get; set; } = Array.Empty<string>();
+
+    /// <summary>The <c>op</c> values of <c>receipt-lines</c>: change, add, remove.</summary>
+    public IReadOnlyList<string> ReceiptLineEditOperations { get; set; } = Array.Empty<string>();
+
+    /// <summary>The body fields of <c>receipt-lines</c>; any other field is refused by name.</summary>
+    public IReadOnlyList<string> ReceiptLineEditFields { get; set; } = Array.Empty<string>();
 
     /// <summary>
     /// The <c>by-number</c> endpoints, as paths, that compare the full number exactly (letter case aside) and answer 409
@@ -945,11 +971,19 @@ public class ReceiptLineIssueDto
     public int IssueId { get; set; }
     public DateTime Date { get; set; }
     public decimal Quantity { get; set; }
-    /// <summary>The issue's warehouse cost now (<c>Rozchod.KosztMagazynowy</c>).</summary>
+    /// <summary>
+    /// The issue's warehouse cost now (<c>Rozchod.KosztMagazynowy</c>); null, withheld with the document, when the issuing
+    /// document is outside the API key's branches.
+    /// </summary>
     public decimal? WarehouseCost { get; set; }
     public int? DocumentId { get; set; }
     /// <summary>Full number of the issuing document; null for a document outside the API key's branches.</summary>
     public string? DocumentNumber { get; set; }
+    /// <summary>
+    /// true: the issuing document is shown; false: it is in a branch the API key was not granted, so its id, number and the
+    /// issue's cost are withheld; null: no issuing document.
+    /// </summary>
+    public bool? DocumentAccessible { get; set; }
 }
 
 /// <summary>The <c>POST /api/inventory/cost-correction</c> request the changed receipt needs, dry run first.</summary>

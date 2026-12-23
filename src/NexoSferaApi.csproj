@@ -104,6 +104,14 @@
     </ItemGroup>
   </Target>
 
+  <!-- Configuration (Configuration/HostSettings.cs): appsettings.json, tracked, ships with every build. The host-only
+       appsettings.Secrets.json and the local-development appsettings.Development.json never reach a publish output, so
+       no release carries them and copying a release over the bridge's folder cannot replace the host's secrets. -->
+  <ItemGroup>
+    <Content Update="appsettings.Secrets.json" CopyToPublishDirectory="Never" />
+    <Content Update="appsettings.Development.json" CopyToPublishDirectory="Never" />
+  </ItemGroup>
+
   <PropertyGroup>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);1591</NoWarn>

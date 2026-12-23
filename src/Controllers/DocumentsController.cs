@@ -810,9 +810,12 @@ public class DocumentsController : ControllerBase
     /// (<c>receivables</c>, <c>payables</c>: one compensation of several documents; a bridge without them takes one pair
     /// only and refuses the request without <c>documentId</c>). <c>documentPaymentTerms</c> lists the document symbols
     /// <c>PUT {id}/payment-terms</c> changes to a deferred payment; a bridge without the entry has no such endpoint.
+    /// <c>documentImmediatePayment</c> lists the ones it gives an immediate payment (<c>paymentDate</c>).
     /// <c>documentPartyRoles</c> maps each document symbol to the party roles <c>PUT {id}/party</c> moves to another
     /// contractor card (the first is the document's main contractor), and <c>documentPartyFields</c> lists its body fields;
-    /// a bridge without them has no such endpoint (404). <c>documentRemoval</c> maps <c>cancel</c> and <c>delete</c> to the
+    /// a bridge without them has no such endpoint (404). <c>documentPartyFromOwnCompany</c> maps a symbol to the roles that
+    /// also move from the own company's card (a placeholder) to another taxpayer (<c>PZ: [supplier]</c>); a bridge without
+    /// it moves a role only between cards with the same NIP. <c>documentRemoval</c> maps <c>cancel</c> and <c>delete</c> to the
     /// document symbols <c>POST {id}/cancel</c> and <c>DELETE {id}</c> take, and <c>documentRemovalFields</c> lists their
     /// body fields; both are listed only while <c>DocumentRemoval:Enabled</c> is true, and a bridge without them answers
     /// 404 on both endpoints.
@@ -835,7 +838,10 @@ public class DocumentsController : ControllerBase
     /// them has the old dynamic <c>purchase-invoice-correction</c>, which drops line changes, and no KPZ endpoint.
     /// <c>documentUpdateFields</c> and <c>warehouseDocumentUpdateFields</c> list the fields <c>PATCH /api/documents/{id}</c>
     /// and <c>PATCH /api/warehouse-documents/{id}</c> write, all or nothing (any other field is refused); a bridge without
-    /// them saves what it can and logs the rest. <c>numberLookup</c> lists the <c>by-number</c> endpoints that match the
+    /// them saves what it can and logs the rest. <c>receiptLineEdit</c> lists the document symbols whose saved lines
+    /// <c>PUT /api/warehouse-documents/{id}/receipt-lines</c> changes in one save (PZ: change quantity and/or net price, add,
+    /// remove), with <c>receiptLineEditOperations</c> and <c>receiptLineEditFields</c>; a bridge without them has no such
+    /// endpoint. <c>numberLookup</c> lists the <c>by-number</c> endpoints that match the
     /// full number exactly and answer 409 for a number several documents carry; a bridge without it may return a document
     /// whose number only contains the one asked for. <c>receiptInvoicing</c> true: <c>GET receipts-to-invoice</c> lists the
     /// receipts with the buyer's NIP that need a sales invoice "do paragonu", and <c>GET {id}</c> of a receipt carries
@@ -851,6 +857,7 @@ public class DocumentsController : ControllerBase
             ExplicitDocumentNumber = ExplicitDocumentNumber.SupportedEndpoints,
             DocumentPartyRoles = DocumentPartyRules.SupportedRoles,
             DocumentPartyFields = DocumentPartyRules.SupportedFields,
+            DocumentPartyFromOwnCompany = DocumentPartyRules.FromOwnCompanyRoles,
             DocumentRemoval = removalEnabled ? DocumentRemovalRules.SupportedSymbols : null,
             DocumentRemovalFields = removalEnabled ? DocumentRemovalRules.SupportedFields : null,
             InvoiceForm = InvoiceForm.SupportedEndpoints,
@@ -866,6 +873,7 @@ public class DocumentsController : ControllerBase
             DocumentSettlementKinds = BankSettlementRules.DocumentSettlementKinds,
             DocumentSettlementOptions = BankSettlementRules.DocumentSettlementOptions,
             DocumentPaymentTerms = DocumentPaymentTermsRules.SupportedSymbols,
+            DocumentImmediatePayment = DocumentImmediatePaymentRules.SupportedSymbols,
             RequestedPayment = RequestedPaymentRules.SupportedEndpoints,
             CustomerTradeCredit = CustomerTradeCreditRules.SupportedOperations,
             CustomerUpdateFields = CustomerUpdateRules.WritableFields,
@@ -879,6 +887,9 @@ public class DocumentsController : ControllerBase
             PurchaseCorrectionFields = PurchaseCorrectionRules.SupportedFields,
             DocumentUpdateFields = DocumentHeaderRules.DocumentFields,
             WarehouseDocumentUpdateFields = DocumentHeaderRules.WarehouseFields,
+            ReceiptLineEdit = ReceiptLinesRules.SupportedSymbols,
+            ReceiptLineEditOperations = ReceiptLinesRules.SupportedOperations,
+            ReceiptLineEditFields = ReceiptLinesRules.SupportedFields,
             NumberLookup = DocumentByNumber.SupportedEndpoints,
             ReceiptInvoicing = true
         }));
@@ -7275,7 +7286,9 @@ public class DocumentsController : ControllerBase
 
     /// <summary>
     /// Replaces the payment of a saved FS, KFS, FZ or KFZ with one deferred payment (form and due date), for the full
-    /// amount; removes the KP/KW or bank operation Nexo created for an immediate payment in the same save.
+    /// amount; removes the KP/KW or bank operation Nexo created for an immediate payment in the same save. With
+    /// <c>paymentDate</c> (FS, FZ) an unpaid deferred payment becomes one immediate payment, for which Nexo creates the
+    /// KP/KW or bank operation on that date (<see cref="DocumentImmediatePaymentRules"/>).
     /// </summary>
     /// <remarks>
     /// Typed (<see cref="DocumentPaymentTermsWriter"/>), in one <c>ExecuteWithLockAsync</c>: checks, the change and the
@@ -7413,7 +7426,8 @@ public class DocumentsController : ControllerBase
     /// <summary>
     /// Moves one party role of a saved document to another card of the same taxpayer (same NIP): the buyer, recipient or
     /// payer of an FS, the recipient, buyer or payer of a WZ, the seller of an FZ, the supplier of a PZ (e.g. off a duplicate
-    /// card before it is deleted).
+    /// card before it is deleted). One exception: the supplier of a PZ entered on the own company's card (a placeholder)
+    /// moves to the real supplier, another taxpayer.
     /// </summary>
     /// <remarks>
     /// Typed (<see cref="DocumentPartyWriter"/>), in one <c>ExecuteWithLockAsync</c>: SQL facts, checks, Nexo's own party
@@ -7434,6 +7448,22 @@ public class DocumentsController : ControllerBase
     /// no such document, or one in a branch the API key was not granted. 500: <c>Zapisz()</c> threw (read the document
     /// before retrying), or the document was saved (or, on a replay, already names the card) but a role, the printed
     /// contractor data, the totals or a settlement's contractor or repayment account is not as planned (<c>notKept</c>).
+    /// <para>
+    /// The exception (<c>changeKind: supplier-from-own-company</c>, capabilities <c>documentPartyFromOwnCompany</c>): role
+    /// <c>supplier</c> of a PZ whose supplier now is the own company (Nexo's <c>PodmiotMojaFirma</c> card, or a card with
+    /// its NIP, read from Nexo) moves to an active card with a valid NIP (a Polish NIP with its check digit or an EU VAT
+    /// number) that is neither an own company card nor carries its NIP. Also refused: a PZ with a separate seller
+    /// (<c>NabywcaSprzedawca</c>), a seller that would not follow the supplier, a buyer or recipient that would move, a PZ
+    /// that does not print the own company's NIP, and printed data Nexo would not take from the target card. Every other
+    /// refusal above still applies: an FZ linked to the PZ, a KPZ, the period lock, <c>MoznaZapisac</c>. A PZ's lots, their
+    /// receipts and every issue taken from them (<c>stockBefore</c>) are read again after the save (<c>stockAfter</c>); a
+    /// record gone or changed, or a new one the save may have made, is 500 <c>notKept</c>, and an issue or reservation
+    /// another document took meanwhile is a warning. The change is one way: the endpoint moves the supplier neither back to
+    /// the own company nor on to another taxpayer; that is corrected in Subiekt. A replay on a PZ checks the printed NIP and
+    /// returns the stock as it is now, with a warning that it was not compared with the stock before the change. An issuing document in a branch the API key was not granted shows without
+    /// its id, number and cost (<c>documentAccessible: false</c>), there and in <c>notKept</c>, as in <c>line-links</c>;
+    /// a linked document in such a branch is given by symbol and relation only (<c>accessible: false</c>).
+    /// </para>
     /// </remarks>
     [HttpPut("{id}/party")]
     [StatesSaved]

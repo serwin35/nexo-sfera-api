@@ -98,4 +98,11 @@ public class ApiKeyEntry
     /// Opis firmy/kontekstu (np. "Firma ABC Sp. z o.o.")
     /// </summary>
     public string? CompanyDescription { get; set; }
+
+    /// <summary>
+    /// Klucz administratora mostu: tylko taki zmienia konfigurację przez API (<c>PUT /api/settings/connection</c>,
+    /// <see cref="NexoSferaApi.Authentication.AdminKeyPolicy"/>). Domyślnie <c>false</c>; klucze integracji (WolfFire,
+    /// migrator) nigdy nie są administratorami.
+    /// </summary>
+    public bool IsAdmin { get; set; }
 }
