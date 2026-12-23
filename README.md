@@ -1250,6 +1250,22 @@ curl -X PUT http://localhost:5000/api/documents/4711/payment-terms \
   `removedFinanceDocument.stillExists` sprawdza, czy KP/KW lub operacja bankowa zniknęły.
 - Klient sprawdza `GET /api/documents/capabilities` → `documentPaymentTerms` (obsługiwane symbole).
 
+**Płatność natychmiastowa** (FS i FZ): zamiast terminu podaj `paymentDate`, np.
+`{ "paymentMethod": "Gotówka", "paymentDate": "2023-06-11", "dryRun": true }`. Nierozliczona płatność odroczona staje się
+jedną natychmiastową na pełną kwotę, a nexo samo tworzy dokument finansowy (`createdFinanceDocument`).
+
+- Data: KP/KW albo operacja bankowa ma datę `paymentDate` (`PlatnoscDokumentu.Data`, w Subiekcie „Inna data płatności”) i
+  numer z serii tego miesiąca. Pole jest wymagane; bez niego nexo wzięłoby datę dokumentu.
+- Kasa: stanowisko kasowe z dokumentu, a gdy go nie ma, główne stanowisko oddziału. Otwarty raport kasowy nie jest potrzebny.
+- Forma kasowa daje KP/KW. Forma bankowa (np. Przelewy24 / PayNow) daje BP/BW na rachunku przypisanym do formy, z
+  ostrzeżeniem w `warnings`: gdy ten sam przelew jest na wyciągu, dokument rozlicza operacja z wyciągu.
+- Odmowa `400` po polsku: dokument rozliczony czymś innym albo częściowo (most nie zamienia samej reszty), korekta albo
+  dokument z korektą, zaksięgowany lub wysłany do biura, FS w KSeF, okres zablokowany (data dokumentu albo płatności), data
+  objęta raportem kasowym lub sprzed otwartej sesji kasowej, data przyszła, inna płatność natychmiastowa.
+- Ta sama forma, kwota i data już są na dokumencie → `200` z `changed: false`.
+- `dryRun` tworzy dokument finansowy tylko w pamięci: `id` 0, numer to podgląd, `remainingAmount` to stan spodziewany po zapisie.
+- Klient sprawdza `documentImmediatePayment` w `capabilities`.
+
 ### Korekta dat faktury zakupu (`dates`)
 
 `PUT /api/documents/{id}/dates` poprawia daty zapisanej faktury zakupu (FZ): wystawienia (`issueDate`,

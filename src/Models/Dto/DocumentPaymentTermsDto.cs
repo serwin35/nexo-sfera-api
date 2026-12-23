@@ -10,7 +10,7 @@ public class DocumentPaymentTermsDto
     /// <summary>true: checked only, nothing saved.</summary>
     public bool DryRun { get; set; }
 
-    /// <summary>false when the document already had the requested deferred payment: nothing was changed.</summary>
+    /// <summary>false when the document already had the requested payment: nothing was changed.</summary>
     public bool Changed { get; set; }
 
     /// <summary>The document's payments before the change, as read from Nexo.</summary>
@@ -33,6 +33,18 @@ public class DocumentPaymentTermsDto
     /// run: what would be removed.
     /// </summary>
     public RemovedFinanceDocumentDto? RemovedFinanceDocument { get; set; }
+
+    /// <summary>
+    /// The finance document of the requested immediate payment (<c>paymentDate</c>); null for a deferred one. A dry run: as
+    /// Nexo made it in memory, with id 0 and a number that is only a preview.
+    /// </summary>
+    public CreatedFinanceDocumentDto? CreatedFinanceDocument { get; set; }
+
+    /// <summary>
+    /// What is left to settle: read back after the save. A dry run of an immediate payment: 0, what the save should leave
+    /// (the payment covers the whole document); otherwise as <see cref="Settlement"/> says.
+    /// </summary>
+    public decimal? RemainingAmount { get; set; }
 
     /// <summary>Things the client should know that did not stop the change.</summary>
     public List<string> Warnings { get; set; } = new();
@@ -68,4 +80,26 @@ public class RemovedFinanceDocumentDto
     /// SettlementOnly.
     /// </summary>
     public bool? StillExists { get; set; }
+}
+
+/// <summary>The finance document Nexo creates for the document's immediate payment.</summary>
+public class CreatedFinanceDocumentDto
+{
+    /// <summary>"CashReceipt" (KP), "CashDisbursement" (KW), "BankReceipt" (BP), "BankDisbursement" (BW) or "SettlementOnly".</summary>
+    public string Kind { get; set; } = string.Empty;
+
+    /// <summary>The cash or bank operation id, or the settlement id for SettlementOnly; 0 in a dry run.</summary>
+    public int Id { get; set; }
+
+    /// <summary>KP/KW number; null for a bank operation or a settlement.</summary>
+    public string? Number { get; set; }
+
+    public decimal Amount { get; set; }
+    public DateTime? Date { get; set; }
+
+    /// <summary>Cash register symbol of a KP/KW.</summary>
+    public string? CashRegister { get; set; }
+
+    /// <summary>Bank account name of a BP/BW.</summary>
+    public string? BankAccount { get; set; }
 }

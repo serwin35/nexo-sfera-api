@@ -45,7 +45,7 @@ endpoint can check without saving (`dryRun`, `validateOnly` or `apply: false`).
 | `POST receipt-return` | ZW | yes | yes |
 | `POST purchase-invoice-correction` | KFZ of a saved FZ: quantities, net prices, product swap (`PurchaseCorrectionWriter`, 3.5.1). Before, lines went through `AddCorrectionItems`, bound to members that do not exist, and were dropped | yes | yes |
 | `PATCH {id}` | See 2.1 (`DocumentHeaderWriter`, all or nothing, read back) | yes | yes |
-| `PUT {id}/payment-terms` | Replace the payment of FS/KFS/FZ/KFZ with one deferred payment (#106) | yes | yes |
+| `PUT {id}/payment-terms` | Replace the payment of FS/KFS/FZ/KFZ with one deferred payment (#106), of FS/FZ with one immediate (`paymentDate`) | yes | yes |
 | `PUT {id}/dates` | **New.** FZ issue, receipt, purchase and due dates; Nexo renumbers into the corrected period | yes | yes |
 | `POST {id}/recalculate-from-gross` | Recalculate an FS from gross (its XML summary wrongly describes `associate`) | yes | yes |
 | `POST {id}/issue-stock` | Issue the goods of a saved FS (status with automatic WZ) | yes | yes |
@@ -149,7 +149,7 @@ None of them changes business data except the diagnostics pair; diagnostics answ
 | Due date | `PATCH` `dueDate` | **Refused** (400): `Dokument` has no `TerminPlatnosci`; the term is `PlatnoscDokumentu.Termin` [meta]. Use `payment-terms` or, for an FZ, `dates`. |
 | Status | `PATCH` `statusId` | Checked on the opened copy. Refused (400): a status whose `TypyDokumentow` lacks the document's `Konfiguracja.TypDokumentu`, a cancel status (`Uniewazniony`; cancel with `POST {id}/cancel`, 3.4), a status change on a cancelled document, and a status that differs from the current one in anything but `Nazwa`, `Mnemonik`, `Opis`, `Kolejnosc` (allowlist: every other scalar member of `StatusDokumentu`, read by reflection, and the statuses it gives linked documents, read by SQL; stock and reservations go through `issue-stock`, `reservations`). The current status is accepted as is. |
 | Description | none | `PATCH` `description` is refused: `Opis` does not exist on `Dokument` [meta]; it used to overwrite the title (`Tytul`). |
-| Payment form and due date | `PUT {id}/payment-terms` | FS, KFS, FZ, KFZ; one deferred payment; refused when settled by anything else. |
+| Payment form and due date | `PUT {id}/payment-terms` | FS, KFS, FZ, KFZ; one deferred payment (FS, FZ: or one immediate); refused when settled by anything else. |
 | FZ issue, receipt and purchase dates, due date, number | `PUT {id}/dates` | **New.** See section 4. |
 | FS: recalculation from gross, stock issue, warehouse date of the issue | `recalculate-from-gross`, `issue-stock` | |
 | Line product (FZ, PZ) | `line-product` | Same quantity and net price only. |

@@ -810,6 +810,7 @@ public class DocumentsController : ControllerBase
     /// (<c>receivables</c>, <c>payables</c>: one compensation of several documents; a bridge without them takes one pair
     /// only and refuses the request without <c>documentId</c>). <c>documentPaymentTerms</c> lists the document symbols
     /// <c>PUT {id}/payment-terms</c> changes to a deferred payment; a bridge without the entry has no such endpoint.
+    /// <c>documentImmediatePayment</c> lists the ones it gives an immediate payment (<c>paymentDate</c>).
     /// <c>documentPartyRoles</c> maps each document symbol to the party roles <c>PUT {id}/party</c> moves to another
     /// contractor card (the first is the document's main contractor), and <c>documentPartyFields</c> lists its body fields;
     /// a bridge without them has no such endpoint (404). <c>documentPartyFromOwnCompany</c> maps a symbol to the roles that
@@ -872,6 +873,7 @@ public class DocumentsController : ControllerBase
             DocumentSettlementKinds = BankSettlementRules.DocumentSettlementKinds,
             DocumentSettlementOptions = BankSettlementRules.DocumentSettlementOptions,
             DocumentPaymentTerms = DocumentPaymentTermsRules.SupportedSymbols,
+            DocumentImmediatePayment = DocumentImmediatePaymentRules.SupportedSymbols,
             RequestedPayment = RequestedPaymentRules.SupportedEndpoints,
             CustomerTradeCredit = CustomerTradeCreditRules.SupportedOperations,
             CustomerUpdateFields = CustomerUpdateRules.WritableFields,
@@ -7284,7 +7286,9 @@ public class DocumentsController : ControllerBase
 
     /// <summary>
     /// Replaces the payment of a saved FS, KFS, FZ or KFZ with one deferred payment (form and due date), for the full
-    /// amount; removes the KP/KW or bank operation Nexo created for an immediate payment in the same save.
+    /// amount; removes the KP/KW or bank operation Nexo created for an immediate payment in the same save. With
+    /// <c>paymentDate</c> (FS, FZ) an unpaid deferred payment becomes one immediate payment, for which Nexo creates the
+    /// KP/KW or bank operation on that date (<see cref="DocumentImmediatePaymentRules"/>).
     /// </summary>
     /// <remarks>
     /// Typed (<see cref="DocumentPaymentTermsWriter"/>), in one <c>ExecuteWithLockAsync</c>: checks, the change and the
