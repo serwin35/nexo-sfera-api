@@ -22,9 +22,12 @@ AssemblyLoadContext.Default.Resolving += (context, assemblyName) =>
 // Synchronize SDK DLLs from nexo installation before loading any assemblies
 try
 {
-    var tempConfig = new ConfigurationBuilder()
+    // The Sfera section (NexoInstallPath, AutoSyncSdk, SdkFallbackToken...) lives in the host's secrets file.
+    var tempConfigBuilder = new ConfigurationBuilder()
         .SetBasePath(AppContext.BaseDirectory)
-        .AddJsonFile("appsettings.json", optional: true)
+        .AddJsonFile("appsettings.json", optional: true);
+    HostSettings.AddSecretsFile(tempConfigBuilder, reloadOnChange: false);
+    var tempConfig = tempConfigBuilder
         .AddEnvironmentVariables()
         .Build();
 
@@ -69,13 +72,17 @@ if (!builder.Environment.IsEnvironment("Testing"))
     EF6Initializer.Initialize();
 }
 
+// Host-only secrets (the Sfera connection and the API keys) override appsettings.json; environment variables and the
+// command line still override them (HostSettings).
+HostSettings.AddSecretsFile(builder.Configuration);
+
 // Add environment variables as configuration source with custom prefix mapping
 builder.Configuration
     .AddEnvironmentVariables()
     .AddEnvironmentVariables("SFERA_"); // For SFERA_* variables
 
 // Map environment variables to configuration (for backward compatibility)
-MapEnvironmentToConfiguration(builder.Configuration);
+HostSettings.MapEnvironmentVariables(builder.Configuration, Environment.GetEnvironmentVariable);
 
 // Add services to the container
 // documentNumber only on the actions that apply it (AppliesDocumentNumber); everywhere else 400, never ignored.
@@ -234,7 +241,7 @@ builder.Services.Configure<ApiKeySettings>(builder.Configuration.GetSection("Api
 builder.Services.AddAuthentication(ApiKeyAuthenticationDefaults.AuthenticationScheme)
     .AddApiKeyAuthentication();
 
-builder.Services.AddAuthorization();
+builder.Services.AddAuthorization(AdminKeyPolicy.Add);
 
 builder.Services.AddRateLimiter(options =>
 {
@@ -279,6 +286,25 @@ builder.Services.AddCors(options =>
 });
 
 var app = builder.Build();
+
+// No secrets file or a malformed switch: stop with the path and the names of the keys (HostSettings.StartupRefusal).
+var startupRefusal = HostSettings.StartupRefusal(app.Configuration, app.Environment);
+if (startupRefusal != null)
+{
+    app.Logger.LogCritical("{StartupRefusal}", startupRefusal);
+    await app.DisposeAsync();
+    Environment.ExitCode = 1;
+    return;
+}
+
+// The same summary as GET /api/settings/info: environment, files in use, switches, lists and log levels; no secrets.
+var configurationSummary = HostSettings.Describe(app.Configuration, app.Environment);
+app.Logger.LogInformation("Configuration: {ConfigurationSummary}",
+    System.Text.Json.JsonSerializer.Serialize(configurationSummary));
+foreach (var warning in HostSettings.StartupWarnings(app.Configuration, app.Environment))
+{
+    app.Logger.LogWarning("{ConfigurationWarning}", warning);
+}
 
 // The SDK sync ran before the host and logged to the console only; its release check goes to the host's log too.
 NexoSdkSynchronizer.LogBuildCheck(app.Logger);
@@ -360,43 +386,6 @@ catch (Exception ex)
 }
 
 app.Run();
-
-// Helper function to map environment variables to configuration
-static void MapEnvironmentToConfiguration(ConfigurationManager config)
-{
-    // Map SFERA_* environment variables to Sfera:* configuration
-    var envMappings = new Dictionary<string, string>
-    {
-        { "SFERA_SERVER", "Sfera:Server" },
-        { "SFERA_DATABASE", "Sfera:Database" },
-        { "SFERA_USE_WINDOWS_AUTH", "Sfera:UseWindowsAuth" },
-        { "SFERA_SQL_LOGIN", "Sfera:SqlLogin" },
-        { "SFERA_SQL_PASSWORD", "Sfera:SqlPassword" },
-        { "SFERA_NEXO_LOGIN", "Sfera:NexoLogin" },
-        { "SFERA_NEXO_PASSWORD", "Sfera:NexoPassword" },
-        { "SFERA_PRODUCT", "Sfera:Product" },
-        { "SFERA_NEXO_INSTALL_PATH", "Sfera:NexoInstallPath" },
-        { "SFERA_AUTO_SYNC_SDK", "Sfera:AutoSyncSdk" },
-        { "API_KEY", "ApiKeys:Keys:0:Key" },
-        { "API_PORT", "Kestrel:Endpoints:Http:Url" }
-    };
-
-    foreach (var mapping in envMappings)
-    {
-        var envValue = Environment.GetEnvironmentVariable(mapping.Key);
-        if (!string.IsNullOrEmpty(envValue))
-        {
-            if (mapping.Key == "API_PORT")
-            {
-                config[mapping.Value] = $"http://0.0.0.0:{envValue}";
-            }
-            else
-            {
-                config[mapping.Value] = envValue;
-            }
-        }
-    }
-}
 
 public partial class Program
 {
