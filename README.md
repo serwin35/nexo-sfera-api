@@ -1237,8 +1237,9 @@ curl -X PUT http://localhost:5000/api/documents/4711/payment-terms \
 - Odmowa `400`, nic nie jest zapisane: dokument rozliczony czymś innym niż jego płatność natychmiastowa (BP/BW,
   kompensata, KP/KW kilku dokumentów, KP użyty jako przedpłata), operacja bankowa z wyciągu, paragon, dokument
   anulowany, fiskalny, w walucie innej niż PLN, z kilkoma płatnościami lub ratami, płatność na inną kwotę niż do
-  zapłaty, faktura sprzedaży wysłana do KSeF (numer KSeF albo status wysłania). Odmowa nexo (okres zablokowany,
-  zamknięty raport kasowy) wraca z komunikatem nexo.
+  zapłaty, faktura sprzedaży z wygenerowaną e-Fakturą albo w KSeF (przechodzą tylko statusy `DoWyslaniaNieWygenerowano`,
+  `NieDotyczy`, `NiePodlegaWysylce`; status nieczytelny → odmowa). Odmowa nexo (okres zablokowany, zamknięty raport
+  kasowy) wraca z komunikatem nexo.
 - `404` z jednym komunikatem (`documentId N: not found, or not in a branch this API key was granted.`): nie ma takiego
   dokumentu albo jest w oddziale nienadanym kluczowi API. Sprawdzane najpierw, więc o takim dokumencie nie pada nic
   więcej (numer, płatności, KSeF, rozliczenie, `changed: false`, `409`).
@@ -1260,7 +1261,7 @@ jedną natychmiastową na pełną kwotę, a nexo samo tworzy dokument finansowy 
 - Forma kasowa daje KP/KW. Forma bankowa (np. Przelewy24 / PayNow) daje BP/BW na rachunku przypisanym do formy, z
   ostrzeżeniem w `warnings`: gdy ten sam przelew jest na wyciągu, dokument rozlicza operacja z wyciągu.
 - Odmowa `400` po polsku: dokument rozliczony czymś innym albo częściowo (most nie zamienia samej reszty), korekta albo
-  dokument z korektą, zaksięgowany lub wysłany do biura, FS w KSeF, okres zablokowany (data dokumentu albo płatności), data
+  dokument z korektą, zaksięgowany lub wysłany do biura, FS z e-Fakturą lub w KSeF, okres zablokowany (data dokumentu albo płatności), data
   objęta raportem kasowym lub sprzed otwartej sesji kasowej, data przyszła, inna płatność natychmiastowa.
 - Ta sama forma, kwota i data już są na dokumencie → `200` z `changed: false`.
 - `dryRun` tworzy dokument finansowy tylko w pamięci: `id` 0, numer to podgląd, `remainingAmount` to stan spodziewany po zapisie.

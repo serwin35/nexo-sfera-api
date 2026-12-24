@@ -56,6 +56,23 @@ public static class DocumentPaymentTermsRules
         "WTrakcieWysylania", "Wyslano", "PrzyjetoWKsef", "PobranoUPO", "NumerNadanyRecznie"
     };
 
+    /// <summary>
+    /// The only <c>StatusKSeF</c> values of a sales document whose payment may change: no e-invoice was generated yet, or
+    /// none will be. A generated e-invoice holds the payment (FA(3) <c>Platnosc</c>) even before it is sent, so every other
+    /// status, and one that cannot be read, refuses.
+    /// </summary>
+    public static IReadOnlyList<string> PassingKsefStatuses => DocumentPartyRules.PassingKsefStatuses;
+
+    /// <summary>
+    /// Whether the document's KSeF state fixes its payment: a sales document with a KSeF number or a status outside
+    /// <see cref="PassingKsefStatuses"/>. A purchase invoice is only received from KSeF.
+    /// </summary>
+    public static bool KsefFixesPayment(DocumentFacts document) =>
+        IsSales(document.Symbol)
+        && (!string.IsNullOrWhiteSpace(document.KsefNumber)
+            || document.KsefStatus == null
+            || !PassingKsefStatuses.Contains(document.KsefStatus, StringComparer.Ordinal));
+
     private static readonly string[] SalesSymbols = { "FS", "KFS" };
     private static readonly string[] Kinds = { "Prepayment", "Immediate", "Deferred" };
 
@@ -332,6 +349,14 @@ public static class DocumentPaymentTermsRules
         else if (document.KsefStatus != null && SentKsefStatuses.Contains(document.KsefStatus, StringComparer.Ordinal))
         {
             errors.Add($"{name}: its KSeF status is {document.KsefStatus}; an invoice sent to KSeF keeps its payment terms.");
+        }
+        else if (KsefFixesPayment(document))
+        {
+            errors.Add(document.KsefStatus == null
+                ? $"{name}: its KSeF status could not be read, so it cannot be shown that no e-invoice holds its payment terms; " +
+                  "nothing was changed."
+                : $"{name}: its KSeF status is {document.KsefStatus}; an e-invoice was generated with its payment terms. Only " +
+                  $"{string.Join(", ", PassingKsefStatuses)} are changed here.");
         }
 
         if (document.SettlementId == null)

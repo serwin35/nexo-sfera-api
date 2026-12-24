@@ -27,7 +27,7 @@ public sealed class DocumentPaymentTermsRulesTests
         bool canceled = false,
         bool fromFiscalDevice = false,
         string? ksefNumber = null,
-        string? ksefStatus = null,
+        string? ksefStatus = "NieDotyczy",
         int installments = 1,
         IReadOnlyList<Rules.Payment>? payments = null) =>
         new(
@@ -253,11 +253,23 @@ public sealed class DocumentPaymentTermsRulesTests
     {
         var numbered = Rules.CheckDocument(PaidAtIssue(symbol: "FS", finance: Kw(kind: Rules.FinanceKind.CashReceipt), ksefNumber: "5260001246-20260210-ABC"), NoBranches);
         var sent = Rules.CheckDocument(PaidAtIssue(symbol: "FS", finance: Kw(kind: Rules.FinanceKind.CashReceipt), ksefStatus: "PrzyjetoWKsef"), NoBranches);
-        var queued = Rules.CheckDocument(PaidAtIssue(symbol: "FS", finance: Kw(kind: Rules.FinanceKind.CashReceipt), ksefStatus: "DoWyslania"), NoBranches);
 
         Assert.Equal(new[] { "documentId 12 (FS 2022/02/8): it has KSeF number 5260001246-20260210-ABC; an invoice sent to KSeF keeps its payment terms." }, numbered);
         Assert.Equal(new[] { "documentId 12 (FS 2022/02/8): its KSeF status is PrzyjetoWKsef; an invoice sent to KSeF keeps its payment terms." }, sent);
-        Assert.Empty(queued);
+    }
+
+    [Theory]
+    [InlineData("FS")]
+    [InlineData("KFS")]
+    public void ASalesDocumentWithAGeneratedEInvoiceIsRefused(string symbol)
+    {
+        List<string> Check(string? status) => Rules.CheckDocument(
+            PaidAtIssue(symbol: symbol, finance: Kw(kind: Rules.FinanceKind.CashReceipt), ksefStatus: status), NoBranches);
+
+        Assert.All(new[] { "DoWyslania", "BladWysylki", "NiezgodneZeSchematem", "Nieokreslony" }, status =>
+            Assert.Contains($"its KSeF status is {status}; an e-invoice was generated", Assert.Single(Check(status))));
+        Assert.Contains("its KSeF status could not be read", Assert.Single(Check(null)));
+        Assert.All(Rules.PassingKsefStatuses, status => Assert.Empty(Check(status)));
     }
 
     [Fact]

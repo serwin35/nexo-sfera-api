@@ -148,12 +148,17 @@ public static class DocumentImmediatePaymentRules
             errors.Add($"{name}: dokument jest w walucie {document.Currency ?? "nieznanej"}; zmieniane są tylko dokumenty w {Terms.SystemCurrency}.");
         }
 
-        // The payment form and date are part of the sales invoice sent to KSeF (FA(3) Platnosc).
-        if (Terms.IsSales(document.Symbol)
-            && (!string.IsNullOrWhiteSpace(document.KsefNumber)
-                || (document.KsefStatus != null && Terms.SentKsefStatuses.Contains(document.KsefStatus, StringComparer.Ordinal))))
+        // The payment form and date are part of the sales e-invoice (FA(3) Platnosc) from the moment it is generated.
+        if (Terms.KsefFixesPayment(document))
         {
-            errors.Add($"{name}: faktura jest w KSeF ({document.KsefNumber ?? document.KsefStatus}); jej płatności się nie zmienia.");
+            var sent = !string.IsNullOrWhiteSpace(document.KsefNumber)
+                       || Terms.SentKsefStatuses.Contains(document.KsefStatus, StringComparer.Ordinal);
+            errors.Add(sent
+                ? $"{name}: faktura jest w KSeF ({document.KsefNumber ?? document.KsefStatus}); jej płatności się nie zmienia."
+                : document.KsefStatus == null
+                    ? $"{name}: nie udało się odczytać statusu KSeF faktury; nic nie zmieniono."
+                    : $"{name}: faktura ma wygenerowaną e-Fakturę (status KSeF: {document.KsefStatus}), a w niej płatność; " +
+                      "jej płatności się nie zmienia.");
         }
 
         if (state.Corrections > 0)

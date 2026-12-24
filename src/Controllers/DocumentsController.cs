@@ -7294,8 +7294,8 @@ public class DocumentsController : ControllerBase
     /// Typed (<see cref="DocumentPaymentTermsWriter"/>), in one <c>ExecuteWithLockAsync</c>: checks, the change and the
     /// one <c>Zapisz()</c>, then the read-back. Refused (400, nothing saved) for a document settled by anything but its
     /// own immediate payment (a BP or BW, a compensation, a KP of several documents), a receipt, a cancelled, fiscal,
-    /// foreign-currency or several-instalment document, a sales invoice sent to KSeF, and whatever Nexo refuses (a locked
-    /// period, a closed cash report). <c>expected</c> that does not match: 409. A document that already has the requested
+    /// foreign-currency or several-instalment document, a sales invoice with a generated e-invoice or in KSeF, and whatever
+    /// Nexo refuses (a locked period, a closed cash report). <c>expected</c> that does not match: 409. A document that already has the requested
     /// payment: 200 with <c>changed: false</c>. 404, one message for both: no such document, or one in a branch the API key
     /// was not granted; checked first, so nothing else is said of such a document.
     /// </remarks>
