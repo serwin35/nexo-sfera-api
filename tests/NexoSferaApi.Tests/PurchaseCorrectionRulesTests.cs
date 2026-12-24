@@ -634,6 +634,15 @@ public sealed class PurchaseCorrectionRulesTests
     }
 
     [Fact]
+    public void TheTraceShowsThePaymentTheSaveWouldSettle()
+    {
+        Assert.Equal("payment: 1 payment(s) [Przelew (2) -123.00 due 2027-01-06], amount to pay -123.00",
+            Rules.PaymentTrace(new[] { new Rules.HeldPayment("Przelew", 2, -123m, new DateTime(2027, 1, 6)) }, -123m));
+        Assert.Equal("payment: 0 payment(s) [], amount to pay 0.00", Rules.PaymentTrace(Array.Empty<Rules.HeldPayment>(), 0m));
+        Assert.Contains("? (no form) 1.50 due (no date)", Rules.PaymentTrace(new[] { new Rules.HeldPayment(null, null, 1.5m, null) }, 1.5m));
+    }
+
+    [Fact]
     public void AWarehouseDateOnOrBeforeTheLockIsRefused()
     {
         var locked = new PeriodLock.State(new DateTime(2026, 11, 30), null, false, DocumentDatesRules.EntryField, false);

@@ -95,7 +95,7 @@ public static class PurchaseCorrectionRules
         ["branchSymbol"] = "a correction takes the branch of the document it corrects",
         ["correctionReason"] = "Nexo keeps no reason on a purchase correction's header (only per line, a dictionary entry, " +
                                "PozycjaKorekty.PrzyczynaKorekty, which the bridge does not set); put it in notes",
-        ["refundPaymentMethodId"] = "the correction's payment is left as Nexo sets it",
+        ["refundPaymentMethodId"] = "the correction's payment is the one Nexo sets, else the corrected invoice's deferred payment form; it cannot be chosen",
         ["reserveNumber"] = "the correction takes Nexo's next number; validateOnly shows it",
         ["dryRun"] = "replaced by validateOnly",
     };
@@ -742,6 +742,19 @@ public static class PurchaseCorrectionRules
             ? null
             : $"warehouseDate: {Day(day)} is on or before Nexo's period lock {Day(locked)}; the stock the KFZ moves would be " +
               "dated in a closed period. Send a later warehouseDate (by default the receiptDate), or unlock the period in Nexo first.";
+
+    /// <summary>A payment of the unsaved correction as Nexo holds it.</summary>
+    public sealed record HeldPayment(string? Form, int? FormId, decimal Amount, DateTime? DueDate);
+
+    /// <summary>
+    /// The trace step of a KFZ's payment: each payment's form, amount and due date (Nexo sets the date) and the correction's
+    /// amount to pay, so that whoever approves a <c>validateOnly</c> sees what the save would settle.
+    /// </summary>
+    public static string PaymentTrace(IReadOnlyList<HeldPayment> payments, decimal amountToPay) =>
+        $"payment: {payments.Count} payment(s) [" +
+        string.Join(", ", payments.Select(p => $"{p.Form ?? "?"} ({p.FormId?.ToString() ?? "no form"}) " +
+            $"{p.Amount.ToString("0.00", CultureInfo.InvariantCulture)} due {(p.DueDate is DateTime due ? Day(due) : "(no date)")}")) +
+        $"], amount to pay {amountToPay.ToString("0.00", CultureInfo.InvariantCulture)}";
 
     /// <summary>The correction's dates against the corrected document's: not before them.</summary>
     public static List<string> CheckDates(Kind kind, PurchaseCorrectionRequest request, DocumentFacts document)

@@ -377,8 +377,10 @@ public static class PurchaseCorrectionWriter
 
         if (errors.Count == 0 && opened.Payments != null)
         {
-            errors.AddRange(AddDeferredPayment(opened.Payments, header, corrected.Entity));
-            result.Trace.Add(Snapshot("payment", header));
+            errors.AddRange(AddDeferredPayment(opened.Payments, header, corrected.Entity, out var heldPayments));
+            result.Trace.Add(Rules.PaymentTrace(
+                heldPayments.Select(p => new Rules.HeldPayment(p.FormaPlatnosci?.Nazwa, p.FormaPlatnosci?.Id, p.KwotaDokumentu, p.Termin)).ToList(),
+                header.KwotaDoZaplaty));
         }
 
         // What Nexo holds before its whole validation; a refusal carries it as before.
@@ -407,10 +409,12 @@ public static class PurchaseCorrectionWriter
     /// Defers the amount of the KFZ by the corrected FZ's deferred payment form when Nexo left the correction without
     /// payments, as <see cref="SalesCorrectionWriter"/> does for a KFS: Nexo refuses the save otherwise ("Suma płatności
     /// (0,00 PLN) nie jest równa kwocie do zwrotu"). Returns the reasons it could not (empty when the payments are in
-    /// place or none is needed).
+    /// place or none is needed); <paramref name="held"/>: the correction's payments after it, for the trace.
     /// </summary>
-    private static List<string> AddDeferredPayment(IPlatnosciNaDokumencie payments, Dokument header, Dokument original)
+    private static List<string> AddDeferredPayment(
+        IPlatnosciNaDokumencie payments, Dokument header, Dokument original, out List<PlatnoscDokumentu> held)
     {
+        held = header.PlatnosciDokumentow.ToList();
         var originalPayments = original.PlatnosciDokumentow
             .Where(p => p.FormaPlatnosci != null)
             .Select(p => new SalesCorrectionWriter.OriginalPayment(p.FormaPlatnosci.Id, (int)p.RodzajPlatnosci == 3))
@@ -435,8 +439,8 @@ public static class PurchaseCorrectionWriter
 
         // Read back with the added ones: the collection may not list a new payment before the save.
         var added = payments.DodajPlatnoscOdroczona(form);
-        var now = header.PlatnosciDokumentow.Concat(added).Distinct().ToList();
-        var mismatch = SalesCorrectionWriter.RefundMismatch(now.Sum(p => p.KwotaDokumentu), header.KwotaDoZaplaty);
+        held = header.PlatnosciDokumentow.Concat(added).Distinct().ToList();
+        var mismatch = SalesCorrectionWriter.RefundMismatch(held.Sum(p => p.KwotaDokumentu), header.KwotaDoZaplaty);
         return mismatch == null ? new List<string>() : new List<string> { mismatch };
     }
 
