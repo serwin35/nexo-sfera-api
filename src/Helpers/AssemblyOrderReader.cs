@@ -15,11 +15,13 @@ namespace NexoSferaApi.Helpers;
 /// <para>
 /// A caller decides on these reads whether to issue material again. So a failed search or an unreadable member throws (the
 /// controller answers 503), and nothing falls back to 0, null, or a shorter list: no <c>SafeGetAll</c>, no
-/// <see cref="SdkMember"/>.
+/// <see cref="SdkMember"/>. Only <see cref="Held(DokumentZPM)"/> gives 0 for a missing kit line or product: that matches no request.
 /// </para>
 /// <para>
 /// The same holds for documents outside the branches of the API key (<see cref="DocumentReadScope"/>). They are not shown,
 /// but they are not passed over either: the answer is a conflict or <see cref="ReadStatus.Forbidden"/>, never "not found".
+/// This is a deliberate exception to <see cref="RequestBranch.NotAccessible"/>: a hidden order answered as a missing one
+/// would be assembled again.
 /// </para>
 /// <para>Must run on the SDK thread. <c>Dane.Wszystkie()</c> does not track entities, so each query reads the database.</para>
 /// </remarks>
@@ -97,8 +99,9 @@ public static class AssemblyOrderReader
         line.AsortymentAktualny?.Id ?? 0, Unit(line), line.Ilosc, line.IloscSumaryczna, line.JednostkaMiaryAs?.Precyzja);
 
     /// <summary>
-    /// Every assembly order of the kit entered or issued on <paramref name="from"/> or later, cancelled ones included. One
-    /// query without a limit: the list is complete, or this throws or refuses.
+    /// Every assembly order of the kit dated <paramref name="from"/> or later, cancelled ones included. One query without a
+    /// limit: the list is complete, or this throws or refuses. Both dates are the ones on the order: a backdated order has
+    /// them in the past (<see cref="AssemblyRealization"/>), and Nexo keeps no time of entry to find it by.
     /// </summary>
     public static ReadResult<List<AssemblyOfKitDto>> OfKit(Uchwyt sfera, int kitId, DateTime from, IReadOnlyCollection<string> grantedBranches)
     {
@@ -236,6 +239,16 @@ public static class AssemblyOrderReader
             && Rules.CostError(target.Issue.WarehouseCost, target.Receipt.WarehouseCost) is string cost)
         {
             target.Differences.Add(cost);
+        }
+
+        if (links.IssueId == null)
+        {
+            target.Differences.Add($"Order {orderId} has no {IssueSymbol}: no components were issued.");
+        }
+
+        if (links.ReceiptId == null)
+        {
+            target.Differences.Add($"Order {orderId} has no {ReceiptSymbol}: no kits were received.");
         }
 
         target.State = RealizationRules.State(true, links.IssueId != null, links.ReceiptId != null, target.Differences.Count);

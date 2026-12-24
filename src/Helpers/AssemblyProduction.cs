@@ -103,8 +103,8 @@ public static class AssemblyProduction
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "[assembly production] {Key}: searching documents by key failed; nothing was attempted", request.ReferenceKey);
-            return new AssemblyProductionOutcome(AssemblyProductionResult.SearchFailed);
+            result.Refusals.Add(ServerError.Logged(logger, ex, $"[assembly production] {request.ReferenceKey}: searching documents by key; nothing was attempted"));
+            return new AssemblyProductionOutcome(AssemblyProductionResult.SearchFailed, result);
         }
 
         return new AssemblyProductionOutcome(Assemble(sfera, result, request, today, grantedBranches, logger), result);
@@ -172,7 +172,7 @@ public static class AssemblyProduction
         kitLine.Ilosc = request.Quantity;
         result.CardComponents = Reader.ComponentLines(kitLine);
 
-        if ((request.Components != null && !Attempt(result, logger, "Replacing the components", () => Replace(order, components)))
+        if ((request.Components != null && !Replace(order, components, result, logger))
             || !Attempt(result, logger, "Setting the status", () => header.StatusDokumentu = status))
         {
             return AssemblyProductionResult.Refused;
@@ -240,7 +240,7 @@ public static class AssemblyProduction
 
         // The order is saved: a failed read must not hide its id.
         result.Order = new AssemblyProductionDocumentDto { Id = orderId };
-        result.State = RealizationRules.State(orderSaved: true, hasIssue: true, hasReceipt: true, readBackErrors: 1);
+        result.State = Rules.SavedNotRead;
         try
         {
             Reader.Fill(sfera, result, orderId, saved => OrderErrors(saved, kit.Symbol, request));
@@ -268,13 +268,14 @@ public static class AssemblyProduction
 
     /// <summary>The product card and its unit for each requested component; what is missing goes to <paramref name="refusals"/>.</summary>
     private static List<(Asortyment Product, decimal QuantityPerKit, JednostkaMiaryAsortymentu Unit)> Find(
-        Uchwyt sfera, IEnumerable<AssemblyProductionComponent> components, List<string> refusals)
+        Uchwyt sfera, IReadOnlyCollection<AssemblyProductionComponent> components, List<string> refusals)
     {
         var found = new List<(Asortyment, decimal, JednostkaMiaryAsortymentu)>();
+        var ids = components.Select(component => component.ProductId).ToList();
+        var products = sfera.Asortymenty().Dane.Wszystkie().Where(a => ids.Contains(a.Id)).ToList().ToDictionary(a => a.Id);
         foreach (var component in components)
         {
-            var product = sfera.Asortymenty().Dane.Wszystkie().FirstOrDefault(a => a.Id == component.ProductId);
-            if (product == null)
+            if (!products.TryGetValue(component.ProductId, out var product))
             {
                 refusals.Add($"Component {component.ProductId} not found.");
                 continue;
@@ -294,18 +295,22 @@ public static class AssemblyProduction
         return found;
     }
 
-    private static void Replace(IZlecenieProdukcyjneMontowania order,
-        IEnumerable<(Asortyment Product, decimal QuantityPerKit, JednostkaMiaryAsortymentu Unit)> components)
+    /// <summary>The listed components instead of those of the card, one step each, so that a refusal names its component.</summary>
+    private static bool Replace(IZlecenieProdukcyjneMontowania order,
+        IEnumerable<(Asortyment Product, decimal QuantityPerKit, JednostkaMiaryAsortymentu Unit)> components,
+        AssemblyProductionDto result, ILogger logger)
     {
         foreach (var line in order.Dane.Pozycje.OfType<PozycjaSkladnik>().ToList())
         {
-            order.Dane.Pozycje.Remove(line);
+            var symbol = line.AsortymentAktualny?.Symbol;
+            if (!Attempt(result, logger, $"Removing component {symbol} of the card", () => order.Dane.Pozycje.Remove(line)))
+            {
+                return false;
+            }
         }
 
-        foreach (var (product, quantityPerKit, unit) in components)
-        {
-            order.PozycjeSkladniki.Dodaj(product, quantityPerKit, unit);
-        }
+        return components.All(component => Attempt(result, logger, $"Adding component {component.Product.Symbol}",
+            () => order.PozycjeSkladniki.Dodaj(component.Product, component.QuantityPerKit, component.Unit)));
     }
 
     /// <summary>What the RW takes of each stock-tracked component, and what is free of it at the end of <paramref name="today"/>.</summary>
@@ -364,6 +369,10 @@ public static class AssemblyProduction
         else if (RealizationRules.KitRefusal(kitSymbol, definitionComponents: null, kitLine.PozycjeSkladnik.Count) is string empty)
         {
             errors.Add(empty);
+        }
+        else
+        {
+            errors.AddRange(Rules.TotalErrors(kitLine.PozycjeSkladnik.Select(Reader.Held), kitLine.Ilosc));
         }
 
         return errors;

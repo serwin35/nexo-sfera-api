@@ -27,7 +27,8 @@ public class AssemblyOrderDto
     public bool? IsCanceled { get; set; }
 
     /// <summary>
-    /// nothingSaved | realized | savedWithDifferences | orderWithoutRwAndPw | orderWithoutRw | orderWithoutPw.
+    /// nothingSaved | realized | savedWithDifferences | orderWithoutRwAndPw | orderWithoutRw | orderWithoutPw | savedNotRead
+    /// (saved, but reading it back failed: nothing is known of its RW and PW).
     /// </summary>
     public string State { get; set; } = "nothingSaved";
 
@@ -141,7 +142,7 @@ public sealed class AssemblyOfKitDto
     public int Id { get; set; }
     public string? Number { get; set; }
 
-    /// <summary><c>yyyy-MM-dd</c>. Before <c>from</c> on a backdated order: the entry date also qualifies it.</summary>
+    /// <summary><c>yyyy-MM-dd</c>.</summary>
     public string? IssueDate { get; set; }
 
     /// <summary>Number of kits, in the base unit of the kit card.</summary>

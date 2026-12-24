@@ -25,7 +25,8 @@ odpowie na nią 404 i niczego nie zapisze, a nieznane pole pominąłby bez słow
 
 ## Odpowiedzi `POST`
 
-Koperta jak wszędzie w moście: `success`, `data`, `message`, `errors`. Treść wyjątków jest tylko w logu mostu.
+Koperta jak wszędzie w moście: `success`, `data`, `message`, `errors`. Błąd techniczny (`500`, `503`) ma w `errors` tylko
+identyfikator wpisu w logu mostu, bez treści wyjątku. Odmowę samego Nexo, np. brak prawa operatora, most cytuje w `422`.
 
 | Kod | Znaczenie | Co robi klient |
 |---|---|---|
@@ -33,19 +34,23 @@ Koperta jak wszędzie w moście: `success`, `data`, `message`, `errors`. Treść
 | `200`, `replayed: false` | próba (`apply: false`), nic nie zapisano | — |
 | `200`, `replayed: true` | klucz jest już na tym ZM: ten sam komplet i ilość, a przy `list` także ten sam skład; nic nie powstało. Także przy `apply: false` | **najpierw sprawdza `isCanceled`**: anulowane ZM nie zdjęło materiału |
 | `400` | żądanie ma zły kształt; nic nie dotarło do Nexo; `errors` nazywa wszystkie złe pola | poprawia żądanie |
-| `409` | klucz jest na innym dokumencie, na kilku albo w innej wielkości liter; `data` to lista (`id`, `fullNumber`, `symbol`, `referenceKey`, `customerId`, `isCanceled`); nic nie powstało | kolejka ręczna |
+| `409` | klucz jest na innym dokumencie, na kilku albo w innej wielkości liter; `data` to lista (`id`, `fullNumber`, `symbol`, `referenceKey`, `customerId`, `isCanceled`), bez dokumentów z oddziałów spoza klucza API, więc może być pusta; nic nie powstało | kolejka ręczna |
 | `422` | Nexo nie zmontuje kompletu tak, jak go zamówiono; `errors` to przyczyny, `data.shortages[]` braki; nic nie zapisano, numer nie został zużyty | kolejka ręczna z przyczynami |
 | `503` | nie udało się wyszukać klucza albo most nie ma połączenia z Nexo; niczego nie próbowano | ponowienie później |
-| `500` | wynik nieznany | **najpierw** `GET by-reference`, dopiero potem ewentualne ponowienie |
+| `500` | wynik trzeba uznać za nieznany, także gdy błąd wystąpił przed zapisem | **najpierw** `GET by-reference`, dopiero potem ewentualne ponowienie |
 | `401` | brak albo zły klucz API | — |
 
 Przy `card` powtórzone żądanie nie porównuje składu, bo karta mogła się od tego czasu zmienić.
 
 ### Przyczyny 422
 
+`errors` podaje przyczyny znalezione do momentu, w którym most przerwał pracę. Po ich usunięciu może się pojawić następna.
+
 - nieznany komplet, magazyn albo składnik; karta składnika nie ma podanej jednostki;
 - karta kompletu bez składu przy `card`;
+- status „Przyjęty towar” (35) w Nexo nie istnieje albo nie tworzy RW i PW;
 - skład po `Przelicz()` inny niż żądany: inny składnik, jednostka albo ilość na komplet;
+- suma składnika spoza tolerancji, także przy `card`, np. gdy ilość zablokowana na karcie nie wzrosła z liczbą kompletów;
 - brak stanu: `shortages[]` podaje `productId`, `symbol`, `unit`, `needed` i `free` w jednostce podstawowej karty. Liczy
   się stan wolny w magazynie na koniec dnia zapisu, a składnik z kilku pozycji karty liczony jest razem. Usługi pomijamy;
 - operator mostu nie ma w Nexo prawa do zmiany ilości składnika;
@@ -64,10 +69,12 @@ jednostki, bo Nexo zaokrągla sumę w górę. Przykład: 0,0245 mb × 15 = 0,367
 
 - `referenceKey`, `kitId`, `kitSymbol`, `quantity`, `warehouseSymbol`, `issueDate` (`yyyy-MM-dd`), `isCanceled`;
 - `state`: `realized` (ZM, RW i PW zapisane i zgodne), `savedWithDifferences`, `orderWithoutRwAndPw`, `orderWithoutRw`,
-  `orderWithoutPw`, a przy próbie `nothingSaved`. `state` nie mówi o anulowaniu, od tego jest `isCanceled`;
+  `orderWithoutPw`, `savedNotRead` (zapisane, ale odczyt po zapisie się nie udał: pewne jest
+  tylko `order.id`, resztę zwróci `GET by-reference`), a przy próbie `nothingSaved`. `state` nie mówi o anulowaniu, od tego jest `isCanceled`;
 - `order` (ZM), `issue` (RW) i `receipt` (PW): `id`, `number`, `symbol`, `status`, `isCanceled`, `warehouseCost`,
   `netValue`, `lines[]`;
 - `differences[]`: czym zapisany dokument różni się od żądania, RW od składu ZM, PW od kompletu, a koszt PW od kosztu RW.
+  Gdy brakuje RW albo PW, też jest to tutaj.
 
 **Koszt to `warehouseCost`** (co zeszło ze stanu i co na niego weszło). `netValue` liczy się z ceny ewidencyjnej karty
 i bez niej wynosi 0.
@@ -87,14 +94,15 @@ Klucz w ścieżce zakodowany (`wfpp%3A1234%3A1`).
 |---|---|
 | `200` | dokładnie jedno ZM z tym kluczem, razem z RW i PW |
 | `404` | wyszukanie się udało i żaden dokument nie ma klucza |
-| `409` | kilka dokumentów ma klucz, jeden ma go w innej wielkości liter albo nie jest to ZM; `data` to lista |
+| `409` | kilka dokumentów ma klucz, jeden ma go w innej wielkości liter, nie jest to ZM albo dokument leży w oddziale spoza klucza API; `data` to lista dokumentów, które klucz może zobaczyć |
 | `503` | wyszukanie albo odczyt się nie udały |
 | `400` | klucz, którego most nie zapisałby |
 
 ### `GET /api/assembly/by-kit/{kitId}?from=yyyy-MM-dd`
 
-Wszystkie ZM kompletu wprowadzone **albo** wystawione od podanego dnia, także anulowane i wpisane ręcznie w Subiekcie.
-ZM z datą wsteczną trafia na listę dzięki dacie wprowadzenia. Pozycja: `id`, `number`, `issueDate`, `quantity`,
+Wszystkie ZM kompletu z datą `from` albo późniejszą, także anulowane i wpisane ręcznie w Subiekcie. Liczy się data na
+dokumencie. **ZM wpisanego później z datą wcześniejszą niż `from` na liście nie ma**, bo Nexo nie zapisuje dnia wpisania.
+Klient, który musi je znać, podaje wcześniejsze `from` albo czyta powiązania ZK. Pozycja: `id`, `number`, `issueDate`, `quantity`,
 `referenceKey`, `isCanceled`, `issueId` (RW), `receiptId` (PW). ZM z Subiekta też ma `referenceKey`: Nexo nadaje każdemu
 nowemu dokumentowi GUID.
 
@@ -109,7 +117,8 @@ Czy ZM, RW i PW o tych ID są jeszcze w Nexo. Wystarczy jedno ID. Odpowiedź ma 
 `exists: false` pojawia się tylko po udanym wyszukaniu. `400` bez żadnego ID, `409` gdy ID należy do dokumentu innego
 rodzaju, `403` gdy dokument leży w oddziale spoza klucza API, `503` gdy odczyt się nie udał.
 
-`isCanceled: null` w każdej odpowiedzi znaczy dokument bez statusu.
+`isCanceled: null` na odczytanym dokumencie znaczy dokument bez statusu. Poza tym `null` jest tam, gdzie dokumentu nie ma: przy
+próbie, przy `422`, przy `exists: false` i gdy odczyt po zapisie się nie udał.
 
 ## Ograniczenia
 

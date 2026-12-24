@@ -204,6 +204,15 @@ public sealed class AssemblyProductionRulesTests
         Assert.Single(Rules.CompositionErrors(requested, new Rules.HeldComponent[] { new(Thread, "m", 12, 30, -1) }, 1));
     }
 
+    /// <summary>All that is checked of a card order: a component whose quantity did not follow the kits is named.</summary>
+    [Fact]
+    public void AComponentOfTheCardThatDidNotScaleIsNamed()
+    {
+        Assert.Empty(Rules.TotalErrors(Held(), 15));
+        Assert.Equal("Component 11: 1 in total, but 1 x 15 is 15.",
+            Assert.Single(Rules.TotalErrors(Held().Skip(1).Append(new(Jacket, "szt.", 1m, 1m, 0)), 15)));
+    }
+
     [Theory]
     [InlineData(100.004, 100.001, true)]
     [InlineData(100.00, 100.01, false)]

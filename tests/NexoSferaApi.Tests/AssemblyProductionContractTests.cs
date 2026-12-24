@@ -227,23 +227,6 @@ public sealed class AssemblyProductionContractTests : IClassFixture<NexoApiFacto
     }
 
     [Fact]
-    public async Task ABridgeWithoutANexoConnectionAnswers503BecauseNothingWasAttempted()
-    {
-        using var offline = _app.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
-        {
-            services.RemoveAll<ISferaService>();
-            services.AddSingleton(DispatchProxy.Create<ISferaService, OfflineSferaProxy>());
-        }));
-        using var client = offline.CreateClient();
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", NexoApiFactory.ApiKey);
-
-        var (status, json, _) = await Send(client.PostAsync(Production, new StringContent(ListBody, Encoding.UTF8, "application/json")));
-
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, status);
-        Assert.Contains("nothing was created", json.GetProperty("message").GetString());
-    }
-
-    [Fact]
     public async Task ASaveNexoReportedButDoesNotHoldIs500AndPointsToTheKeyRead()
     {
         _sfera.Respond = () => new AssemblyProductionOutcome(AssemblyProductionResult.Unknown, new AssemblyProductionDto());
@@ -254,23 +237,43 @@ public sealed class AssemblyProductionContractTests : IClassFixture<NexoApiFacto
         Assert.Contains("by-reference", json.GetProperty("message").GetString());
     }
 
-    /// <summary>A failed read is 503 on every read route, never a 404 or an empty list, and carries no exception text.</summary>
+    /// <summary>
+    /// The connection to Nexo opens before the work starts, so a failure there attempted nothing. A failed read is 503 on every
+    /// read route, never a 404 or an empty list. The client gets an error id, the text of the exception stays in the log.
+    /// </summary>
     [Fact]
-    public async Task AnExceptionIsAnUnknownSaveOrAFailedReadAndStaysInTheLog()
+    public async Task WithoutANexoConnectionEveryRouteIs503WithAnErrorIdOnly()
     {
         _sfera.Throw = new InvalidOperationException(Secret);
 
         var post = await Post();
-        Assert.Equal(HttpStatusCode.InternalServerError, post.Status);
-        Assert.DoesNotContain("SECRET", post.Json.GetRawText());
-        foreach (var path in new[] { ByReference, ByKit, Documents })
+        Assert.Contains("nothing was created", post.Json.GetProperty("message").GetString());
+        foreach (var (status, json, _) in new[] { post, await Get(ByReference), await Get(ByKit), await Get(Documents) })
         {
-            var (status, json, _) = await Get(path);
-
             Assert.Equal(HttpStatusCode.ServiceUnavailable, status);
             Assert.False(json.GetProperty("success").GetBoolean());
+            Assert.Contains("traceId", Assert.Single(json.GetProperty("errors").EnumerateArray()).GetString());
             Assert.DoesNotContain("SECRET", json.GetRawText());
         }
+    }
+
+    [Fact]
+    public async Task AnExceptionAfterTheWorkStartedIsAnUnknownOutcome()
+    {
+        using var app = _app.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<ISferaService>();
+            services.AddSingleton(DispatchProxy.Create<ISferaService, FailingWorkProxy>());
+        }));
+        using var client = app.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", NexoApiFactory.ApiKey);
+
+        var (status, json, _) = await Send(client.PostAsync(Production, new StringContent(ListBody, Encoding.UTF8, "application/json")));
+
+        Assert.Equal(HttpStatusCode.InternalServerError, status);
+        Assert.Contains("by-reference", json.GetProperty("message").GetString());
+        Assert.Contains("traceId", Assert.Single(json.GetProperty("errors").EnumerateArray()).GetString());
+        Assert.DoesNotContain("SECRET", json.GetRawText());
     }
 
     [Fact]
@@ -367,13 +370,13 @@ public sealed class AssemblyProductionContractTests : IClassFixture<NexoApiFacto
     }
 }
 
-/// <summary>The bridge before it is logged in to Nexo: the work item runs, but there is no connection.</summary>
-public class OfflineSferaProxy : SferaServiceProxy
+/// <summary>Runs the work item, which fails inside.</summary>
+public class FailingWorkProxy : SferaServiceProxy
 {
     protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) => targetMethod?.Name switch
     {
         nameof(ISferaService.ExecuteWithLockAsync) => Task.FromResult(((Func<AssemblyProductionOutcome>)args![0]!)()),
-        nameof(ISferaService.GetSfera) => throw new InvalidOperationException("Sfera is not initialized."),
+        nameof(ISferaService.GetSfera) => throw new InvalidOperationException("SECRET Server=sql;Password=x"),
         _ => base.Invoke(targetMethod, args),
     };
 }

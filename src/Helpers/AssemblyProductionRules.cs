@@ -32,9 +32,12 @@ public static class AssemblyProductionRules
     public const string FromCard = "card";
     public const string FromList = "list";
 
+    /// <summary><c>state</c> of an order that was saved but could not be read back: nothing is known of its RW and PW.</summary>
+    public const string SavedNotRead = "savedNotRead";
+
     public const int MaxNotesLength = 4000;
 
-    /// <summary>Each component is looked up on the one SDK thread, which every other request waits for.</summary>
+    /// <summary>Each component is added on the one SDK thread, which every other request waits for.</summary>
     public const int MaxComponents = 100;
 
     /// <summary>Nexo cuts a component's quantity for one kit to 6 decimals before it multiplies it by the kits.</summary>
@@ -199,12 +202,7 @@ public static class AssemblyProductionRules
                 errors.Add($"{name}: {Number(line.PerKit)} for one kit, requested {Number(component.QuantityPerKit)}.");
             }
 
-            var needed = component.QuantityPerKit * kits;
-            var excess = Round(line.Total - needed);
-            if (excess < 0 || (excess > 0 && excess >= Step(line.UnitDecimals)))
-            {
-                errors.Add($"{name}: {Number(line.Total)} in total, but {Number(component.QuantityPerKit)} x {Number(kits)} is {Number(needed)}.");
-            }
+            errors.AddRange(TotalErrors(new[] { line with { PerKit = component.QuantityPerKit } }, kits));
         }
 
         errors.AddRange(held
@@ -212,6 +210,16 @@ public static class AssemblyProductionRules
             .Select(line => $"Component {line.ProductId} is on the order, but was not requested."));
         return errors;
     }
+
+    /// <summary>
+    /// The components whose total is not their quantity for one kit x the kits, rounded up by less than one step of the unit.
+    /// All there is to check of a <c>card</c> order: a quantity locked on the card (<c>BlokujIlosc</c>) may stay unscaled.
+    /// </summary>
+    public static List<string> TotalErrors(IEnumerable<HeldComponent> held, decimal kits) => held
+        .Select(line => (Line: line, Needed: line.PerKit * kits))
+        .Where(total => Round(total.Line.Total - total.Needed) is var excess && (excess < 0 || (excess > 0 && excess >= Step(total.Line.UnitDecimals))))
+        .Select(total => $"Component {total.Line.ProductId}: {Number(total.Line.Total)} in total, but {Number(total.Line.PerKit)} x {Number(kits)} is {Number(total.Needed)}.")
+        .ToList();
 
     /// <summary>
     /// The PW receives the kits at the cost of the components the RW issued, so both costs are the same to the grosz.

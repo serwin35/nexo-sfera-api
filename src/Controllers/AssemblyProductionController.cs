@@ -15,8 +15,8 @@ namespace NexoSferaApi.Controllers;
 /// </summary>
 /// <remarks>
 /// Separate from <c>AssemblyController</c> on purpose: a bridge without this route answers 404 and saves nothing, while a new
-/// field on <c>realize</c> would be ignored there and the kit assembled with the components of its card. No response carries
-/// exception text; the details are in the log.
+/// field on <c>realize</c> would be ignored there and the kit assembled with the components of its card. A technical
+/// error answers with an error id only (<see cref="ServerError"/>); what Nexo refuses is quoted (<see cref="SdkRejection"/>).
 /// </remarks>
 [ApiController]
 [Route("api/assembly")]
@@ -63,17 +63,23 @@ public class AssemblyProductionController : ControllerBase
 
         var grantedBranches = RequestBranch.Granted(User);
         AssemblyProductionOutcome? outcome;
+        var started = false;
         try
         {
-            // Without a connection the key cannot be searched: 503, not an unknown outcome.
-            outcome = await _sferaService.ExecuteWithLockAsync<AssemblyProductionOutcome>(() => _sferaService.IsConnected
-                ? AssemblyProduction.Create(_sferaService.GetSfera(), order, DateTime.Today, grantedBranches, _logger)
-                : new AssemblyProductionOutcome(AssemblyProductionResult.SearchFailed));
+            outcome = await _sferaService.ExecuteWithLockAsync<AssemblyProductionOutcome>(() =>
+            {
+                started = true;
+                return AssemblyProduction.Create(_sferaService.GetSfera(), order, DateTime.Today, grantedBranches, _logger);
+            });
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "[assembly production] {Key}: the request failed; with apply the outcome is unknown", order.ReferenceKey);
-            return Unknown();
+            _logger.LogError(ex, "[assembly production] {Key}: the request failed; started: {Started}", order.ReferenceKey, started);
+
+            // The connection to Nexo is opened before the work starts; a failure there attempted nothing and never will.
+            return started
+                ? Unknown(ServerError.Details(HttpContext))
+                : ReadFailed($"The bridge could not reach Nexo; {NothingCreated}. Retry later", ServerError.Details(HttpContext));
         }
 
         var assembly = outcome?.Assembly;
@@ -90,7 +96,7 @@ public class AssemblyProductionController : ControllerBase
             case AssemblyProductionResult.DryRun when assembly != null:
                 return Ok(ApiResponse<AssemblyProductionDto>.Ok(assembly, "Dry run: nothing saved"));
             case AssemblyProductionResult.Conflict:
-                return KeyConflict(outcome.Holders, $"The key is on another document or on several; {NothingCreated}");
+                return KeyConflict(outcome.Holders, $"The key is on another document, on several, or on one this API key may not see; {NothingCreated}");
             case AssemblyProductionResult.Refused when assembly != null:
                 return UnprocessableEntity(new ApiResponse<AssemblyProductionDto>
                 {
@@ -100,7 +106,7 @@ public class AssemblyProductionController : ControllerBase
                     Errors = assembly.Refusals,
                 });
             case AssemblyProductionResult.SearchFailed:
-                return ReadFailed($"Searching Nexo for the key failed; {NothingCreated}. Retry later");
+                return ReadFailed($"Searching Nexo for the key failed; {NothingCreated}. Retry later", outcome.Assembly?.Refusals);
             default:
                 return Unknown();
         }
@@ -124,20 +130,20 @@ public class AssemblyProductionController : ControllerBase
             return BadRequest(ApiResponse<object>.Error($"key: {DocumentKey.Rule}."));
         }
 
-        var lookup = await Read(AssemblyOrderReader.ByKey, key);
-        return lookup switch
+        return await Read(AssemblyOrderReader.ByKey, key, lookup => lookup switch
         {
             { Status: ReadStatus.Found, Order: { } order } => Ok(ApiResponse<AssemblyOrderDto>.Ok(order)),
             { Status: ReadStatus.NotFound } => NotFound(ApiResponse<object>.Error("No document carries the key")),
             { Status: ReadStatus.Conflict } => KeyConflict(lookup.Holders,
-                "Several documents carry the key, one carries it in another letter case, or it is not on an assembly order"),
+                "Several documents carry the key, one carries it in another letter case, it is not on an assembly order, or this API key may not see it"),
             _ => ReadFailed(),
-        };
+        });
     }
 
-    /// <summary>List every assembly order (ZPM) of a kit entered or issued since a day, cancelled ones included.</summary>
+    /// <summary>List every assembly order (ZPM) of a kit dated on a day or later, cancelled ones included.</summary>
     /// <remarks>
-    /// The list is complete, or the answer is an error: 503 when the search failed, 403 when an order lies in a branch the API
+    /// By the dates on the order: one entered later with an earlier date is not listed, Nexo keeps no day of entry. The list is
+    /// complete, or the answer is an error: 503 when the search failed, 403 when an order lies in a branch the API
     /// key was not granted, 404 when there is no such product. <paramref name="from"/> is required, <c>yyyy-MM-dd</c>.
     /// </remarks>
     [HttpGet("by-kit/{kitId:int}")]
@@ -153,7 +159,7 @@ public class AssemblyProductionController : ControllerBase
             return BadRequest(ApiResponse<object>.Error($"from: required, {StockAtDate.DateFormat}."));
         }
 
-        return Answer(await Read((sfera, id, branches) => AssemblyOrderReader.OfKit(sfera, id, day, branches), kitId));
+        return await Read((sfera, id, branches) => AssemblyOrderReader.OfKit(sfera, id, day, branches), kitId, Answer);
     }
 
     /// <summary>Say whether an assembly order, its RW and its PW are still in Nexo, and whether they are cancelled.</summary>
@@ -175,27 +181,28 @@ public class AssemblyProductionController : ControllerBase
             return BadRequest(ApiResponse<object>.Error("orderId, issueId, receiptId: at least one, each greater than 0."));
         }
 
-        return Answer(await Read((sfera, asked, branches) =>
-            AssemblyOrderReader.States(sfera, asked.orderId, asked.issueId, asked.receiptId, branches), (orderId, issueId, receiptId)));
+        return await Read((sfera, asked, branches) =>
+            AssemblyOrderReader.States(sfera, asked.orderId, asked.issueId, asked.receiptId, branches), (orderId, issueId, receiptId), Answer);
     }
 
-    /// <summary>One read on the SDK thread within the branches of the API key; null when it failed (logged).</summary>
-    private async Task<TResult?> Read<TArgument, TResult>(
-        Func<InsERT.Moria.Sfera.Uchwyt, TArgument, IReadOnlyCollection<string>, TResult> read, TArgument argument) where TResult : class
+    /// <summary>One read on the SDK thread within the branches of the API key; 503 when it failed.</summary>
+    private async Task<IActionResult> Read<TArgument, TResult>(
+        Func<InsERT.Moria.Sfera.Uchwyt, TArgument, IReadOnlyCollection<string>, TResult> read, TArgument argument,
+        Func<TResult, IActionResult> answer)
     {
         var grantedBranches = RequestBranch.Granted(User);
         try
         {
-            return await _sferaService.ExecuteWithLockAsync<TResult>(() => read(_sferaService.GetSfera(), argument, grantedBranches));
+            return answer(await _sferaService.ExecuteWithLockAsync<TResult>(() => read(_sferaService.GetSfera(), argument, grantedBranches)));
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "[assembly production] Reading {Argument} failed", argument);
-            return null;
+            return ReadFailed(errors: ServerError.Details(HttpContext));
         }
     }
 
-    private IActionResult Answer<T>(AssemblyOrderReader.ReadResult<T>? result) where T : class => result switch
+    private IActionResult Answer<T>(AssemblyOrderReader.ReadResult<T> result) where T : class => result switch
     {
         { Status: ReadStatus.Found, Data: { } data } => Ok(ApiResponse<T>.Ok(data)),
         { Status: ReadStatus.NotFound } => NotFound(ApiResponse<object>.Error(result.Message!)),
@@ -207,9 +214,10 @@ public class AssemblyProductionController : ControllerBase
     private IActionResult KeyConflict(List<ShopSaleExistingDocumentDto>? holders, string message) =>
         Conflict(new ApiResponse<List<ShopSaleExistingDocumentDto>> { Success = false, Data = holders ?? new(), Message = message });
 
-    private ObjectResult ReadFailed(string message = "Reading Nexo failed; this does not mean there is no document. Retry later") =>
-        StatusCode(StatusCodes.Status503ServiceUnavailable, ApiResponse<object>.Error(message));
+    private ObjectResult ReadFailed(string message = "Reading Nexo failed; this does not mean there is no document. Retry later",
+        List<string>? errors = null) =>
+        StatusCode(StatusCodes.Status503ServiceUnavailable, ApiResponse<object>.Error(message, errors));
 
-    private ObjectResult Unknown() => StatusCode(StatusCodes.Status500InternalServerError, ApiResponse<object>.Error(
-        "The request failed and its outcome is unknown; ask GET /api/assembly/by-reference/{key} before retrying. Details are in the bridge log"));
+    private ObjectResult Unknown(List<string>? errors = null) => StatusCode(StatusCodes.Status500InternalServerError, ApiResponse<object>.Error(
+        "The request failed and its outcome is unknown; ask GET /api/assembly/by-reference/{key} before retrying", errors));
 }

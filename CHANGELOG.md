@@ -14,16 +14,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `referenceKey` goes to `Dokument.NumerReferencyjny`, checked and saved in one work item on the SDK thread. The same key
   with the same kit and quantity (for `list` also the same components) returns 200 with `replayed: true` and `isCanceled`;
   a key on another document, on several, or in another letter case returns 409. Nothing is created in either case.
-- 422 with every reason, nothing saved and no number used: an unknown kit, warehouse, component or unit, missing free
+- 422 with the reasons, nothing saved and no number used: an unknown kit, warehouse, component or unit, missing free
   stock (`shortages[]`), or components after `Przelicz()` that differ from the request. The total of a component may
   exceed quantity x kits by less than one step of its unit, because Nexo rounds it up. 503 when the key could not be
-  searched or the bridge has no Nexo connection; 500 only when the outcome is unknown. `issueDate` is refused (400).
+  searched or the bridge has no Nexo connection; 500 for any other failure, to be treated as an unknown outcome. `issueDate` is refused (400).
 - A unit may be named by its alias in the unit dictionary (`szt.` for `szt`).
 - `GET /api/assembly/by-reference/{key}`, `GET /api/assembly/by-kit/{kitId}?from=` and
   `GET /api/assembly/documents?orderId=&issueId=&receiptId=`: typed reads of the order with its RW and PW, of every order
-  of a kit entered or issued since a day, and of whether the three documents still exist. All say `isCanceled`. A failed
+  of a kit dated on a day or later, and of whether the three documents still exist. All say `isCanceled`. A failed
   read is 503, never an empty list or a 404; a list that would leave out orders of another branch is 403.
-- No exception text in any response of the four routes. `montaz` and `realize` are unchanged. The key rule of `shop-sale`
+- A technical error answers with an error id, never its text; what Nexo itself refuses is quoted in `errors`. `montaz` and `realize` are unchanged. The key rule of `shop-sale`
   moved to `DocumentKey`; it now also refuses a key with a trailing line break.
 - Why: WolfFire assembles finished production with the material it really used (ADR in COD-4025). `montaz` refuses own
   components, `realize` takes those of the card, and neither has a key. Contract: `docs/assembly-production.md`.
