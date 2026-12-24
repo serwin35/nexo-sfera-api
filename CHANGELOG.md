@@ -15,8 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - After `Przelicz()` (new on a PW with a price) and before `Zapisz()` the net price after discount is read back. Another
   price, or a discount that stays, answers 400 and saves nothing; `errors` name the line, both prices and the discount.
 - A price of up to 2 decimals must hold exactly. One with more may be rounded by Nexo to 2 or more decimals (at most half
-  a grosz, as in `line-price`), which `message` says; a price above 0 rounded to 0 is refused.
-- Unchanged: lines without `priceNet`, and WZ, RW and MM, which Nexo values itself. Not tried on a live Nexo yet.
+  a grosz, as in `line-price`), which `message` says; a price above 0 rounded to 0 is refused. A document
+  counted from gross rounds twice, so a price with more than 2 decimals can be refused there: send 2 decimals.
+- Unchanged: lines without `priceNet`, and WZ, RW and MM, which Nexo values itself. Not tried on a live Nexo yet:
+  the Nexo user of the bridge needs the right to change discounts.
+
 ### Changed (2026-12-24) - checks and answers of the document writes
 - `PUT /api/documents/{id}/payment-terms`: a sales document changes only with KSeF status `DoWyslaniaNieWygenerowano`,
   `NieDotyczy` or `NiePodlegaWysylce`; a generated e-invoice or an unreadable status is refused (400). A `paymentDate`
