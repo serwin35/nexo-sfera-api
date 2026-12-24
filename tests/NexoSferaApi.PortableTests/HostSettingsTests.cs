@@ -477,11 +477,9 @@ public sealed class HostSettingsTests : IDisposable
     {
         var path = Path.Combine(_folder, HostSettings.SecretsFileName);
         var values = new Dictionary<string, JsonNode?> { ["Server"] = "s" };
+        LetUsersReadTheFolder();
         HostSettings.UpdateSecretsSection(path, "Sfera", values);
 
-        static string[] Accounts(FileSecurity security) => security
-            .GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier))
-            .Cast<FileSystemAccessRule>().Select(rule => rule.IdentityReference.Value).Distinct().Order().ToArray();
         using var current = WindowsIdentity.GetCurrent();
         var expected = new[] { "S-1-5-18", "S-1-5-32-544", current.User!.Value }.Distinct().Order().ToArray();
         var created = new FileInfo(path).GetAccessControl();
@@ -495,6 +493,50 @@ public sealed class HostSettingsTests : IDisposable
         HostSettings.UpdateSecretsSection(path, "Sfera", values);
         Assert.Equal(expected, Accounts(new FileInfo(path).GetAccessControl()));
     }
+
+    /// <summary>A secrets file made by hand has the folder's permissions: a write neither widens nor drops them.</summary>
+    [FactOn(windows: true)]
+    [SupportedOSPlatform("windows")]
+    public void OnWindowsAFileWithInheritedPermissionsKeepsThem()
+    {
+        var path = Path.Combine(_folder, HostSettings.SecretsFileName);
+        LetUsersReadTheFolder();
+        File.WriteAllText(path, "{}");
+        var before = new FileInfo(path).GetAccessControl();
+        Assert.False(before.AreAccessRulesProtected);
+        var expected = Accounts(before);
+        Assert.Contains(Users, expected);
+
+        // The temporary file holds them as its own, whatever its folder gives.
+        var copied = HostSettings.RestrictedSecurity(path);
+        Assert.True(copied.AreAccessRulesProtected);
+        Assert.Equal(expected, Accounts(copied));
+
+        Assert.True(HostSettings.UpdateSecretsSection(path, "Sfera", new Dictionary<string, JsonNode?> { ["Server"] = "s" }));
+
+        Assert.Equal(expected, Accounts(new FileInfo(path).GetAccessControl()));
+        Assert.Equal("""{"Sfera":{"Server":"s"}}""", ReadJson(path).ToJsonString());
+        Assert.False(File.Exists(path + ".tmp"));
+    }
+
+    /// <summary>BUILTIN\Users.</summary>
+    private const string Users = "S-1-5-32-545";
+
+    /// <summary>Gives <see cref="Users"/> read access to the test's folder and, by inheritance, to new files in it.</summary>
+    [SupportedOSPlatform("windows")]
+    private void LetUsersReadTheFolder()
+    {
+        var folder = new DirectoryInfo(_folder);
+        var security = folder.GetAccessControl(AccessControlSections.Access);
+        security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(Users), FileSystemRights.Read,
+            InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        folder.SetAccessControl(security);
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static string[] Accounts(FileSecurity security) => security
+        .GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier))
+        .Cast<FileSystemAccessRule>().Select(rule => rule.IdentityReference.Value).Distinct().Order().ToArray();
 
     /// <summary>A test of one operating system; skipped, not passed, on the others.</summary>
     [AttributeUsage(AttributeTargets.Method)]
