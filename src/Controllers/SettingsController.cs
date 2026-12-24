@@ -211,7 +211,8 @@ public class SettingsController : ControllerBase
                     Path.Combine(_environment.ContentRootPath, HostSettings.SecretsFileName), "Sfera", values))
             {
                 return BadRequest(ApiResponse<object>.Error(
-                    $"{HostSettings.SecretsFileName} does not hold a JSON object; fix it on the host"));
+                    $"{HostSettings.SecretsFileName}, or the {HostSettings.SecretsFileName}.tmp left in its place, does not hold a "
+                    + "JSON object; nothing was saved. Fix it on the host"));
             }
 
             result.Updated = true;

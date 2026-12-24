@@ -299,7 +299,8 @@ public static class HostSettings
     /// Sets <paramref name="values"/> in <paramref name="section"/> of the secrets file at <paramref name="path"/> (created
     /// when missing) and keeps every other key and section. A key the file already has in another case keeps its
     /// spelling: a second spelling is a duplicate key for the configuration reader and stops the bridge at startup.
-    /// Comments in the file are dropped. False, and nothing written, when the file does not hold a JSON object.
+    /// Comments in the file are dropped. When the file is missing and an earlier write left its temporary file as the only
+    /// copy, that one is put back first. False, and nothing written, when the file, or that copy, does not hold a JSON object.
     /// </summary>
     public static bool UpdateSecretsSection(string path, string section, IReadOnlyDictionary<string, JsonNode?> values)
     {
@@ -314,6 +315,11 @@ public static class HostSettings
 
     private static bool UpdateSection(string path, string section, IReadOnlyDictionary<string, JsonNode?> values)
     {
+        if (!RestoreOnlyCopy(path))
+        {
+            return false;
+        }
+
         var root = File.Exists(path)
             ? JsonNode.Parse(File.ReadAllText(path), documentOptions: SecretsFileReadOptions) as JsonObject
             : new JsonObject();
@@ -334,6 +340,36 @@ public static class HostSettings
         }
 
         WriteReplacing(path, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        return true;
+    }
+
+    private static string TemporaryOf(string path) => path + ".tmp";
+
+    /// <summary>
+    /// Puts back the temporary file <see cref="WriteReplacing"/> keeps when the swap removed the secrets file and failed.
+    /// False when the secrets file is missing and the temporary one is not whole: a person decides what it is worth.
+    /// </summary>
+    private static bool RestoreOnlyCopy(string path)
+    {
+        var temporary = TemporaryOf(path);
+        if (File.Exists(path) || !File.Exists(temporary))
+        {
+            return true;
+        }
+
+        try
+        {
+            if (JsonNode.Parse(File.ReadAllText(temporary), documentOptions: SecretsFileReadOptions) is not JsonObject)
+            {
+                return false;
+            }
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+
+        File.Move(temporary, path);
         return true;
     }
 
@@ -361,10 +397,10 @@ public static class HostSettings
     /// </summary>
     private static void WriteReplacing(string path, string content)
     {
-        var temporary = path + ".tmp";
+        var temporary = TemporaryOf(path);
         var replaces = File.Exists(path);
 
-        // One left by an interrupted write, with whatever permissions it has.
+        // One left by an interrupted write, with whatever permissions it has; never the only copy (RestoreOnlyCopy).
         File.Delete(temporary);
         try
         {

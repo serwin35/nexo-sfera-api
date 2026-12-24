@@ -413,13 +413,11 @@ public sealed class HostSettingsTests : IDisposable
         Assert.False(File.Exists(path + ".tmp"));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ATemporaryFileLeftBehindIsNotReused(bool exists)
+    [Fact]
+    public void ATemporaryFileLeftBesideTheSecretsFileIsNotReused()
     {
         var path = Path.Combine(_folder, HostSettings.SecretsFileName);
-        if (exists) File.WriteAllText(path, "{}");
+        File.WriteAllText(path, "{}");
         File.WriteAllText(path + ".tmp", new string('x', 4096));
 
         Assert.True(HostSettings.UpdateSecretsSection(path, "Sfera", new Dictionary<string, JsonNode?> { ["Server"] = "s" }));
@@ -428,19 +426,47 @@ public sealed class HostSettingsTests : IDisposable
         Assert.False(File.Exists(path + ".tmp"));
     }
 
+    /// <summary>A swap that removed the file and then failed leaves the temporary one; the retry must build on it.</summary>
+    [Fact]
+    public void TheOnlyCopyLeftByAFailedSwapIsPutBackBeforeTheNextWrite()
+    {
+        var path = Path.Combine(_folder, HostSettings.SecretsFileName);
+        File.WriteAllText(path + ".tmp", """{"Sfera":{"Server":"old","NexoLogin":"kept"},"ApiKeys":{"Keys":[{"Key":"kept"}]}}""");
+
+        Assert.True(HostSettings.UpdateSecretsSection(path, "Sfera", new Dictionary<string, JsonNode?> { ["Server"] = "s" }));
+
+        Assert.Equal("""{"Sfera":{"Server":"s","NexoLogin":"kept"},"ApiKeys":{"Keys":[{"Key":"kept"}]}}""", ReadJson(path).ToJsonString());
+        Assert.False(File.Exists(path + ".tmp"));
+    }
+
+    [Theory]
+    [InlineData("{\"Sfera\":{\"Server\":")]
+    [InlineData("[]")]
+    [InlineData("")]
+    public void ATemporaryFileThatIsNotWholeIsLeftForAPerson(string content)
+    {
+        var path = Path.Combine(_folder, HostSettings.SecretsFileName);
+        File.WriteAllText(path + ".tmp", content);
+
+        Assert.False(HostSettings.UpdateSecretsSection(path, "Sfera", new Dictionary<string, JsonNode?> { ["Server"] = "s" }));
+
+        Assert.False(File.Exists(path));
+        Assert.Equal(content, File.ReadAllText(path + ".tmp"));
+    }
+
     [FactOn(windows: false)]
     [UnsupportedOSPlatform("windows")]
     public void OffWindowsTheFileIsTheOwnersOrKeepsItsMode()
     {
         var values = new Dictionary<string, JsonNode?> { ["Server"] = "s" };
         var path = Path.Combine(_folder, HostSettings.SecretsFileName);
-        File.WriteAllText(path + ".tmp", "left behind, readable by everyone");
 
         HostSettings.UpdateSecretsSection(path, "Sfera", values);
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
 
         var shared = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead;
         File.SetUnixFileMode(path, shared);
+        File.WriteAllText(path + ".tmp", "left behind, readable by everyone");
         HostSettings.UpdateSecretsSection(path, "Sfera", values);
         Assert.Equal(shared, File.GetUnixFileMode(path));
     }

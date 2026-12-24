@@ -20,7 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `PUT /api/documents/{id}/party`: repeating a change with `validateOnly` and no `expectedContractorId` warns of another
   printed NIP instead of answering 500.
 - `PUT /api/settings/connection`: 500 when the file could not be written (it was 200 with `updated: false`). The temporary
-  file is created with the permissions of the secrets file and removed when the swap fails.
+  file is created with the permissions of the secrets file and removed when the swap fails. When it is the only copy left,
+  the next write puts it back first, or refuses when it is not whole.
 - `POST /api/documents/purchase-invoice-correction`: `trace` → `payment` shows the payment's form, amount and due date.
 ### Fixed (2026-12-23) - KFZ without a payment, deletion of a document
 - `POST /api/documents/purchase-invoice-correction`: when Nexo leaves the KFZ without a payment, the amount is deferred by
