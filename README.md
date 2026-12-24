@@ -1238,8 +1238,8 @@ curl -X PUT http://localhost:5000/api/documents/4711/payment-terms \
   kompensata, KP/KW kilku dokumentów, KP użyty jako przedpłata), operacja bankowa z wyciągu, paragon, dokument
   anulowany, fiskalny, w walucie innej niż PLN, z kilkoma płatnościami lub ratami, płatność na inną kwotę niż do
   zapłaty, faktura sprzedaży z wygenerowaną e-Fakturą albo w KSeF (przechodzą tylko statusy `DoWyslaniaNieWygenerowano`,
-  `NieDotyczy`, `NiePodlegaWysylce`; status nieczytelny → odmowa). Odmowa nexo (okres zablokowany, zamknięty raport
-  kasowy) wraca z komunikatem nexo.
+  `NieDotyczy`, `NiePodlegaWysylce`; status nieczytelny → odmowa; sprawdzane ponownie po otwarciu dokumentu w nexo).
+  Odmowa nexo (okres zablokowany, zamknięty raport kasowy) wraca z komunikatem nexo.
 - `404` z jednym komunikatem (`documentId N: not found, or not in a branch this API key was granted.`): nie ma takiego
   dokumentu albo jest w oddziale nienadanym kluczowi API. Sprawdzane najpierw, więc o takim dokumencie nie pada nic
   więcej (numer, płatności, KSeF, rozliczenie, `changed: false`, `409`).

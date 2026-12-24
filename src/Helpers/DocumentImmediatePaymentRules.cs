@@ -144,6 +144,30 @@ public static class DocumentImmediatePaymentRules
         ? null
         : $"Po zapisie zostało do rozliczenia {(remaining is decimal left ? Money(left) : "(nieznane)")}.";
 
+    /// <summary><see cref="Terms.KsefRefusal"/> of an immediate payment, in Polish; a purchase invoice is never refused.</summary>
+    public static string? KsefRefusal(Terms.DocumentFacts document)
+    {
+        // The payment form and date are part of the sales e-invoice (FA(3) Platnosc) from the moment it is generated.
+        if (!Terms.KsefFixesPayment(document)) return null;
+
+        var name = Terms.Name(document);
+        if (!string.IsNullOrWhiteSpace(document.KsefNumber)
+            || Terms.SentKsefStatuses.Contains(document.KsefStatus, StringComparer.Ordinal))
+        {
+            return $"{name}: faktura jest w KSeF ({document.KsefNumber ?? document.KsefStatus}); jej płatności się nie zmienia.";
+        }
+
+        if (document.ElectronicDocuments > 0)
+        {
+            return $"{name}: faktura ma w nexo e-Fakturę ({document.ElectronicDocuments}), a w niej płatność; jej płatności się nie zmienia.";
+        }
+
+        return document.KsefStatus == null
+            ? $"{name}: nie udało się odczytać statusu KSeF faktury; nic nie zmieniono."
+            : $"{name}: faktura ma wygenerowaną e-Fakturę (status KSeF: {document.KsefStatus}), a w niej płatność; " +
+              "jej płatności się nie zmienia.";
+    }
+
     private static void CheckDocument(Terms.DocumentFacts document, State state, string name, List<string> errors)
     {
         if (document.Canceled) errors.Add($"{name}: dokument jest unieważniony.");
@@ -153,18 +177,7 @@ public static class DocumentImmediatePaymentRules
             errors.Add($"{name}: dokument jest w walucie {document.Currency ?? "nieznanej"}; zmieniane są tylko dokumenty w {Terms.SystemCurrency}.");
         }
 
-        // The payment form and date are part of the sales e-invoice (FA(3) Platnosc) from the moment it is generated.
-        if (Terms.KsefFixesPayment(document))
-        {
-            var sent = !string.IsNullOrWhiteSpace(document.KsefNumber)
-                       || Terms.SentKsefStatuses.Contains(document.KsefStatus, StringComparer.Ordinal);
-            errors.Add(sent
-                ? $"{name}: faktura jest w KSeF ({document.KsefNumber ?? document.KsefStatus}); jej płatności się nie zmienia."
-                : document.KsefStatus == null
-                    ? $"{name}: nie udało się odczytać statusu KSeF faktury; nic nie zmieniono."
-                    : $"{name}: faktura ma wygenerowaną e-Fakturę (status KSeF: {document.KsefStatus}), a w niej płatność; " +
-                      "jej płatności się nie zmienia.");
-        }
+        if (KsefRefusal(document) is { } ksef) errors.Add(ksef);
 
         if (state.Corrections > 0)
         {

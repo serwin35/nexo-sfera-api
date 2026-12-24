@@ -11,7 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `PUT /api/documents/{id}/payment-terms`: a sales document changes only with KSeF status `DoWyslaniaNieWygenerowano`,
   `NieDotyczy` or `NiePodlegaWysylce`; a generated e-invoice or an unreadable status is refused (400). A `paymentDate`
   before the invoice's issue date is refused. A save that differs from the request, or that cannot be read back, answers
-  500 with the new `notKept` (it was 200 with a warning).
+  500 with the new `notKept` (it was 200 with a warning). Repeating the request answers 500 again while an immediate
+  payment leaves something to settle, and warns that a deferred one does not confirm the removal of the former KP/KW. The
+  KSeF state is read again once Nexo opened the document, and an e-invoice Nexo holds refuses whatever the status says.
 - `PUT /api/warehouse-documents/{id}/receipt-lines`: the accounting period lock (`Do`) refuses, as `DoSubiekt` does.
 - `POST /api/documents/{id}/cancel`, `DELETE /api/documents/{id}`: `linkedDocuments` and `errors` give only the symbol and
   relation of a document in a branch the API key was not granted; entries have `accessible` (as in `party`), no `date`.

@@ -65,12 +65,13 @@ public static class DocumentPaymentTermsRules
     public static IReadOnlyList<string> PassingKsefStatuses => DocumentPartyRules.PassingKsefStatuses;
 
     /// <summary>
-    /// Whether the document's KSeF state fixes its payment: a sales document with a KSeF number or a status outside
-    /// <see cref="PassingKsefStatuses"/>. A purchase invoice is only received from KSeF.
+    /// Whether the document's KSeF state fixes its payment: a sales document with a KSeF number, an e-invoice or a status
+    /// outside <see cref="PassingKsefStatuses"/>. A purchase invoice is only received from KSeF.
     /// </summary>
     public static bool KsefFixesPayment(DocumentFacts document) =>
         IsSales(document.Symbol)
         && (!string.IsNullOrWhiteSpace(document.KsefNumber)
+            || document.ElectronicDocuments > 0
             || document.KsefStatus == null
             || !PassingKsefStatuses.Contains(document.KsefStatus, StringComparer.Ordinal));
 
@@ -145,7 +146,8 @@ public static class DocumentPaymentTermsRules
     /// <summary>
     /// What Nexo holds for the document: symbol and number, whether it is cancelled, from a fiscal device, its currency,
     /// branch, KSeF number and status, the amount to pay (<c>KwotaDoZaplaty</c>), its settlement and instalments, its
-    /// payments, and every <see cref="Link"/> of its settlement and of its payments' settlements.
+    /// payments, every <see cref="Link"/> of its settlement and of its payments' settlements, and the number of its
+    /// e-invoices (<c>DokumentyElektroniczne</c>).
     /// </summary>
     public sealed record DocumentFacts(
         int Id,
@@ -161,7 +163,8 @@ public static class DocumentPaymentTermsRules
         int? SettlementId,
         int Installments,
         IReadOnlyList<Payment> Payments,
-        IReadOnlyList<Link> Links);
+        IReadOnlyList<Link> Links,
+        int ElectronicDocuments = 0);
 
     /// <summary>The payment form a request names, as Nexo holds it (<c>FormaPlatnosci</c>, <c>TypPlatnosci</c>); Cash: <c>Kasowy</c>.</summary>
     public sealed record FormFacts(
@@ -341,24 +344,7 @@ public static class DocumentPaymentTermsRules
             errors.Add($"{name}: it is in {document.Currency ?? "an unknown currency"}; only {SystemCurrency} documents are changed.");
         }
 
-        // A sales invoice's payment terms are part of the invoice sent to KSeF (FA(3) Platnosc); a purchase invoice is only
-        // received from KSeF, so its status, not its number, says whether it was sent.
-        if (IsSales(document.Symbol) && !string.IsNullOrWhiteSpace(document.KsefNumber))
-        {
-            errors.Add($"{name}: it has KSeF number {document.KsefNumber}; an invoice sent to KSeF keeps its payment terms.");
-        }
-        else if (document.KsefStatus != null && SentKsefStatuses.Contains(document.KsefStatus, StringComparer.Ordinal))
-        {
-            errors.Add($"{name}: its KSeF status is {document.KsefStatus}; an invoice sent to KSeF keeps its payment terms.");
-        }
-        else if (KsefFixesPayment(document))
-        {
-            errors.Add(document.KsefStatus == null
-                ? $"{name}: its KSeF status could not be read, so it cannot be shown that no e-invoice holds its payment terms; " +
-                  "nothing was changed."
-                : $"{name}: its KSeF status is {document.KsefStatus}; an e-invoice was generated with its payment terms. Only " +
-                  $"{string.Join(", ", PassingKsefStatuses)} are changed here.");
-        }
+        if (KsefRefusal(document) is { } ksef) errors.Add(ksef);
 
         if (document.SettlementId == null)
         {
@@ -399,6 +385,40 @@ public static class DocumentPaymentTermsRules
         }
 
         return errors;
+    }
+
+    /// <summary>
+    /// Why the document's KSeF state keeps its payment (<see cref="KsefFixesPayment"/>), or a purchase invoice's sent status;
+    /// null when it does not. Asked before the document is opened and again on what Nexo holds once it is.
+    /// </summary>
+    public static string? KsefRefusal(DocumentFacts document)
+    {
+        var name = Name(document);
+
+        // A sales invoice's payment terms are part of the invoice sent to KSeF (FA(3) Platnosc); a purchase invoice is only
+        // received from KSeF, so its status, not its number, says whether it was sent.
+        if (IsSales(document.Symbol) && !string.IsNullOrWhiteSpace(document.KsefNumber))
+        {
+            return $"{name}: it has KSeF number {document.KsefNumber}; an invoice sent to KSeF keeps its payment terms.";
+        }
+
+        if (document.KsefStatus != null && SentKsefStatuses.Contains(document.KsefStatus, StringComparer.Ordinal))
+        {
+            return $"{name}: its KSeF status is {document.KsefStatus}; an invoice sent to KSeF keeps its payment terms.";
+        }
+
+        if (!KsefFixesPayment(document)) return null;
+        if (document.ElectronicDocuments > 0)
+        {
+            return $"{name}: Nexo holds {document.ElectronicDocuments} e-invoice(s) for it (DokumentElektroniczny), generated " +
+                   "with its payment terms.";
+        }
+
+        return document.KsefStatus == null
+            ? $"{name}: its KSeF status could not be read, so it cannot be shown that no e-invoice holds its payment terms; " +
+              "nothing was changed."
+            : $"{name}: its KSeF status is {document.KsefStatus}; an e-invoice was generated with its payment terms. Only " +
+              $"{string.Join(", ", PassingKsefStatuses)} are changed here.";
     }
 
     /// <summary>

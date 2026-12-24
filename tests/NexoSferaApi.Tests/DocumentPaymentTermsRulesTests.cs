@@ -344,6 +344,36 @@ public sealed class DocumentPaymentTermsRulesTests
         Assert.All(Rules.PassingKsefStatuses, status => Assert.Empty(Check(status)));
     }
 
+    /// <summary>The status may be older than the e-invoice: the e-invoices counted in SQL refuse on their own.</summary>
+    [Theory]
+    [InlineData("FS")]
+    [InlineData("KFS")]
+    public void AnEInvoiceRefusesWhateverTheStatusSays(string symbol)
+    {
+        Assert.All(Rules.PassingKsefStatuses, status =>
+        {
+            var held = PaidAtIssue(symbol, ksefStatus: status) with { ElectronicDocuments = 1 };
+            Assert.Contains("Nexo holds 1 e-invoice(s) for it", Rules.KsefRefusal(held));
+            Assert.Contains(Rules.CheckDocument(held, NoBranches), error => error == Rules.KsefRefusal(held));
+            Assert.Contains("ma w nexo e-Fakturę (1)", DocumentImmediatePaymentRules.KsefRefusal(held));
+            Assert.Null(Rules.KsefRefusal(held with { ElectronicDocuments = 0 }));
+        });
+
+        // What Nexo's copy says once the document is open counts as well, and so does a copy that says nothing.
+        var before = PaidAtIssue(symbol, ksefStatus: "DoWyslaniaNieWygenerowano");
+        Assert.Contains("an e-invoice was generated", Rules.KsefRefusal(before with { KsefStatus = "DoWyslania" }));
+        Assert.Contains("could not be read", Rules.KsefRefusal(before with { KsefStatus = null }));
+    }
+
+    [Fact]
+    public void APurchaseInvoiceMayHoldTheEInvoiceItWasReceivedAs()
+    {
+        var received = PaidAtIssue("FZ") with { ElectronicDocuments = 1 };
+
+        Assert.Null(Rules.KsefRefusal(received));
+        Assert.Null(DocumentImmediatePaymentRules.KsefRefusal(received));
+    }
+
     [Fact]
     public void APurchaseInvoiceReceivedFromKsefIsNotRefusedForItsNumber()
     {

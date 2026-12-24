@@ -168,6 +168,14 @@ public static class DocumentPaymentTermsWriter
 
         using (opened)
         {
+            // The status above came from an entity the shared context may have loaded earlier: an e-invoice generated since is
+            // seen in SQL and on Nexo's own copy.
+            var now = KsefNow(sfera, facts, opened.Data);
+            if ((paymentDate == null ? Rules.KsefRefusal(now) : ImmediateRules.KsefRefusal(now)) is { } ksef)
+            {
+                return Refused($"{name} was not changed", new List<string> { ksef });
+            }
+
             Rules.FinanceDocument? created = null;
             var planned = paymentDate is DateTime date
                 ? ReplaceWithImmediate(opened, current, form, date, register, facts, name, errors, out created)
@@ -692,6 +700,7 @@ public static class DocumentPaymentTermsWriter
                 AmountToPay = d.KwotaDoZaplaty,
                 SettlementId = d.Rozrachunek == null ? (int?)null : d.Rozrachunek.Id,
                 Installments = d.Rozrachunek == null ? 0 : d.Rozrachunek.Pozycje.Count(),
+                ElectronicDocuments = d.DokumentyElektroniczne.Count(),
             })
             .FirstOrDefault();
         if (row == null) return null;
@@ -711,7 +720,7 @@ public static class DocumentPaymentTermsWriter
         var facts = new Rules.DocumentFacts(
             row.Id, row.Symbol, row.Number, row.Canceled, row.FromFiscalDevice, row.Currency, OrganizationUnits.Symbol(row.Branch),
             string.IsNullOrWhiteSpace(row.KsefNumber) ? null : row.KsefNumber, KsefStatus(sfera, id), row.AmountToPay,
-            row.SettlementId, row.Installments, payments, links);
+            row.SettlementId, row.Installments, payments, links, row.ElectronicDocuments);
         return (facts, paymentRows.Select(Map).OrderBy(p => p.DueDate ?? DateTime.MinValue).ToList());
     }
 
@@ -870,19 +879,41 @@ public static class DocumentPaymentTermsWriter
         _ => null,
     };
 
-    /// <summary>The KSeF status name (<c>KSeFExtensions.StatusKSeF</c>), or null when Nexo does not give one.</summary>
+    /// <summary>
+    /// The KSeF status name of the entity the shared context holds, or null when Nexo does not give one. It may be older than
+    /// the database; <see cref="KsefNow"/> asks again.
+    /// </summary>
     private static string? KsefStatus(Uchwyt sfera, int id)
     {
-        try
+        var entity = SdkMember.Read(() => sfera.Dokumenty().Dane.Wszystkie().FirstOrDefault(d => d.Id == id), null);
+        return entity == null ? null : KsefStatus(entity);
+    }
+
+    /// <summary><c>KSeFExtensions.StatusKSeF</c>; null when it is not a KSeF document type or not readable.</summary>
+    private static string? KsefStatus(Dokument document) =>
+        SdkMember.Read<string?>(() => KSeFExtensions.StatusKSeF(document).ToString(), null);
+
+    /// <summary>
+    /// <paramref name="facts"/> with the KSeF state as it is once Nexo opened the document: the number and the count of
+    /// e-invoices read in SQL, the status on Nexo's copy (as <see cref="DocumentRemovalWriter"/> does).
+    /// </summary>
+    private static Rules.DocumentFacts KsefNow(Uchwyt sfera, Rules.DocumentFacts facts, Dokument copy)
+    {
+        var id = facts.Id;
+        var row = sfera.Dokumenty().Dane.Wszystkie()
+            .Where(d => d.Id == id)
+            .Select(d => new
+            {
+                Number = d.NumerKSeFDokumentu == null ? null : d.NumerKSeFDokumentu.Numer,
+                ElectronicDocuments = d.DokumentyElektroniczne.Count(),
+            })
+            .First();
+        return facts with
         {
-            var entity = sfera.Dokumenty().Dane.Wszystkie().FirstOrDefault(d => d.Id == id);
-            return entity == null ? null : KSeFExtensions.StatusKSeF(entity).ToString();
-        }
-        catch
-        {
-            // not a KSeF document type, or not readable outside a full SDK context
-            return null;
-        }
+            KsefNumber = string.IsNullOrWhiteSpace(row.Number) ? null : row.Number,
+            KsefStatus = KsefStatus(copy),
+            ElectronicDocuments = row.ElectronicDocuments,
+        };
     }
 
     /// <summary>The business object of the document by its symbol, typed, with its payments; null when absent.</summary>
@@ -1039,6 +1070,7 @@ public static class DocumentPaymentTermsWriter
         public decimal AmountToPay { get; set; }
         public int? SettlementId { get; set; }
         public int Installments { get; set; }
+        public int ElectronicDocuments { get; set; }
     }
 
     private sealed class AccountingRow
