@@ -834,6 +834,13 @@ curl -X POST http://localhost:5000/api/warehouse-documents/pw \
   }'
 ```
 
+Na PZ i PW `priceNet` to cena netto, z jaką pozycja zostanie zapisana: most zdejmuje z niej rabat, który nexo nalicza samo
+(kontrahent, cennik). Gdy nexo mimo to wylicza inną cenę, odpowiedzią jest `400` i nic nie jest zapisywane; `errors`
+podaje pozycję (`items[i]`), cenę żądaną, cenę z nexo i rabat. Cena do 2 miejsc po przecinku musi się zgadzać co do
+grosza; dokładniejszą nexo może zaokrąglić (najwyżej o pół grosza), o czym mówi `message`. Dokument
+liczony od brutto zaokrągla dwa razy, więc cenę z większą liczbą miejsc może odrzucić. Pozycja bez `priceNet`
+dostaje cenę i rabat z nexo.
+
 Dla RW ceny mogą być ignorowane — system wycenia rozchód wg metody FIFO/LIFO/średniej ważonej skonfigurowanej w Nexo.
 
 ### Przesunięcie międzymagazynowe (MM)

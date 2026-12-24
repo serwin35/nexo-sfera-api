@@ -42,6 +42,7 @@
     <Compile Include="../../src/Helpers/SdkRejection.cs" Link="Linked/SdkRejection.cs" />
     <Compile Include="../../src/Helpers/NumberReservation.cs" Link="Linked/NumberReservation.cs" />
     <Compile Include="../../src/Helpers/ReceiptLinesRules.cs" Link="Linked/ReceiptLinesRules.cs" />
+    <Compile Include="../../src/Helpers/RequestedReceiptPriceRules.cs" Link="Linked/RequestedReceiptPriceRules.cs" />
     <Compile Include="../../src/Models/Requests/ReceiptLinesRequest.cs" Link="Linked/ReceiptLinesRequest.cs" />
   </ItemGroup>
 
