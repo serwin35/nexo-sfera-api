@@ -43,7 +43,7 @@ public sealed class HostSettingsTests : IDisposable
                 EnvironmentName = "Production",
                 Args = new[] { $"--{section}:CommandLine=command-line" },
             });
-            HostSettings.AddSecretsFile(builder.Configuration);
+            HostSettings.AddSecretsFile(builder.Configuration, reloadOnChange: false);
             using var configuration = (IDisposable)builder.Configuration;
 
             Assert.Equal("appsettings", builder.Configuration[$"{section}:File"]);
