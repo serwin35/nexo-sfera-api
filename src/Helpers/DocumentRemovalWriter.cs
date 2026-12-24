@@ -164,7 +164,7 @@ public static class DocumentRemovalWriter
             .Select(s => new DocumentRemovalSettlementDto { Id = s.Id, Amount = s.Amount, Remaining = s.Remaining })
             .ToList();
         result.LinkedDocuments = facts.Linked
-            .Select(l => new RelatedDocumentDto { Id = l.Id, Symbol = l.Symbol, Number = l.Number, RelationType = l.Relation })
+            .Select(l => Party.Link(l, grantedBranches))
             .ToList();
 
         // The expectations first: a request sent to the wrong id answers 409 before anything else is said of the document.

@@ -1494,7 +1494,8 @@ curl -X POST http://localhost:5000/api/documents/130001/cancel \
   zaksięgowany (`StatusKsiegowy` 3–5) albo wysłany do biura rachunkowego; którakolwiek data w okresie zablokowanym
   (Subiekt **lub** księgowość); wyeksportowany JPK_V7 obejmujący FS/FZ; korekty, korekty kosztów; dokumenty powiązane w
   którąkolwiek stronę, także automatyczne WZ/PZ/KWZ/KPZ, RW/DS, pozycja, której koszt dokument zwiększa, noty korygujące,
-  odbiór sprzedaży (lista w `linkedDocuments`); wydania lub rezerwacje z dostaw dokumentu; faktura z własnym skutkiem
+  odbiór sprzedaży (lista w `linkedDocuments`; dokument z oddziału, którego klucz nie ma, bez id i numeru,
+  `accessible: false`, tak samo w `errors`); wydania lub rezerwacje z dostaw dokumentu; faktura z własnym skutkiem
   magazynowym; PZ, której towar nie jest już wolny; status unieważniający, którego skutek magazynowy nie jest `Brak` (PZ,
   WZ); uwagi, które nie pomieszczą notatki o unieważnieniu (4000 znaków); brak statusu unieważniającego dla typu; każda
   odmowa nexo (`MoznaUsunac`, `MoznaZapisac`). Nieczytelny którykolwiek z tych faktów → odmowa.

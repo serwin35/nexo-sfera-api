@@ -412,6 +412,41 @@ public sealed class DocumentRemovalRulesTests
         Assert.Contains("this version deletes one unlinked document only", error);
     }
 
+    [Theory]
+    [InlineData(Rules.Cancel)]
+    [InlineData(Rules.Delete)]
+    public void ALinkedDocumentOfAnotherBranchIsWithheld(string operation)
+    {
+        var linked = new[]
+        {
+            new Party.LinkedDocument(140001, "FZ", "FZ 3/12/2026", DocumentLinks.RealizedBy) { Unit = DocumentUnit.In("IT") },
+            new Party.LinkedDocument(110001, "ZD", "ZD 7/12/2026", Party.LinkedTo) { Unit = DocumentUnit.In("DMs") },
+        };
+        var document = Doc(linked: linked) with { LinkCount = 2 };
+
+        var error = Assert.Single(Rules.CheckDocument(document, operation, new[] { "DMs" }));
+        Assert.Contains("it is linked to FZ in a branch this API key was not granted (realized-by), ZD 7/12/2026 (id 110001, linked-to)", error);
+        Assert.DoesNotContain("140001", error);
+        Assert.DoesNotContain("3/12/2026", error);
+
+        // The same once Nexo opened the document, and a unit that was not read is withheld too.
+        var again = Rules.CheckAgain(document, document, new Rules.CopyFacts("NieDotyczy", 0, 0), operation, new[] { "DMs" });
+        Assert.DoesNotContain("140001", Assert.Single(again));
+        var unread = Doc(linked: new[] { linked[0] with { Unit = null } });
+        Assert.DoesNotContain("140001", Assert.Single(Rules.CheckDocument(unread, operation, new[] { "DMs" })));
+
+        // A key without a branch limit sees both.
+        Assert.Contains("FZ 3/12/2026 (id 140001, realized-by)", Assert.Single(Rules.CheckDocument(document, operation, NoBranches)));
+    }
+
+    [Fact]
+    public void TheResponseListsLinksAsThePartyChangeDoes()
+    {
+        var code = File.ReadAllText(System.IO.Path.Combine(SourceRoot(), "Helpers", "DocumentRemovalWriter.cs"));
+
+        Assert.Contains(".Select(l => Party.Link(l, grantedBranches))", code);
+    }
+
     [Fact]
     public void ALinkCountedButNotListedStillRefuses() =>
         Assert.Contains("it is linked to 1 document(s) Nexo keeps a link to",

@@ -1679,7 +1679,7 @@ public static class DocumentPartyRules
         $"{document.Number ?? document.Symbol ?? "document"} (id {document.Id}, {document.Relation})";
 
     /// <summary><see cref="Describe(LinkedDocument)"/>, without the id and number of a document the key may not see.</summary>
-    private static string Describe(LinkedDocument document, IReadOnlyCollection<string> grantedBranches) =>
+    internal static string Describe(LinkedDocument document, IReadOnlyCollection<string> grantedBranches) =>
         LinkReadable(document, grantedBranches)
             ? Describe(document)
             : $"{document.Symbol ?? "a document"} in a branch this API key was not granted ({document.Relation})";
