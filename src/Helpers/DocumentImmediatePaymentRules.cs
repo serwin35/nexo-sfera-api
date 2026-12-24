@@ -132,13 +132,17 @@ public static class DocumentImmediatePaymentRules
             differences.Add($"Kwota do zapłaty zmieniła się z {Money(before.AmountToPay)} na {Money(after.AmountToPay)}.");
         }
 
-        if (remaining != 0m)
-        {
-            differences.Add($"Po zapisie zostało do rozliczenia {(remaining is decimal left ? Money(left) : "(nieznane)")}.");
-        }
-
+        if (RemainingDifference(remaining) is { } unsettled) differences.Add(unsettled);
         return differences;
     }
+
+    /// <summary>
+    /// What an immediate payment of the full amount left to settle (<paramref name="remaining"/>; null: not known); null when
+    /// nothing. Compared after the save and again when the request is repeated.
+    /// </summary>
+    public static string? RemainingDifference(decimal? remaining) => remaining == 0m
+        ? null
+        : $"Po zapisie zostało do rozliczenia {(remaining is decimal left ? Money(left) : "(nieznane)")}.";
 
     private static void CheckDocument(Terms.DocumentFacts document, State state, string name, List<string> errors)
     {

@@ -1244,12 +1244,14 @@ curl -X PUT http://localhost:5000/api/documents/4711/payment-terms \
   dokumentu albo jest w oddziale nienadanym kluczowi API. Sprawdzane najpierw, więc o takim dokumencie nie pada nic
   więcej (numer, płatności, KSeF, rozliczenie, `changed: false`, `409`).
 - Płatność odroczoną bez żadnego rozliczenia też można zmienić (forma, termin). Dokument, który ma już dokładnie żądaną
-  płatność → `200` z `changed: false` (bezpieczne ponowienie po timeoucie).
+  płatność → `200` z `changed: false` (bezpieczne ponowienie po timeoucie) i ostrzeżeniem w `warnings`.
 - `dryRun: true` → `200`: sprawdzenia i zmiana w pamięci, nic nie jest zapisane; `removedFinanceDocument` mówi, co nexo
   usunie przy zapisie. Rozrachunek nexo przebudowuje dopiero przy zapisie, więc w próbie `settlement` jest dzisiejszy.
 - Po zapisie `payments` i `settlement` są odczytane z bazy (kształt jak w `GET /api/documents/{id}`),
   `removedFinanceDocument.stillExists` sprawdza, czy KP/KW lub operacja bankowa zniknęły. Zapis inny niż żądanie albo
-  nieudany odczyt po zapisie → `500` z `notKept` (dokument **jest** zapisany, `changed: true`); ponowienie jest bezpieczne.
+  nieudany odczyt po zapisie → `500` z `notKept` (dokument **jest** zapisany, `changed: true`).
+  Ponowienie niczego nie zapisze drugi raz, ale `200` po takim `500` nie potwierdza, że KP/KW lub operacja bankowa
+  zniknęły: sprawdź w nexo `removedFinanceDocument` z odpowiedzi `500`.
 - Klient sprawdza `GET /api/documents/capabilities` → `documentPaymentTerms` (obsługiwane symbole).
 
 **Płatność natychmiastowa** (FS i FZ): zamiast terminu podaj `paymentDate`, np.
@@ -1264,7 +1266,8 @@ jedną natychmiastową na pełną kwotę, a nexo samo tworzy dokument finansowy 
 - Odmowa `400` po polsku: dokument rozliczony czymś innym albo częściowo (most nie zamienia samej reszty), korekta albo
   dokument z korektą, zaksięgowany lub wysłany do biura, FS z e-Fakturą lub w KSeF, okres zablokowany (data dokumentu albo płatności), data
   objęta raportem kasowym lub sprzed otwartej sesji kasowej, data przyszła albo sprzed daty wystawienia, inna płatność natychmiastowa.
-- Ta sama forma, kwota i data już są na dokumencie → `200` z `changed: false`.
+- Ta sama forma, kwota i data już są na dokumencie → `200` z `changed: false`, a gdy dokument nie jest tą płatnością
+  w pełni rozliczony → `500` z `notKept` i `changed: false`.
 - `dryRun` tworzy dokument finansowy tylko w pamięci: `id` 0, numer to podgląd, `remainingAmount` to stan spodziewany po zapisie.
 - Klient sprawdza `documentImmediatePayment` w `capabilities`.
 

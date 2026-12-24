@@ -108,15 +108,10 @@ public static class DocumentPaymentTermsWriter
                 ? ImmediateRules.IsAlreadyApplied(facts, form.Id, paidOn)
                 : Rules.IsAlreadyApplied(facts, form.Id, dueDate, request.DueDays))
         {
-            return new Outcome
-            {
-                Status = Status.Ok,
-                Message = paymentDate == null
-                    ? $"{name} already has this deferred payment; nothing was changed"
-                    : $"{name}: dokument ma już tę płatność natychmiastową; nic nie zmieniono",
-                Result = Result(facts, request.DryRun, false, paymentsBefore, paymentsBefore, ReadSettlement(sfera, id),
+            return Replayed(
+                Result(facts, request.DryRun, false, paymentsBefore, paymentsBefore, ReadSettlement(sfera, id),
                     created: paymentDate == null ? null : facts.Payments[0].Finance),
-            };
+                name, paymentDate != null, logger);
         }
 
         if (request.Expected != null)
@@ -448,6 +443,47 @@ public static class DocumentPaymentTermsWriter
 
         return AfterSave(result, $"{name}: płatność zmieniona na natychmiastową",
             $"{name}: płatność zapisano, ale nie potwierdzono, że jest taka, jak żądano; sprawdź dokument w nexo", logger);
+    }
+
+    /// <summary>
+    /// The outcome of a request whose payment the document already has; nothing is changed. It may repeat a save that was
+    /// answered <see cref="Status.NotKept"/>: an immediate payment that leaves something to settle is that again, and a
+    /// deferred one comes with a warning, because a KP/KW Nexo kept is no longer tied to the document and is not seen here.
+    /// </summary>
+    public static Outcome Replayed(DocumentPaymentTermsDto result, string name, bool immediate, ILogger logger)
+    {
+        if (!immediate)
+        {
+            result.Warnings.Add(Rules.ReplayWarning(name));
+            return new Outcome
+            {
+                Status = Status.Ok,
+                Message = $"{name} already has this deferred payment; nothing was changed",
+                Result = result,
+            };
+        }
+
+        if (ImmediateRules.RemainingDifference(result.RemainingAmount) is not { } difference)
+        {
+            return new Outcome
+            {
+                Status = Status.Ok,
+                Message = $"{name}: dokument ma już tę płatność natychmiastową; nic nie zmieniono",
+                Result = result,
+            };
+        }
+
+        result.NotKept.Add(difference);
+        logger.LogError("[PaymentTerms] Document {Id} already has the requested payment, but is not settled by it: {NotKept}",
+            result.DocumentId, difference);
+        var notKept = new Outcome
+        {
+            Status = Status.NotKept,
+            Message = $"{name}: dokument ma już tę płatność natychmiastową, ale nie jest nią rozliczony; nic nie zmieniono, sprawdź dokument w nexo",
+            Result = result,
+        };
+        notKept.Errors.Add(difference);
+        return notKept;
     }
 
     private static string ReadBackError(ILogger logger, Exception ex, int id) =>

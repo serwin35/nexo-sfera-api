@@ -460,6 +460,14 @@ public static class DocumentPaymentTermsRules
         return differences;
     }
 
+    /// <summary>
+    /// The warning of a repeated request whose deferred payment the document already has: a finance document an earlier save
+    /// left in Nexo has no link to the document any more, so this answer cannot tell whether it is gone.
+    /// </summary>
+    public static string ReplayWarning(string name) =>
+        $"{name}: this answer does not confirm that the KP/KW or bank operation of its former payment is gone. If an earlier " +
+        "answer to this change was a 500, look in Nexo for that answer's removedFinanceDocument.";
+
     /// <summary>"documentId 12 (FS 5/2024)".</summary>
     public static string Name(DocumentFacts document)
     {

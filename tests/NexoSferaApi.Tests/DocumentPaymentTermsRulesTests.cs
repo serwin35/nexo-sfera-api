@@ -103,6 +103,38 @@ public sealed class DocumentPaymentTermsRulesTests
     }
 
     [Fact]
+    public void ARepeatedImmediatePaymentThatLeavesSomethingToSettleIsStillNotKept()
+    {
+        DocumentPaymentTermsWriter.Outcome Repeat(decimal? remaining) => DocumentPaymentTermsWriter.Replayed(
+            new DocumentPaymentTermsDto { RemainingAmount = remaining }, "FZ 1", immediate: true, NullLogger.Instance);
+
+        var settled = Repeat(0m);
+        Assert.Equal(DocumentPaymentTermsWriter.Status.Ok, settled.Status);
+        Assert.Empty(settled.Result!.NotKept);
+
+        foreach (var (remaining, text) in new[] { ((decimal?)12.5m, "12.50"), (null, "(nieznane)") })
+        {
+            var unsettled = Repeat(remaining);
+            Assert.Equal(DocumentPaymentTermsWriter.Status.NotKept, unsettled.Status);
+            Assert.Contains(text, Assert.Single(unsettled.Errors));
+            Assert.Equal(unsettled.Errors, unsettled.Result!.NotKept);
+            Assert.False(unsettled.Result.Changed);
+        }
+    }
+
+    /// <summary>A KW Nexo kept after the first save is not tied to the document any more, so 200 must not read as "it is gone".</summary>
+    [Fact]
+    public void ARepeatedDeferredPaymentSaysWhatItDoesNotConfirm()
+    {
+        var repeated = DocumentPaymentTermsWriter.Replayed(
+            new DocumentPaymentTermsDto { RemainingAmount = 1742.20m }, "FZ 1", immediate: false, NullLogger.Instance);
+
+        Assert.Equal(DocumentPaymentTermsWriter.Status.Ok, repeated.Status);
+        Assert.Empty(repeated.Result!.NotKept);
+        Assert.Contains("removedFinanceDocument", Assert.Single(repeated.Result.Warnings));
+    }
+
+    [Fact]
     public void AFormAndADueDatePassTheRequestChecks()
     {
         Assert.Empty(Rules.CheckRequest(Request()));
