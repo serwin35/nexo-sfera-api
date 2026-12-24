@@ -1263,7 +1263,7 @@ jedną natychmiastową na pełną kwotę, a nexo samo tworzy dokument finansowy 
   ostrzeżeniem w `warnings`: gdy ten sam przelew jest na wyciągu, dokument rozlicza operacja z wyciągu.
 - Odmowa `400` po polsku: dokument rozliczony czymś innym albo częściowo (most nie zamienia samej reszty), korekta albo
   dokument z korektą, zaksięgowany lub wysłany do biura, FS z e-Fakturą lub w KSeF, okres zablokowany (data dokumentu albo płatności), data
-  objęta raportem kasowym lub sprzed otwartej sesji kasowej, data przyszła, inna płatność natychmiastowa.
+  objęta raportem kasowym lub sprzed otwartej sesji kasowej, data przyszła albo sprzed daty wystawienia, inna płatność natychmiastowa.
 - Ta sama forma, kwota i data już są na dokumencie → `200` z `changed: false`.
 - `dryRun` tworzy dokument finansowy tylko w pamięci: `id` 0, numer to podgląd, `remainingAmount` to stan spodziewany po zapisie.
 - Klient sprawdza `documentImmediatePayment` w `capabilities`.

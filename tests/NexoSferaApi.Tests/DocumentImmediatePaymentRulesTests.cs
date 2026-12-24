@@ -55,8 +55,9 @@ public sealed class DocumentImmediatePaymentRulesTests
         DateTime? subiektLock = null,
         DateTime? accountingLock = null,
         bool lockUnreadable = false,
-        DateTime? lockDate = null) =>
-        new(register, report, session, booking, sent, corrections, subiektLock, accountingLock, lockUnreadable, lockDate);
+        DateTime? lockDate = null,
+        DateTime? issued = null) =>
+        new(register, report, session, booking, sent, corrections, subiektLock, accountingLock, lockUnreadable, lockDate, issued ?? new DateTime(2023, 5, 11));
 
     private static List<string> Check(
         Terms.DocumentFacts? document = null, Terms.FormFacts? form = null, Rules.State? state = null, DateTime? date = null) =>
@@ -196,6 +197,13 @@ public sealed class DocumentImmediatePaymentRulesTests
         Assert.Contains("w przyszłości", Assert.Single(Check(date: Today.AddDays(1))));
         Assert.Empty(Check(date: Today));
         Assert.Contains("nie mają stanowiska kasowego", Assert.Single(Check(state: State(register: null))));
+    }
+
+    [Fact]
+    public void APaymentDateBeforeTheInvoiceIsRefused()
+    {
+        Assert.Contains("jest przed datą wystawienia dokumentu (2023-06-12)", Assert.Single(Check(state: State(issued: PaidOn.AddDays(1)))));
+        Assert.Empty(Check(state: State(issued: PaidOn.AddHours(15))));
     }
 
     [Fact]

@@ -413,7 +413,7 @@ public static class DocumentPaymentTermsWriter
         return (new ImmediateRules.State(
             SdkMember.Text(() => register!.Symbol), lastReport, sessionOpened, accounting?.Booking, accounting?.Sent,
             accounting?.Corrections ?? 0,
-            periodLock.Subiekt, periodLock.Accounting, periodLock.Unreadable, lockDate), register);
+            periodLock.Subiekt, periodLock.Accounting, periodLock.Unreadable, lockDate, row.Issued), register);
     }
 
     /// <summary>

@@ -25,7 +25,7 @@ public static class DocumentImmediatePaymentRules
     /// What else decides the change: the cash register of the finance document (<c>Dokument.StanowiskoKasowe</c>, or the
     /// branch's main one when the document has none), the end of the last cash report of its Kasa and the opening of its
     /// current session, the accounting and send status (<c>DokumentDoKsiegowania</c>), the number of corrections, the
-    /// period locks and the document's date the lock follows (null: unknown).
+    /// period locks, the document's date the lock follows (null: unknown) and its issue date.
     /// </summary>
     public sealed record State(
         string? CashRegister,
@@ -37,7 +37,8 @@ public static class DocumentImmediatePaymentRules
         DateTime? SubiektLock,
         DateTime? AccountingLock,
         bool LockUnreadable,
-        DateTime? LockDate);
+        DateTime? LockDate,
+        DateTime? IssueDate);
 
     /// <summary>The request's <c>paymentDate</c>; empty when it has none. Called by <see cref="Terms.CheckRequest"/>.</summary>
     public static IEnumerable<string> CheckRequest(DocumentPaymentTermsRequest request)
@@ -264,6 +265,11 @@ public static class DocumentImmediatePaymentRules
         Terms.FormFacts form, State state, DateTime date, DateTime today, string name, List<string> errors)
     {
         if (date > today) errors.Add($"paymentDate: {Day(date)} jest w przyszłości.");
+        if (state.IssueDate is DateTime issued && date < issued.Date)
+        {
+            errors.Add($"paymentDate: {Day(date)} jest przed datą wystawienia dokumentu ({Day(issued)}); wcześniejszą wpłatę rozlicz w nexo.");
+        }
+
         if (!state.LockUnreadable && Lock(state) is DateTime locked && date <= locked)
         {
             errors.Add($"paymentDate: {Day(date)} jest w okresie zablokowanym do {Day(locked)}.");
