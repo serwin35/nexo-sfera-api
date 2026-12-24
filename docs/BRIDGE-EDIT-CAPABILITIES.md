@@ -497,7 +497,8 @@ taken back, is corrected by hand in Subiekt. `warnings` says so (also with `vali
 
 **Retry.** A request for a card the PZ already names saves nothing. It still checks the printed card, the settlements and,
 unless `expectedContractorId` has the target's NIP, that the printed NIP is the target's, so a retry after a 500 for the
-printed NIP answers 500 again. The stock before the change is not known to a retry: `stockBefore` is empty, `stockAfter`
+printed NIP answers 500 again; a check without `expectedContractorId` (`validateOnly`) only warns, because an older PZ may
+print the NIP the card had then. The stock before the change is not known to a retry: `stockBefore` is empty, `stockAfter`
 is the stock now, and a warning says it was not compared. A 200 after a 500 does not confirm the stock: compare
 `stockAfter` with `stockBefore` of the 500, or read `lot-trace`.
 
@@ -703,7 +704,7 @@ than the facts read (changed meanwhile); issues or reservations from the documen
 stock or whose own stock effect is not `Brak`/none; a PZ whose goods are no longer free (`freeStock`), free quantity
 unreadable; a cancel status whose planned stock effect is not `Brak` (PZ/WZ), or unreadable; notes that cannot take the
 cancel note; no cancel status for the type (or several without `statusId`); Nexo's `MoznaUsunac`,
-`CannotDeleteEntityException`, a refused status or note, `MoznaZapisac`. 500 without a save: the audit log could not be
+`CannotDeleteEntityException`, a refused status or note, `MoznaZapisac` (cancel). 500 without a save: the audit log could not be
 written.
 
 **Read again once Nexo holds it (gate B, L3).** The facts above are read in SQL before `Znajdz` opens (and locks) the
@@ -717,8 +718,9 @@ be read again refuses, and every refusal above is checked again on what is true 
 Nexo's own `CanDelete` (settled payments) covers part of it.
 
 **`validateOnly`**: the same checks (a settlement or payment, a link, a planned stock effect other than `Brak`, goods
-no longer free: the same 400, saying why), then Nexo cancels or deletes its own copy (cancel: status and cancel note),
-`MoznaZapisac` answers, and the copy is discarded: `200` with `numberEffect`, `stockEffects`, `freeStock`,
+no longer free: the same 400, saying why), then Nexo cancels its own copy (status and cancel note) and `MoznaZapisac` answers,
+or it deletes it (`MoznaUsunac`, `Delete()`; `MoznaZapisac` is not asked about a deleted copy, so a refusal of `Zapisz()`
+itself shows only at the real deletion), and the copy is discarded: `200` with `numberEffect`, `stockEffects`, `freeStock`,
 `statusAfter`/`stockEffectAfter`/`cancelNote` (cancel), `nexoMessages`, `saved: false`. Nothing goes to the audit log.
 
 **After the save** (SQL read-back): cancel → status is the cancel status, number unchanged, stock effect as Nexo planned
@@ -919,7 +921,10 @@ to be outside KSeF).
 - The day a KPZ moves stock (a warehouse document has no `DataMagazynowa`); the stock checks use its `issueDate`.
 - The sign of `KwotaDoZaplaty` on a KFZ; it is reported as Nexo holds it and only compared without sign (warning).
 - Whether `PobierzParametryKonfiguracji` answers for an unsaved correction (both dates are checked when it does not).
-- Whether a KFZ also needs a payment to save (the KFS path adds a deferred refund); a refusal would show in `nexoMessages`.
+- The sign, amount and due date of the payment a KFZ gets. It needs one to save (seen 23.12.2026: "Suma płatności (0,00
+  PLN) nie jest równa kwocie do zwrotu"), so when Nexo sets none the bridge defers the amount by the FZ's own deferred
+  payment form, as for a KFS; an FZ with several forms or an immediate one is refused. Nexo sets the amount and the due
+  date; `trace` → `payment` shows them, also with `validateOnly`. `refundPaymentMethodId` stays refused.
 
 Callers (read on 2026-12-09): the migrator (iluo-to-insert, main c8a98e7) uses only `sales-invoice-correction` and
 `receipt-return`; WolfFire (develop e48162056, main 84a1b102e) uses no correction endpoint; the bridge's MCP tools have
@@ -973,7 +978,8 @@ SQL read-back of the lines, totals, header and stock. Guards:
   document (`DokumentHandlowy`: FZ, KFZ, FW, KFW…) in any relation (told by entity type), realizing or realized by
   another document (e.g. ZD), automatic (an FZ's PZ), adding cost to another document or with a document adding cost to
   its lines (`PozycjaDokumentu.DokumentyZwiekszajaceKoszty`), paid or settled, payments or links unreadable, in Nexo's
-  locked period (`PeriodLock`, both dates when the setting is unreadable). Associations and related documents are listed
+  locked period (`PeriodLock`: Subiekt's `DoSubiekt` or the accounting `Do`, the later one; both dates when the setting is
+  unreadable). Associations and related documents are listed
   (`linkedDocuments`), not refused.
 - Per line, against what was taken from its delivery (SQL: `Przyjecie.Partie[].Przychody[].Rozchody`, issues and
   dispositions, base unit, the larger of that sum and the stock records below; Nexo's own `PodajIloscNierozchodowana` on

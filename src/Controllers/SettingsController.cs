@@ -167,6 +167,7 @@ public class SettingsController : ControllerBase
     [ProducesResponseType(typeof(ApiResponse<UpdateSettingsResultDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ApiResponse<UpdateSettingsResultDto>), StatusCodes.Status500InternalServerError)]
     public ActionResult<ApiResponse<UpdateSettingsResultDto>> UpdateConnectionSettings(
         [FromBody] UpdateConnectionSettingsRequest request)
     {
@@ -210,7 +211,8 @@ public class SettingsController : ControllerBase
                     Path.Combine(_environment.ContentRootPath, HostSettings.SecretsFileName), "Sfera", values))
             {
                 return BadRequest(ApiResponse<object>.Error(
-                    $"{HostSettings.SecretsFileName} does not hold a JSON object; fix it on the host"));
+                    $"{HostSettings.SecretsFileName}, or the {HostSettings.SecretsFileName}.tmp left in its place, does not hold a "
+                    + "JSON object; nothing was saved. Fix it on the host"));
             }
 
             result.Updated = true;
@@ -224,6 +226,7 @@ public class SettingsController : ControllerBase
         {
             result.Updated = false;
             result.Message = $"Failed to update settings: {ServerError.Logged(_logger, ex, "Failed to update settings file")}";
+            return StatusCode(500, new ApiResponse<UpdateSettingsResultDto> { Success = false, Data = result, Message = result.Message });
         }
 
         return Ok(ApiResponse<UpdateSettingsResultDto>.Ok(result));

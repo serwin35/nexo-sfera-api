@@ -1,5 +1,7 @@
 using System.Text.Json;
 using NexoSferaApi.Helpers;
+using Microsoft.Extensions.Logging.Abstractions;
+using NexoSferaApi.Models.Dto;
 using NexoSferaApi.Models.Requests;
 using Xunit;
 using Rules = NexoSferaApi.Helpers.DocumentPaymentTermsRules;
@@ -27,7 +29,7 @@ public sealed class DocumentPaymentTermsRulesTests
         bool canceled = false,
         bool fromFiscalDevice = false,
         string? ksefNumber = null,
-        string? ksefStatus = null,
+        string? ksefStatus = "NieDotyczy",
         int installments = 1,
         IReadOnlyList<Rules.Payment>? payments = null) =>
         new(
@@ -61,6 +63,108 @@ public sealed class DocumentPaymentTermsRulesTests
 
     private static Rules.FormFacts Transfer(bool active = true, bool? deferred = true, bool? sales = true, bool? purchase = true, string? currency = null) =>
         new(3, "Przelew", active, deferred, sales, purchase, currency);
+
+    private static DocumentPaymentDto Saved(
+        string kind = "Deferred", int formId = 3, decimal amount = 1742.20m, DateTime? due = null, int days = 16) =>
+        new() { Kind = kind, PaymentMethodId = formId, Amount = amount, DueDate = due ?? new DateTime(2022, 2, 24), DueDays = days };
+
+    [Fact]
+    public void WhatTheSaveLeftIsComparedWithTheRequest()
+    {
+        var due = new DateTime(2022, 2, 24);
+        List<string> Differences(params DocumentPaymentDto[] payments) =>
+            Rules.SavedDifferences(payments, 3, 1742.20m, due, null, null);
+
+        Assert.Empty(Differences(Saved()));
+        Assert.Empty(Rules.SavedDifferences(new[] { Saved() }, 3, 1742.20m, null, 16, null));
+        Assert.Single(Differences());
+        Assert.Single(Differences(Saved(), Saved()));
+        Assert.Single(Differences(Saved(kind: "Immediate")));
+        Assert.Single(Differences(Saved(formId: 4)));
+        Assert.Single(Differences(Saved(amount: 1742.19m)));
+        Assert.Single(Differences(Saved(due: due.AddDays(1))));
+        Assert.Single(Rules.SavedDifferences(new[] { Saved() }, 3, 1742.20m, null, 14, null));
+        Assert.Contains("still holds KW 12/2022 (id 77)",
+            Assert.Single(Rules.SavedDifferences(new[] { Saved() }, 3, 1742.20m, due, null, Kw())));
+    }
+
+    [Fact]
+    public void ASaveThatDiffersFromTheRequestIsNotOk()
+    {
+        var kept = DocumentPaymentTermsWriter.AfterSave(new DocumentPaymentTermsDto { Changed = true }, "kept", "not kept", NullLogger.Instance);
+        Assert.Equal((DocumentPaymentTermsWriter.Status.Ok, "kept"), (kept.Status, kept.Message));
+        Assert.Empty(kept.Errors);
+
+        var differs = DocumentPaymentTermsWriter.AfterSave(
+            new DocumentPaymentTermsDto { Changed = true, NotKept = { "another payment" } }, "kept", "not kept", NullLogger.Instance);
+        Assert.Equal((DocumentPaymentTermsWriter.Status.NotKept, "not kept"), (differs.Status, differs.Message));
+        Assert.Equal(new[] { "another payment" }, differs.Errors);
+        Assert.True(differs.Result!.Changed);
+    }
+
+    [Theory]
+    [InlineData(DocumentPaymentTermsWriter.Status.Ok, 200)]
+    [InlineData(DocumentPaymentTermsWriter.Status.NotFound, 404)]
+    [InlineData(DocumentPaymentTermsWriter.Status.Refused, 400)]
+    [InlineData(DocumentPaymentTermsWriter.Status.NotAsExpected, 409)]
+    [InlineData(DocumentPaymentTermsWriter.Status.SaveFailed, 500)]
+    [InlineData(DocumentPaymentTermsWriter.Status.NotKept, 500)]
+    public void EachOutcomeHasItsHttpStatusAndOnlyOkIsASuccess(DocumentPaymentTermsWriter.Status status, int expected)
+    {
+        var outcome = new DocumentPaymentTermsWriter.Outcome { Status = status, Message = "said", Result = new DocumentPaymentTermsDto() };
+        outcome.Errors.Add("why");
+
+        Assert.Equal(expected, DocumentPaymentTermsWriter.HttpStatusOf(status));
+        var response = DocumentPaymentTermsWriter.ResponseOf(outcome);
+        Assert.Equal(expected == 200, response.Success);
+        Assert.Same(outcome.Result, response.Data);
+        Assert.Equal("said", response.Message);
+        Assert.Equal(new[] { "why" }, response.Errors);
+    }
+
+    [Fact]
+    public void ARepeatedImmediatePaymentThatLeavesSomethingToSettleIsStillNotKept()
+    {
+        DocumentPaymentTermsWriter.Outcome Repeat(decimal? remaining) => DocumentPaymentTermsWriter.Replayed(
+            new DocumentPaymentTermsDto { RemainingAmount = remaining }, "FZ 1", immediate: true, NullLogger.Instance);
+
+        var settled = Repeat(0m);
+        Assert.Equal(DocumentPaymentTermsWriter.Status.Ok, settled.Status);
+        Assert.Empty(settled.Result!.NotKept);
+
+        foreach (var (remaining, text) in new[] { ((decimal?)12.5m, "12.50"), (null, "(nieznane)") })
+        {
+            var unsettled = Repeat(remaining);
+            Assert.Equal(DocumentPaymentTermsWriter.Status.NotKept, unsettled.Status);
+            Assert.Contains(text, Assert.Single(unsettled.Errors));
+            Assert.Equal(unsettled.Errors, unsettled.Result!.NotKept);
+            Assert.False(unsettled.Result.Changed);
+        }
+    }
+
+    [Fact]
+    public void ADryRunOfAnUnsettledImmediatePaymentWarnsInsteadOfFailing()
+    {
+        var checkedOnly = DocumentPaymentTermsWriter.Replayed(
+            new DocumentPaymentTermsDto { DryRun = true, RemainingAmount = 12.5m }, "FZ 1", immediate: true, NullLogger.Instance);
+
+        Assert.Equal(DocumentPaymentTermsWriter.Status.Ok, checkedOnly.Status);
+        Assert.Contains("12.50", Assert.Single(checkedOnly.Result!.Warnings));
+        Assert.Empty(checkedOnly.Result.NotKept);
+        Assert.Empty(checkedOnly.Errors);
+    }
+
+    /// <summary>A KW Nexo kept after the first save is not tied to the document any more, so 200 must not read as "it is gone".</summary>
+    [Fact]
+    public void ARepeatedDeferredPaymentSaysWhatItDoesNotConfirm()
+    {
+        var repeated = DocumentPaymentTermsWriter.Replayed(
+            new DocumentPaymentTermsDto { RemainingAmount = 1742.20m }, "FZ 1", immediate: false, NullLogger.Instance);
+
+        Assert.Equal(DocumentPaymentTermsWriter.Status.Ok, repeated.Status);
+        Assert.Empty(repeated.Result!.NotKept);
+        Assert.Contains("removedFinanceDocument", Assert.Single(repeated.Result.Warnings));
+    }
 
     [Fact]
     public void AFormAndADueDatePassTheRequestChecks()
@@ -253,11 +357,53 @@ public sealed class DocumentPaymentTermsRulesTests
     {
         var numbered = Rules.CheckDocument(PaidAtIssue(symbol: "FS", finance: Kw(kind: Rules.FinanceKind.CashReceipt), ksefNumber: "5260001246-20260210-ABC"), NoBranches);
         var sent = Rules.CheckDocument(PaidAtIssue(symbol: "FS", finance: Kw(kind: Rules.FinanceKind.CashReceipt), ksefStatus: "PrzyjetoWKsef"), NoBranches);
-        var queued = Rules.CheckDocument(PaidAtIssue(symbol: "FS", finance: Kw(kind: Rules.FinanceKind.CashReceipt), ksefStatus: "DoWyslania"), NoBranches);
 
         Assert.Equal(new[] { "documentId 12 (FS 2022/02/8): it has KSeF number 5260001246-20260210-ABC; an invoice sent to KSeF keeps its payment terms." }, numbered);
         Assert.Equal(new[] { "documentId 12 (FS 2022/02/8): its KSeF status is PrzyjetoWKsef; an invoice sent to KSeF keeps its payment terms." }, sent);
-        Assert.Empty(queued);
+    }
+
+    [Theory]
+    [InlineData("FS")]
+    [InlineData("KFS")]
+    public void ASalesDocumentWithAGeneratedEInvoiceIsRefused(string symbol)
+    {
+        List<string> Check(string? status) => Rules.CheckDocument(
+            PaidAtIssue(symbol: symbol, finance: Kw(kind: Rules.FinanceKind.CashReceipt), ksefStatus: status), NoBranches);
+
+        Assert.All(new[] { "DoWyslania", "BladWysylki", "NiezgodneZeSchematem", "Nieokreslony" }, status =>
+            Assert.Contains($"its KSeF status is {status}; an e-invoice was generated", Assert.Single(Check(status))));
+        Assert.Contains("its KSeF status could not be read", Assert.Single(Check(null)));
+        Assert.All(Rules.PassingKsefStatuses, status => Assert.Empty(Check(status)));
+    }
+
+    /// <summary>The status may be older than the e-invoice: the e-invoices counted in SQL refuse on their own.</summary>
+    [Theory]
+    [InlineData("FS")]
+    [InlineData("KFS")]
+    public void AnEInvoiceRefusesWhateverTheStatusSays(string symbol)
+    {
+        Assert.All(Rules.PassingKsefStatuses, status =>
+        {
+            var held = PaidAtIssue(symbol, ksefStatus: status) with { ElectronicDocuments = 1 };
+            Assert.Contains("Nexo holds 1 e-invoice(s) for it", Rules.KsefRefusal(held));
+            Assert.Contains(Rules.CheckDocument(held, NoBranches), error => error == Rules.KsefRefusal(held));
+            Assert.Contains("ma w nexo e-Fakturę (1)", DocumentImmediatePaymentRules.KsefRefusal(held));
+            Assert.Null(Rules.KsefRefusal(held with { ElectronicDocuments = 0 }));
+        });
+
+        // What Nexo's copy says once the document is open counts as well, and so does a copy that says nothing.
+        var before = PaidAtIssue(symbol, ksefStatus: "DoWyslaniaNieWygenerowano");
+        Assert.Contains("an e-invoice was generated", Rules.KsefRefusal(before with { KsefStatus = "DoWyslania" }));
+        Assert.Contains("could not be read", Rules.KsefRefusal(before with { KsefStatus = null }));
+    }
+
+    [Fact]
+    public void APurchaseInvoiceMayHoldTheEInvoiceItWasReceivedAs()
+    {
+        var received = PaidAtIssue("FZ") with { ElectronicDocuments = 1 };
+
+        Assert.Null(Rules.KsefRefusal(received));
+        Assert.Null(DocumentImmediatePaymentRules.KsefRefusal(received));
     }
 
     [Fact]

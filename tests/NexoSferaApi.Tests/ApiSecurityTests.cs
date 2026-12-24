@@ -3,15 +3,18 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.DependencyInjection;
 using NexoSferaApi.Configuration;
 using NexoSferaApi.Filters;
 using NexoSferaApi.Middleware;
+using NexoSferaApi.Models.Responses;
 using Xunit;
 
 namespace NexoSferaApi.Tests;
@@ -394,6 +397,44 @@ public sealed class ApiSecurityTests(NexoApiFactory factory) : IClassFixture<Nex
         Assert.False(File.Exists(Path.Combine(
             connectionWritesFactory.Services.GetRequiredService<IWebHostEnvironment>().ContentRootPath,
             HostSettings.SecretsFileName + ".tmp")));
+    }
+
+    [Fact]
+    public void AConnectionThatWasNotWrittenAnswers500()
+    {
+        var folder = Directory.CreateTempSubdirectory("nexo-settings-");
+        try
+        {
+            // A folder in the file's place: the write fails.
+            Directory.CreateDirectory(Path.Combine(folder.FullName, HostSettings.SecretsFileName));
+            var controller = new Controllers.SettingsController(
+                new ConfigurationBuilder().Build(), null!, null!,
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<Controllers.SettingsController>.Instance,
+                new ContentRoot { ContentRootPath = folder.FullName });
+
+            var answer = controller.UpdateConnectionSettings(
+                new Controllers.UpdateConnectionSettingsRequest { Server = "s", Database = "d", UseWindowsAuth = true });
+
+            var result = Assert.IsType<ObjectResult>(answer.Result);
+            Assert.Equal(500, result.StatusCode);
+            var response = Assert.IsType<ApiResponse<Controllers.UpdateSettingsResultDto>>(result.Value);
+            Assert.False(response.Success);
+            Assert.False(response.Data!.Updated);
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
+
+    private sealed class ContentRoot : IWebHostEnvironment
+    {
+        public string ContentRootPath { get; set; } = string.Empty;
+        public string WebRootPath { get; set; } = string.Empty;
+        public string EnvironmentName { get; set; } = "Testing";
+        public string ApplicationName { get; set; } = "NexoSferaApi";
+        public Microsoft.Extensions.FileProviders.IFileProvider ContentRootFileProvider { get; set; } = null!;
+        public Microsoft.Extensions.FileProviders.IFileProvider WebRootFileProvider { get; set; } = null!;
     }
 
     private static HttpClient CreateAuthenticatedClient(NexoApiFactory factory, string apiKey = NexoApiFactory.ApiKey)

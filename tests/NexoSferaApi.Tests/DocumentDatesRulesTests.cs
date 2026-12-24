@@ -416,19 +416,19 @@ public sealed class DocumentDatesRulesTests
     [Fact]
     public void FZ2924RenumberedIntoTheCorrectedPeriodPasses()
     {
-        Assert.Empty(Rules.CheckPlanned(DepolFix(), Rules.EntryField, DepolBefore(), DepolAfter(), Depol().Linked));
+        Assert.Empty(Rules.CheckPlanned(DepolFix(), Rules.EntryField, DepolBefore(), DepolAfter(), Depol().Linked, NoBranches));
     }
 
     [Fact]
     public void ANumberNexoKeptInTheOldPeriodIsRefused()
     {
         var kept = DepolAfter(number: "FZ 2924/11/1", sequence: 1);
-        var errors = Rules.CheckPlanned(DepolFix(), Rules.EntryField, DepolBefore(), kept, Depol().Linked);
+        var errors = Rules.CheckPlanned(DepolFix(), Rules.EntryField, DepolBefore(), kept, Depol().Linked, NoBranches);
         Assert.Contains("number: Nexo would number the invoice FZ 2924/11/1, which is not in the period of the corrected entryDate " +
                         "(2024-11); nothing was saved.", errors);
 
         var wrong = DepolAfter(number: "FZ 2024/12/3", sequence: 3);
-        Assert.Contains(Rules.CheckPlanned(DepolFix(), Rules.EntryField, DepolBefore(), wrong, Depol().Linked),
+        Assert.Contains(Rules.CheckPlanned(DepolFix(), Rules.EntryField, DepolBefore(), wrong, Depol().Linked, NoBranches),
             e => e.StartsWith("number: Nexo would number the invoice FZ 2024/12/3", StringComparison.Ordinal));
     }
 
@@ -438,12 +438,12 @@ public sealed class DocumentDatesRulesTests
         var before = Rules.Of(Behapex());
         var after = before with { IssueDate = new DateTime(2024, 4, 23), DueDate = new DateTime(2024, 5, 7) };
 
-        Assert.Empty(Rules.CheckPlanned(BehapexFix(), Rules.EntryField, before, after, Array.Empty<Rules.LinkedDocument>()));
+        Assert.Empty(Rules.CheckPlanned(BehapexFix(), Rules.EntryField, before, after, Array.Empty<Rules.LinkedDocument>(), NoBranches));
 
         var renumbered = after with { Number = "FZ 2024/04/63", Sequence = 63 };
         Assert.Contains("number: Nexo would renumber the invoice from FZ 2024/04/62 to FZ 2024/04/63 although its entryDate stays " +
                         "in 2024-04; nothing was saved.",
-            Rules.CheckPlanned(BehapexFix(), Rules.EntryField, before, renumbered, Array.Empty<Rules.LinkedDocument>()));
+            Rules.CheckPlanned(BehapexFix(), Rules.EntryField, before, renumbered, Array.Empty<Rules.LinkedDocument>(), NoBranches));
     }
 
     [Fact]
@@ -453,7 +453,7 @@ public sealed class DocumentDatesRulesTests
         var after = before with { Number = "FZ 1/2023", Sequence = 1, EntryDate = new DateTime(2023, 12, 1) };
         var request = new DocumentDatesRequest { EntryDate = new DateTime(2023, 12, 1), ExpectedNumber = "FZ 62/2024" };
 
-        Assert.Contains(Rules.CheckPlanned(request, null, before, after, Array.Empty<Rules.LinkedDocument>()),
+        Assert.Contains(Rules.CheckPlanned(request, null, before, after, Array.Empty<Rules.LinkedDocument>(), NoBranches),
             e => e.Contains("cannot tell which date the series follows", StringComparison.Ordinal));
     }
 
@@ -463,9 +463,9 @@ public sealed class DocumentDatesRulesTests
         var request = DepolFix();
         request.Number = 31;
 
-        Assert.Empty(Rules.CheckPlanned(request, Rules.EntryField, DepolBefore(), DepolAfter("FZ 2024/11/31", 31), Depol().Linked));
+        Assert.Empty(Rules.CheckPlanned(request, Rules.EntryField, DepolBefore(), DepolAfter("FZ 2024/11/31", 31), Depol().Linked, NoBranches));
         Assert.Contains("number: Nexo shows FZ 2024/11/57 after reserving 31; nothing was saved.",
-            Rules.CheckPlanned(request, Rules.EntryField, DepolBefore(), DepolAfter(), Depol().Linked));
+            Rules.CheckPlanned(request, Rules.EntryField, DepolBefore(), DepolAfter(), Depol().Linked, NoBranches));
     }
 
     [Fact]
@@ -477,7 +477,7 @@ public sealed class DocumentDatesRulesTests
         var after = before with { IssueDate = new DateTime(2024, 4, 23), DueDate = new DateTime(2024, 5, 7) };
 
         Assert.Contains("number: the corrected dates keep the invoice in its numbering period (2024-04); its number FZ 2024/04/62 stays.",
-            Rules.CheckPlanned(request, Rules.EntryField, before, after, Array.Empty<Rules.LinkedDocument>()));
+            Rules.CheckPlanned(request, Rules.EntryField, before, after, Array.Empty<Rules.LinkedDocument>(), NoBranches));
     }
 
     [Fact]
@@ -487,14 +487,14 @@ public sealed class DocumentDatesRulesTests
         var after = before with { IssueDate = new DateTime(2024, 4, 23) };
 
         Assert.Contains("dueDate: Nexo holds 2023-05-07 after the change, the request 2024-05-07; nothing was saved.",
-            Rules.CheckPlanned(BehapexFix(), Rules.EntryField, before, after, Array.Empty<Rules.LinkedDocument>()));
+            Rules.CheckPlanned(BehapexFix(), Rules.EntryField, before, after, Array.Empty<Rules.LinkedDocument>(), NoBranches));
     }
 
     [Fact]
     public void ANumberMissingAfterTheChangeIsRefused()
     {
         var after = DepolAfter(number: "FZ 2024/11/Auto", sequence: null);
-        Assert.Contains(Rules.CheckPlanned(DepolFix(), Rules.EntryField, DepolBefore(), after, Depol().Linked),
+        Assert.Contains(Rules.CheckPlanned(DepolFix(), Rules.EntryField, DepolBefore(), after, Depol().Linked, NoBranches),
             e => e.StartsWith("number: Nexo shows no number after the change", StringComparison.Ordinal));
     }
 
@@ -502,15 +502,45 @@ public sealed class DocumentDatesRulesTests
     public void AWarehouseDateMoveIsRefusedOnlyWithAnOwnStockDocument()
     {
         // Realizing a PZ ("Faktura zakupu do PZ"): the PZ is not the invoice's own stock document.
-        Assert.Empty(Rules.CheckPlanned(DepolFix(), Rules.EntryField, DepolBefore(), DepolAfter(), Depol().Linked));
+        Assert.Empty(Rules.CheckPlanned(DepolFix(), Rules.EntryField, DepolBefore(), DepolAfter(), Depol().Linked, NoBranches));
 
         var automatic = new[] { new Rules.LinkedDocument(104002, "PZ", "PZ MG/2924/11/1", DocumentLinks.Related, new DateTime(2924, 11, 8)) };
-        Assert.Contains(Rules.CheckPlanned(DepolFix(), Rules.EntryField, DepolBefore(), DepolAfter(), automatic),
+        Assert.Contains(Rules.CheckPlanned(DepolFix(), Rules.EntryField, DepolBefore(), DepolAfter(), automatic, NoBranches),
             e => e.StartsWith("warehouseDate: Nexo would also move the warehouse date from 2924-11-08 to 2024-11-08", StringComparison.Ordinal)
                  && e.Contains("PZ MG/2924/11/1", StringComparison.Ordinal));
 
         // The warehouse date kept: no refusal even with an own stock document.
-        Assert.Empty(Rules.CheckPlanned(DepolFix(), Rules.EntryField, DepolBefore(), DepolAfter(warehouse: new DateTime(2924, 11, 8)), automatic));
+        Assert.Empty(Rules.CheckPlanned(DepolFix(), Rules.EntryField, DepolBefore(), DepolAfter(warehouse: new DateTime(2924, 11, 8)), automatic, NoBranches));
+    }
+
+    [Fact]
+    public void ALinkedDocumentOfAnotherBranchIsWithheld()
+    {
+        var other = new Rules.LinkedDocument(104002, "PZ", "PZ IT/2924/11/1", DocumentLinks.Related, new DateTime(2924, 11, 8))
+        {
+            Unit = DocumentUnit.In("IT"),
+        };
+        var own = new Rules.LinkedDocument(104003, "PZ", "PZ MG/2924/11/2", DocumentLinks.Related, new DateTime(2924, 11, 8))
+        {
+            Unit = DocumentUnit.In("DMs"),
+        };
+        var facts = Depol(linked: new[] { other, own });
+        var key = new[] { "DMs" };
+
+        var links = DocumentDatesWriter.NewResult(facts, DepolFix(), DepolBefore(), key).LinkedDocuments;
+        Assert.Equal((null, null, null, false), (links[0].Id, links[0].Number, links[0].Date, links[0].Accessible));
+        Assert.Equal(("PZ", DocumentLinks.Related), (links[0].Symbol, links[0].RelationType));
+        Assert.Equal((104003, "PZ MG/2924/11/2", new DateTime(2924, 11, 8), true),
+            (links[1].Id, links[1].Number, links[1].Date, links[1].Accessible));
+
+        var error = Assert.Single(Rules.CheckPlanned(DepolFix(), Rules.EntryField, DepolBefore(), DepolAfter(), facts.Linked, key));
+        Assert.Contains("(PZ in a branch this API key was not granted (related), PZ MG/2924/11/2 (id 104003, related))", error);
+
+        // A unit that was not read is withheld too; a key without a branch limit sees both.
+        var unread = Depol(linked: new[] { other with { Unit = null } });
+        Assert.Null(Assert.Single(DocumentDatesWriter.NewResult(unread, DepolFix(), DepolBefore(), key).LinkedDocuments).Id);
+        Assert.Equal(new int?[] { 104002, 104003 },
+            DocumentDatesWriter.NewResult(facts, DepolFix(), DepolBefore(), NoBranches).LinkedDocuments.Select(l => l.Id));
     }
 
     // ---------------------------------------------------------------- report
@@ -901,11 +931,11 @@ public sealed class DocumentDatesRulesTests
 
         Assert.Contains("vatDeductible: with the corrected dates Nexo would change VatPodlegaOdliczeniu from true to false; send " +
                         "acceptVatFlagChanges: true to accept it. Nothing was saved.",
-            Rules.CheckPlanned(BehapexFix(), Rules.EntryField, before, after, Array.Empty<Rules.LinkedDocument>()));
+            Rules.CheckPlanned(BehapexFix(), Rules.EntryField, before, after, Array.Empty<Rules.LinkedDocument>(), NoBranches));
 
         var accepted = BehapexFix();
         accepted.AcceptVatFlagChanges = true;
-        Assert.Empty(Rules.CheckPlanned(accepted, Rules.EntryField, before, after, Array.Empty<Rules.LinkedDocument>()));
+        Assert.Empty(Rules.CheckPlanned(accepted, Rules.EntryField, before, after, Array.Empty<Rules.LinkedDocument>(), NoBranches));
     }
 
     [Fact]

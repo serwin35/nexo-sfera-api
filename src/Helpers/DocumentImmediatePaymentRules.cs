@@ -25,7 +25,7 @@ public static class DocumentImmediatePaymentRules
     /// What else decides the change: the cash register of the finance document (<c>Dokument.StanowiskoKasowe</c>, or the
     /// branch's main one when the document has none), the end of the last cash report of its Kasa and the opening of its
     /// current session, the accounting and send status (<c>DokumentDoKsiegowania</c>), the number of corrections, the
-    /// period locks and the document's date the lock follows (null: unknown).
+    /// period locks, the document's date the lock follows (null: unknown) and its issue date.
     /// </summary>
     public sealed record State(
         string? CashRegister,
@@ -37,7 +37,8 @@ public static class DocumentImmediatePaymentRules
         DateTime? SubiektLock,
         DateTime? AccountingLock,
         bool LockUnreadable,
-        DateTime? LockDate);
+        DateTime? LockDate,
+        DateTime? IssueDate);
 
     /// <summary>The request's <c>paymentDate</c>; empty when it has none. Called by <see cref="Terms.CheckRequest"/>.</summary>
     public static IEnumerable<string> CheckRequest(DocumentPaymentTermsRequest request)
@@ -131,12 +132,40 @@ public static class DocumentImmediatePaymentRules
             differences.Add($"Kwota do zapłaty zmieniła się z {Money(before.AmountToPay)} na {Money(after.AmountToPay)}.");
         }
 
-        if (remaining != 0m)
+        if (RemainingDifference(remaining) is { } unsettled) differences.Add(unsettled);
+        return differences;
+    }
+
+    /// <summary>
+    /// What an immediate payment of the full amount left to settle (<paramref name="remaining"/>; null: not known); null when
+    /// nothing. Compared after the save and again when the request is repeated.
+    /// </summary>
+    public static string? RemainingDifference(decimal? remaining) => remaining == 0m
+        ? null
+        : $"Do rozliczenia zostało {(remaining is decimal left ? Money(left) : "(nieznane)")}.";
+
+    /// <summary><see cref="Terms.KsefRefusal"/> of an immediate payment, in Polish; a purchase invoice is never refused.</summary>
+    public static string? KsefRefusal(Terms.DocumentFacts document)
+    {
+        // The payment form and date are part of the sales e-invoice (FA(3) Platnosc) from the moment it is generated.
+        if (!Terms.KsefFixesPayment(document)) return null;
+
+        var name = Terms.Name(document);
+        if (!string.IsNullOrWhiteSpace(document.KsefNumber)
+            || Terms.SentKsefStatuses.Contains(document.KsefStatus, StringComparer.Ordinal))
         {
-            differences.Add($"Po zapisie zostało do rozliczenia {(remaining is decimal left ? Money(left) : "(nieznane)")}.");
+            return $"{name}: faktura jest w KSeF ({document.KsefNumber ?? document.KsefStatus}); jej płatności się nie zmienia.";
         }
 
-        return differences;
+        if (document.ElectronicDocuments > 0)
+        {
+            return $"{name}: faktura ma w nexo e-Fakturę ({document.ElectronicDocuments}), a w niej płatność; jej płatności się nie zmienia.";
+        }
+
+        return document.KsefStatus == null
+            ? $"{name}: nie udało się odczytać statusu KSeF faktury; nic nie zmieniono."
+            : $"{name}: faktura ma wygenerowaną e-Fakturę (status KSeF: {document.KsefStatus}), a w niej płatność; " +
+              "jej płatności się nie zmienia.";
     }
 
     private static void CheckDocument(Terms.DocumentFacts document, State state, string name, List<string> errors)
@@ -148,13 +177,7 @@ public static class DocumentImmediatePaymentRules
             errors.Add($"{name}: dokument jest w walucie {document.Currency ?? "nieznanej"}; zmieniane są tylko dokumenty w {Terms.SystemCurrency}.");
         }
 
-        // The payment form and date are part of the sales invoice sent to KSeF (FA(3) Platnosc).
-        if (Terms.IsSales(document.Symbol)
-            && (!string.IsNullOrWhiteSpace(document.KsefNumber)
-                || (document.KsefStatus != null && Terms.SentKsefStatuses.Contains(document.KsefStatus, StringComparer.Ordinal))))
-        {
-            errors.Add($"{name}: faktura jest w KSeF ({document.KsefNumber ?? document.KsefStatus}); jej płatności się nie zmienia.");
-        }
+        if (KsefRefusal(document) is { } ksef) errors.Add(ksef);
 
         if (state.Corrections > 0)
         {
@@ -259,6 +282,11 @@ public static class DocumentImmediatePaymentRules
         Terms.FormFacts form, State state, DateTime date, DateTime today, string name, List<string> errors)
     {
         if (date > today) errors.Add($"paymentDate: {Day(date)} jest w przyszłości.");
+        if (state.IssueDate is DateTime issued && date < issued.Date)
+        {
+            errors.Add($"paymentDate: {Day(date)} jest przed datą wystawienia dokumentu ({Day(issued)}); wcześniejszą wpłatę rozlicz w nexo.");
+        }
+
         if (!state.LockUnreadable && Lock(state) is DateTime locked && date <= locked)
         {
             errors.Add($"paymentDate: {Day(date)} jest w okresie zablokowanym do {Day(locked)}.");

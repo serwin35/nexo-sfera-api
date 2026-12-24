@@ -23,7 +23,7 @@ public sealed class DocumentImmediatePaymentRulesTests
         IReadOnlyList<Terms.Payment>? payments = null,
         IReadOnlyList<Terms.Link>? links = null,
         string? ksefNumber = null,
-        string? ksefStatus = null,
+        string? ksefStatus = "NieDotyczy",
         string currency = "PLN",
         bool canceled = false,
         int installments = 1,
@@ -55,8 +55,9 @@ public sealed class DocumentImmediatePaymentRulesTests
         DateTime? subiektLock = null,
         DateTime? accountingLock = null,
         bool lockUnreadable = false,
-        DateTime? lockDate = null) =>
-        new(register, report, session, booking, sent, corrections, subiektLock, accountingLock, lockUnreadable, lockDate);
+        DateTime? lockDate = null,
+        DateTime? issued = null) =>
+        new(register, report, session, booking, sent, corrections, subiektLock, accountingLock, lockUnreadable, lockDate, issued ?? new DateTime(2023, 5, 11));
 
     private static List<string> Check(
         Terms.DocumentFacts? document = null, Terms.FormFacts? form = null, Rules.State? state = null, DateTime? date = null) =>
@@ -199,6 +200,13 @@ public sealed class DocumentImmediatePaymentRulesTests
     }
 
     [Fact]
+    public void APaymentDateBeforeTheInvoiceIsRefused()
+    {
+        Assert.Contains("jest przed datą wystawienia dokumentu (2023-06-12)", Assert.Single(Check(state: State(issued: PaidOn.AddDays(1)))));
+        Assert.Empty(Check(state: State(issued: PaidOn.AddHours(15))));
+    }
+
+    [Fact]
     public void TheFormMustBeImmediateActiveAndForTheDocument()
     {
         Assert.Contains("nie jest natychmiastowa", Assert.Single(Check(form: Cash(deferred: true))));
@@ -216,6 +224,28 @@ public sealed class DocumentImmediatePaymentRulesTests
         Assert.Contains("jest w KSeF", Assert.Single(Check(Document("FS", ksefStatus: "Wyslano"))));
         Assert.Empty(Check(Document("FZ", ksefNumber: "5252344078-20260212-AB", ksefStatus: "PrzyjetoWKsef")));
     }
+
+    [Theory]
+    [InlineData("DoWyslania")]
+    [InlineData("BladWysylki")]
+    [InlineData("NiezgodneZeSchematem")]
+    [InlineData("Nieokreslony")]
+    public void AGeneratedEInvoiceKeepsThePaymentOfASalesInvoice(string status)
+    {
+        Assert.Contains($"wygenerowaną e-Fakturę (status KSeF: {status})", Assert.Single(Check(Document("FS", ksefStatus: status))));
+        Assert.Empty(Check(Document("FZ", ksefStatus: status)));
+    }
+
+    [Fact]
+    public void AnUnreadableKsefStatusRefusesASalesInvoiceOnly()
+    {
+        Assert.Contains("nie udało się odczytać statusu KSeF", Assert.Single(Check(Document("FS", ksefStatus: null))));
+        Assert.Empty(Check(Document("FZ", ksefStatus: null)));
+    }
+
+    [Fact]
+    public void ASalesInvoiceWithoutAnEInvoiceMayChange() =>
+        Assert.All(Terms.PassingKsefStatuses, status => Assert.Empty(Check(Document("FS", ksefStatus: status))));
 
     [Fact]
     public void OtherStatesOfTheDocumentAreRefused()

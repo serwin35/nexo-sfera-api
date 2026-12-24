@@ -1372,6 +1372,24 @@ public sealed class DocumentPartyRulesTests
     }
 
     [Fact]
+    public void ACheckWithoutTheExpectedCardOnlyWarnsOfAnotherPrintedNip()
+    {
+        var expected = Rules.PrintedNipOnReplay("PZ", Rules.Supplier, null, Card());
+        var warning = Rules.ReplayNipWarning("PZ", "6760000003", expected);
+        Assert.Contains("has NIP 6760000003, the new supplier's card has NIP 5260000005.", warning);
+        Assert.Contains("Send expectedContractorId", warning);
+        Assert.Null(Rules.ReplayNipWarning("PZ", "526-000-00-05", expected));
+        Assert.Null(Rules.ReplayNipWarning("PZ", "6760000003", null));
+
+        // A save always names the expected card, so its retry keeps the 500.
+        var request = new DocumentPartyRequest { Role = Rules.Supplier, ContractorId = Kept, ExpectedNumber = "PZ 1" };
+        Assert.Contains(Rules.CheckRequest(request), error => error.StartsWith("expectedContractorId:", StringComparison.Ordinal));
+        Assert.Equal((expected, null), Rules.ReplayNip("PZ", OwnCompany, "6760000003", expected));
+        Assert.Equal((null, warning), Rules.ReplayNip("PZ", null, "6760000003", expected));
+        Assert.Equal((null, null), Rules.ReplayNip("PZ", null, "526-000-00-05", expected));
+    }
+
+    [Fact]
     public void AReplayReturnsTheStockAndSaysItWasNotCompared()
     {
         var warning = Rules.ReplayStockWarning("PZ", read: true);

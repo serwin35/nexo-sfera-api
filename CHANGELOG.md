@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (2026-12-24) - checks and answers of the document writes
+- `PUT /api/documents/{id}/payment-terms`: a sales document changes only with KSeF status `DoWyslaniaNieWygenerowano`,
+  `NieDotyczy` or `NiePodlegaWysylce`; a generated e-invoice or an unreadable status is refused (400). A `paymentDate`
+  before the invoice's issue date is refused. A save that differs from the request, or that cannot be read back, answers
+  500 with the new `notKept` (it was 200 with a warning). Repeating the request answers 500 again while an immediate
+  payment leaves something to settle, and warns that a deferred one does not confirm the removal of the former KP/KW. The
+  KSeF state is read again once Nexo opened the document, and an e-invoice Nexo holds refuses whatever the status says.
+- `PUT /api/warehouse-documents/{id}/receipt-lines`: the accounting period lock (`Do`) refuses, as `DoSubiekt` does.
+- `POST /api/documents/{id}/cancel`, `DELETE /api/documents/{id}`: `linkedDocuments` and `errors` give only the symbol and
+  relation of a document in a branch the API key was not granted; entries have `accessible` (as in `party`), no `date`.
+  `PUT /api/documents/{id}/dates` does the same; its entries keep `date` when accessible.
+- `PUT /api/documents/{id}/party`: repeating a change with `validateOnly` and no `expectedContractorId` warns of another
+  printed NIP instead of answering 500.
+- `PUT /api/settings/connection`: 500 when the file could not be written (it was 200 with `updated: false`). The temporary
+  file is created with the permissions of the secrets file and removed when the swap fails. When it is the only copy left,
+  the next write puts it back first, or refuses when it is not whole.
+- `POST /api/documents/purchase-invoice-correction`: `trace` → `payment` shows the payment's form, amount and due date.
 ### Fixed (2026-12-23) - KFZ without a payment, deletion of a document
 - `POST /api/documents/purchase-invoice-correction`: when Nexo leaves the KFZ without a payment, the amount is deferred by
   the FZ's own deferred payment form, as for a KFS. Before, every such KFZ was refused with "Suma płatności (0,00 PLN)

@@ -608,6 +608,45 @@ public sealed class PurchaseCorrectionRulesTests
             Assert.Single(Rules.CheckLock("KFZ", byIssue, new DateTime(2026, 11, 30), new DateTime(2026, 12, 2), corrected: false)));
     }
 
+    /// <summary>Receipt lines ask for the accounting lock too; a correction keeps following Subiekt's lock only.</summary>
+    [Fact]
+    public void TheAccountingLockRefusesOnlyWhereItIsAskedFor()
+    {
+        var entry = new DateTime(2026, 11, 21);
+        List<string> Check(DateTime? subiekt, DateTime? accounting, bool asked) => Rules.CheckLock(
+            "PZ", new PeriodLock.State(subiekt, accounting, false, DocumentDatesRules.EntryField, false), entry, entry, corrected: true, accounting: asked);
+
+        Assert.Contains("its receipt date 2026-11-21 is in a locked period (Nexo's accounting lock is 2026-11-30)",
+            Assert.Single(Check(null, new DateTime(2026, 11, 30), asked: true)));
+        Assert.Contains("accounting lock is 2026-11-30", Assert.Single(Check(new DateTime(2026, 10, 31), new DateTime(2026, 11, 30), asked: true)));
+        Assert.Contains("period lock is 2026-11-30", Assert.Single(Check(new DateTime(2026, 11, 30), new DateTime(2026, 10, 31), asked: true)));
+        Assert.Empty(Check(new DateTime(2026, 10, 31), new DateTime(2026, 11, 20), asked: true));
+        Assert.Empty(Check(null, null, asked: true));
+        Assert.Empty(Check(null, new DateTime(2026, 11, 30), asked: false));
+    }
+
+    [Fact]
+    public void ReceiptLinesAskForTheAccountingLock()
+    {
+        var day = new DateTime(2026, 11, 21);
+        List<string> Check(DateTime? subiekt, DateTime? accounting) => ReceiptLinesWriter.CheckLock(
+            "PZ", new PeriodLock.State(subiekt, accounting, false, DocumentDatesRules.EntryField, false), day.AddDays(20), day);
+
+        Assert.Contains("its receipt date 2026-11-21 is in a locked period (Nexo's accounting lock is 2026-11-30)",
+            Assert.Single(Check(null, new DateTime(2026, 11, 30))));
+        Assert.Contains("period lock is 2026-11-30", Assert.Single(Check(new DateTime(2026, 11, 30), null)));
+        Assert.Empty(Check(new DateTime(2026, 11, 20), new DateTime(2026, 11, 20)));
+    }
+
+    [Fact]
+    public void TheTraceShowsThePaymentTheSaveWouldSettle()
+    {
+        Assert.Equal("payment: 1 payment(s) [Przelew (2) -123.00 due 2027-01-06], amount to pay -123.00",
+            Rules.PaymentTrace(new[] { new Rules.HeldPayment("Przelew", 2, -123m, new DateTime(2027, 1, 6)) }, -123m));
+        Assert.Equal("payment: 0 payment(s) [], amount to pay 0.00", Rules.PaymentTrace(Array.Empty<Rules.HeldPayment>(), 0m));
+        Assert.Contains("? (no form) 1.50 due (no date)", Rules.PaymentTrace(new[] { new Rules.HeldPayment(null, null, 1.5m, null) }, 1.5m));
+    }
+
     [Fact]
     public void AWarehouseDateOnOrBeforeTheLockIsRefused()
     {

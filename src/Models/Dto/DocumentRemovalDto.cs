@@ -69,8 +69,11 @@ public class DocumentRemovalDto
     /// </summary>
     public List<DocumentRemovalFreeStockDto> FreeStock { get; set; } = new();
 
-    /// <summary>Documents Nexo links to this one; any link refuses the request and is listed here.</summary>
-    public List<RelatedDocumentDto> LinkedDocuments { get; set; } = new();
+    /// <summary>
+    /// Documents Nexo links to this one; any link refuses the request and is listed here, one in a branch the API key was
+    /// not granted with its symbol and relation only (<see cref="DocumentPartyLinkDto.Accessible"/>).
+    /// </summary>
+    public List<DocumentPartyLinkDto> LinkedDocuments { get; set; } = new();
 
     /// <summary>Nexo's own info and warnings, read from the entities when it can be saved.</summary>
     public List<string> NexoMessages { get; set; } = new();

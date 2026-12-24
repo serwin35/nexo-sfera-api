@@ -344,6 +344,12 @@ public static class DocumentPartyWriter
             result.Warnings.Add(Rules.ReplayStockWarning(name, stock != null));
         }
 
+        (printedNip, var nipWarning) = Rules.ReplayNip(name, request.ExpectedContractorId, read.Printed.Nip, printedNip);
+        if (nipWarning != null)
+        {
+            result.Warnings.Add(nipWarning);
+        }
+
         result.NotKept = Rules.NotKeptOnReplay(symbol, facts.Parties, read.Printed.ContractorId, facts.Settlements,
             read.Printed.Nip, printedNip);
         if (result.NotKept.Count > 0)

@@ -155,17 +155,7 @@ public static class DocumentRemovalWriter
         }
 
         name = Rules.Name(facts);
-        result.Number = facts.Number;
-        result.GrossTotal = facts.GrossTotal;
-        result.StatusBefore = Map(facts.CurrentStatus);
-        result.StockEffectBefore = Rules.StockEffectName(facts.StockEffect);
-        result.NumberEffect = Rules.NumberEffect(operation, facts.Number);
-        result.Settlements = facts.Settlements
-            .Select(s => new DocumentRemovalSettlementDto { Id = s.Id, Amount = s.Amount, Remaining = s.Remaining })
-            .ToList();
-        result.LinkedDocuments = facts.Linked
-            .Select(l => new RelatedDocumentDto { Id = l.Id, Symbol = l.Symbol, Number = l.Number, RelationType = l.Relation })
-            .ToList();
+        Fill(result, facts, operation, grantedBranches);
 
         // The expectations first: a request sent to the wrong id answers 409 before anything else is said of the document.
         var conflicts = Rules.CheckExpected(facts, request);
@@ -258,6 +248,26 @@ public static class DocumentRemovalWriter
         AuditAfter(audit, outcome.Status == Status.Ok ? DocumentRemovalAudit.Saved : DocumentRemovalAudit.NotKept, operation, facts,
             cancelStatus?.Id, request, outcome.Message, result, logger);
         return outcome;
+    }
+
+    /// <summary>
+    /// What the answer says of the document as it was read: a linked document the key may not see with its symbol and
+    /// relation only (<see cref="Party.Link"/>). No SDK here.
+    /// </summary>
+    public static void Fill(
+        DocumentRemovalDto result, Rules.DocumentFacts facts, string operation, IReadOnlyCollection<string> grantedBranches)
+    {
+        result.Number = facts.Number;
+        result.GrossTotal = facts.GrossTotal;
+        result.StatusBefore = Map(facts.CurrentStatus);
+        result.StockEffectBefore = Rules.StockEffectName(facts.StockEffect);
+        result.NumberEffect = Rules.NumberEffect(operation, facts.Number);
+        result.Settlements = facts.Settlements
+            .Select(s => new DocumentRemovalSettlementDto { Id = s.Id, Amount = s.Amount, Remaining = s.Remaining })
+            .ToList();
+        result.LinkedDocuments = facts.Linked
+            .Select(l => Party.Link(l, grantedBranches))
+            .ToList();
     }
 
     /// <summary>Sets the cancel status on Nexo's copy, checks it and saves unless <c>validateOnly</c>.</summary>

@@ -1237,17 +1237,21 @@ curl -X PUT http://localhost:5000/api/documents/4711/payment-terms \
 - Odmowa `400`, nic nie jest zapisane: dokument rozliczony czymś innym niż jego płatność natychmiastowa (BP/BW,
   kompensata, KP/KW kilku dokumentów, KP użyty jako przedpłata), operacja bankowa z wyciągu, paragon, dokument
   anulowany, fiskalny, w walucie innej niż PLN, z kilkoma płatnościami lub ratami, płatność na inną kwotę niż do
-  zapłaty, faktura sprzedaży wysłana do KSeF (numer KSeF albo status wysłania). Odmowa nexo (okres zablokowany,
-  zamknięty raport kasowy) wraca z komunikatem nexo.
+  zapłaty, faktura sprzedaży z wygenerowaną e-Fakturą albo w KSeF (przechodzą tylko statusy `DoWyslaniaNieWygenerowano`,
+  `NieDotyczy`, `NiePodlegaWysylce`; status nieczytelny → odmowa; sprawdzane ponownie po otwarciu dokumentu w nexo).
+  Odmowa nexo (okres zablokowany, zamknięty raport kasowy) wraca z komunikatem nexo.
 - `404` z jednym komunikatem (`documentId N: not found, or not in a branch this API key was granted.`): nie ma takiego
   dokumentu albo jest w oddziale nienadanym kluczowi API. Sprawdzane najpierw, więc o takim dokumencie nie pada nic
   więcej (numer, płatności, KSeF, rozliczenie, `changed: false`, `409`).
 - Płatność odroczoną bez żadnego rozliczenia też można zmienić (forma, termin). Dokument, który ma już dokładnie żądaną
-  płatność → `200` z `changed: false` (bezpieczne ponowienie po timeoucie).
+  płatność → `200` z `changed: false` (bezpieczne ponowienie po timeoucie) i ostrzeżeniem w `warnings`.
 - `dryRun: true` → `200`: sprawdzenia i zmiana w pamięci, nic nie jest zapisane; `removedFinanceDocument` mówi, co nexo
   usunie przy zapisie. Rozrachunek nexo przebudowuje dopiero przy zapisie, więc w próbie `settlement` jest dzisiejszy.
 - Po zapisie `payments` i `settlement` są odczytane z bazy (kształt jak w `GET /api/documents/{id}`),
-  `removedFinanceDocument.stillExists` sprawdza, czy KP/KW lub operacja bankowa zniknęły.
+  `removedFinanceDocument.stillExists` sprawdza, czy KP/KW lub operacja bankowa zniknęły. Zapis inny niż żądanie albo
+  nieudany odczyt po zapisie → `500` z `notKept` (dokument **jest** zapisany, `changed: true`).
+  Ponowienie niczego nie zapisze drugi raz, ale `200` po takim `500` nie potwierdza, że KP/KW lub operacja bankowa
+  zniknęły: sprawdź w nexo `removedFinanceDocument` z odpowiedzi `500`.
 - Klient sprawdza `GET /api/documents/capabilities` → `documentPaymentTerms` (obsługiwane symbole).
 
 **Płatność natychmiastowa** (FS i FZ): zamiast terminu podaj `paymentDate`, np.
@@ -1260,9 +1264,10 @@ jedną natychmiastową na pełną kwotę, a nexo samo tworzy dokument finansowy 
 - Forma kasowa daje KP/KW. Forma bankowa (np. Przelewy24 / PayNow) daje BP/BW na rachunku przypisanym do formy, z
   ostrzeżeniem w `warnings`: gdy ten sam przelew jest na wyciągu, dokument rozlicza operacja z wyciągu.
 - Odmowa `400` po polsku: dokument rozliczony czymś innym albo częściowo (most nie zamienia samej reszty), korekta albo
-  dokument z korektą, zaksięgowany lub wysłany do biura, FS w KSeF, okres zablokowany (data dokumentu albo płatności), data
-  objęta raportem kasowym lub sprzed otwartej sesji kasowej, data przyszła, inna płatność natychmiastowa.
-- Ta sama forma, kwota i data już są na dokumencie → `200` z `changed: false`.
+  dokument z korektą, zaksięgowany lub wysłany do biura, FS z e-Fakturą lub w KSeF, okres zablokowany (data dokumentu albo płatności), data
+  objęta raportem kasowym lub sprzed otwartej sesji kasowej, data przyszła albo sprzed daty wystawienia, inna płatność natychmiastowa.
+- Ta sama forma, kwota i data już są na dokumencie → `200` z `changed: false`, a gdy dokument nie jest tą płatnością
+  w pełni rozliczony → `500` z `notKept` i `changed: false` (w `dryRun`: `200` z tą informacją w `warnings`).
 - `dryRun` tworzy dokument finansowy tylko w pamięci: `id` 0, numer to podgląd, `remainingAmount` to stan spodziewany po zapisie.
 - Klient sprawdza `documentImmediatePayment` w `capabilities`.
 
@@ -1300,7 +1305,8 @@ curl -X PUT http://localhost:5000/api/documents/113535/dates \
 - Odpowiedź: `before`/`after` (numer i daty), `changes` (każde zmienione pole, także zmienione przez nexo:
   `requested: false`, np. data magazynowa lub termin), `numberingDate` (data, za którą idzie seria), `vat` (okres rejestru
   VAT przed i po, uwagi dla księgowej), `chronologicalNumbers` (wolne numery serii, które nie łamią chronologii),
-  `linkedDocuments`, `booking`, `periodLock`, `nexoMessages` (informacje nexo, np. o zmianie rezerwacji numeru),
+  `linkedDocuments` (dokument z oddziału, którego klucz nie ma, bez id, numeru i daty, `accessible: false`, tak samo w
+  `errors`), `booking`, `periodLock`, `nexoMessages` (informacje nexo, np. o zmianie rezerwacji numeru),
   `warnings` (np. data nadal po dzisiejszej, data zakupu daleko od daty wystawienia).
 - Odmowa `400`, nic nie jest zapisane: nie FZ (KFZ: data korekty ustala też datę ujęcia korekty), anulowana, nie w PLN,
   z numerem lub wysłanym statusem KSeF, z korektami, rozliczona (całkiem lub częściowo), z płatnością natychmiastową lub
@@ -1492,11 +1498,14 @@ curl -X POST http://localhost:5000/api/documents/130001/cancel \
   zaksięgowany (`StatusKsiegowy` 3–5) albo wysłany do biura rachunkowego; którakolwiek data w okresie zablokowanym
   (Subiekt **lub** księgowość); wyeksportowany JPK_V7 obejmujący FS/FZ; korekty, korekty kosztów; dokumenty powiązane w
   którąkolwiek stronę, także automatyczne WZ/PZ/KWZ/KPZ, RW/DS, pozycja, której koszt dokument zwiększa, noty korygujące,
-  odbiór sprzedaży (lista w `linkedDocuments`); wydania lub rezerwacje z dostaw dokumentu; faktura z własnym skutkiem
+  odbiór sprzedaży (lista w `linkedDocuments`; dokument z oddziału, którego klucz nie ma, bez id i numeru,
+  `accessible: false`, tak samo w `errors`); wydania lub rezerwacje z dostaw dokumentu; faktura z własnym skutkiem
   magazynowym; PZ, której towar nie jest już wolny; status unieważniający, którego skutek magazynowy nie jest `Brak` (PZ,
   WZ); uwagi, które nie pomieszczą notatki o unieważnieniu (4000 znaków); brak statusu unieważniającego dla typu; każda
-  odmowa nexo (`MoznaUsunac`, `MoznaZapisac`). Nieczytelny którykolwiek z tych faktów → odmowa.
-- `validateOnly: true` → `200`: nexo unieważnia albo usuwa dokument we własnej kopii, waliduje, a kopia jest porzucana.
+  odmowa nexo (`DELETE`: `MoznaUsunac`, `cancel`: `MoznaZapisac`). Nieczytelny którykolwiek z tych faktów → odmowa.
+- `validateOnly: true` → `200`: nexo unieważnia albo usuwa dokument we własnej kopii, a kopia jest porzucana. `cancel` pyta
+  też nexo, czy zapisałby kopię (`MoznaZapisac`); `DELETE` nie (sprawdza `MoznaUsunac` i usunięcie na kopii), więc odmowę
+  samego zapisu widać dopiero przy prawdziwym usunięciu.
   Odpowiedź: `numberEffect` (numer zostaje albo wraca do licznika), `stockEffects` (opisane według skutku, który planuje
   nexo), `stockEffectBefore`/`stockEffectAfter`, `statusAfter` i `cancelNote` (przy `cancel`), `freeStock`, `settlements`,
   `nexoMessages`, `warnings`, `saved: false`. Nic nie trafia do dziennika audytu.
@@ -1632,7 +1641,8 @@ w całości albo wcale i odczytują pozycje przed zapisem i po nim. Szczegóły,
   błędy nexo (`MoznaZapisac`).
 - `validateOnly: true` → `200` bez zapisu i bez rezerwacji numeru: pozycje przed i po, zmiana dokumentu (tabela VAT,
   `changeSource`) i suma zmian pozycji, VAT wg stawek, numer przewidywany, data ujęcia korekty, stany i dostawy,
-  komunikaty nexo i ostrzeżenia. Zapis → `201`.
+  komunikaty nexo i ostrzeżenia; płatność KFZ (forma, kwota, termin, kwota do zapłaty) jest w `trace`, krok `payment`.
+  Zapis → `201`.
 - Stary kształt żądania (`customerId`, `customerNIP`, `correctionReason`, `dryRun`, `unit`…) jest odrzucany z nazwą
   pola i powodem: korekty zakupu bez dokumentu korygowanego nie są już tworzone.
 
@@ -1694,7 +1704,7 @@ tymczasowe) stało się prawdziwą dostawą, gdy przyjdzie faktura. Szczegóły,
   brutto, VAT albo kwota do zapłaty nie wyliczane przez nexo (`WyliczVAT`, `WyliczKwoteDoZaplaty`), zaksięgowane,
   wysłane do biura (`StatusWysylki` 2), z KPZ, powiązane z dokumentem handlowym (FZ, KFZ, FW, KFW…), realizujące lub
   realizowane (np. ZD), automatyczne, z kosztem dodanym przez inny dokument, opłacone albo rozliczone, w okresie
-  zablokowanym; cena z więcej niż 2 miejscami, jakakolwiek zmiana pozycji z rabatem, ilość albo cena powyżej 10 000 000,
+  zablokowanym (Subiekt **lub** księgowość); cena z więcej niż 2 miejscami, jakakolwiek zmiana pozycji z rabatem, ilość albo cena powyżej 10 000 000,
   towar nieznany/niejednoznaczny/w koszu/usługa, brak jednostki; zmieniana pozycja, której przyjęcia nie dają jej ilości
   albo której koszt dostawy nie jest jej wartością netto (korekta kosztu, koszt dodatkowy); towar do zdjęcia (po
   odjęciu tego, co zmiana dokłada tego samego towaru) niewolny w dniu PZ albo teraz, albo potrzebny rezerwacjom
