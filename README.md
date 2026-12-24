@@ -1267,7 +1267,7 @@ jedną natychmiastową na pełną kwotę, a nexo samo tworzy dokument finansowy 
   dokument z korektą, zaksięgowany lub wysłany do biura, FS z e-Fakturą lub w KSeF, okres zablokowany (data dokumentu albo płatności), data
   objęta raportem kasowym lub sprzed otwartej sesji kasowej, data przyszła albo sprzed daty wystawienia, inna płatność natychmiastowa.
 - Ta sama forma, kwota i data już są na dokumencie → `200` z `changed: false`, a gdy dokument nie jest tą płatnością
-  w pełni rozliczony → `500` z `notKept` i `changed: false`.
+  w pełni rozliczony → `500` z `notKept` i `changed: false` (w `dryRun`: `200` z tą informacją w `warnings`).
 - `dryRun` tworzy dokument finansowy tylko w pamięci: `id` 0, numer to podgląd, `remainingAmount` to stan spodziewany po zapisie.
 - Klient sprawdza `documentImmediatePayment` w `capabilities`.
 

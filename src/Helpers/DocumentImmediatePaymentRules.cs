@@ -142,7 +142,7 @@ public static class DocumentImmediatePaymentRules
     /// </summary>
     public static string? RemainingDifference(decimal? remaining) => remaining == 0m
         ? null
-        : $"Po zapisie zostało do rozliczenia {(remaining is decimal left ? Money(left) : "(nieznane)")}.";
+        : $"Do rozliczenia zostało {(remaining is decimal left ? Money(left) : "(nieznane)")}.";
 
     /// <summary><see cref="Terms.KsefRefusal"/> of an immediate payment, in Polish; a purchase invoice is never refused.</summary>
     public static string? KsefRefusal(Terms.DocumentFacts document)

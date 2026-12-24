@@ -142,6 +142,18 @@ public sealed class DocumentPaymentTermsRulesTests
         }
     }
 
+    [Fact]
+    public void ADryRunOfAnUnsettledImmediatePaymentWarnsInsteadOfFailing()
+    {
+        var checkedOnly = DocumentPaymentTermsWriter.Replayed(
+            new DocumentPaymentTermsDto { DryRun = true, RemainingAmount = 12.5m }, "FZ 1", immediate: true, NullLogger.Instance);
+
+        Assert.Equal(DocumentPaymentTermsWriter.Status.Ok, checkedOnly.Status);
+        Assert.Contains("12.50", Assert.Single(checkedOnly.Result!.Warnings));
+        Assert.Empty(checkedOnly.Result.NotKept);
+        Assert.Empty(checkedOnly.Errors);
+    }
+
     /// <summary>A KW Nexo kept after the first save is not tied to the document any more, so 200 must not read as "it is gone".</summary>
     [Fact]
     public void ARepeatedDeferredPaymentSaysWhatItDoesNotConfirm()

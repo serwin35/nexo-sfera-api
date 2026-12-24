@@ -503,6 +503,18 @@ public static class DocumentPaymentTermsWriter
             };
         }
 
+        if (result.DryRun)
+        {
+            // A check that found nothing to save is not a failure of the bridge.
+            result.Warnings.Add(difference);
+            return new Outcome
+            {
+                Status = Status.Ok,
+                Message = $"{name}: dokument ma już tę płatność natychmiastową, ale nie jest nią rozliczony; sprawdź dokument w nexo",
+                Result = result,
+            };
+        }
+
         result.NotKept.Add(difference);
         logger.LogError("[PaymentTerms] Document {Id} already has the requested payment, but is not settled by it: {NotKept}",
             result.DocumentId, difference);
