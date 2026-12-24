@@ -951,9 +951,10 @@ public static class PurchaseCorrectionRules
     /// <summary>
     /// Goods a line takes out leave the delivery they came from: exactly one delivery must be found and what is left of it,
     /// on the warehouse day and after it, must cover them. Otherwise Nexo would move earlier issues to other deliveries.
-    /// A linked line whose delivery could not be read refuses (fail closed). Returns the refusals.
+    /// Lines that share a delivery are also checked together. A linked line whose delivery could not be read refuses (fail
+    /// closed). Returns the refusals.
     /// </summary>
-    public static List<string> CheckDeliveries(IEnumerable<DeliveryNeed> needs, DateTime? day)
+    public static List<string> CheckDeliveries(IReadOnlyCollection<DeliveryNeed> needs, DateTime? day)
     {
         var errors = new List<string>();
         foreach (var need in needs)
@@ -998,6 +999,22 @@ public static class PurchaseCorrectionRules
                            $"(free on the day {Maybe(delivery.FreeOnDay)}, any day {Maybe(delivery.FreeAnyDay)}, left on the day " +
                            $"{Maybe(delivery.LeftOnDay)}, left {Maybe(delivery.Left)}); the rest was issued, and Nexo would move " +
                            "those issues to other deliveries. Nothing was saved.");
+            }
+        }
+
+        // Each line above fits on its own; lines that share a delivery must fit together (the stock was read once, before them).
+        if (errors.Count == 0)
+        {
+            foreach (var shared in needs.GroupBy(n => n.Deliveries[0].DeliveryId).Where(g => g.Count() > 1))
+            {
+                var taken = shared.Sum(n => n.TakenOut);
+                var lowest = shared.Min(n => n.Deliveries[0].Lowest!.Value);
+                if (taken > lowest)
+                {
+                    errors.Add($"stock: positions {string.Join(", ", shared.Select(n => n.PositionId.ToString(CultureInfo.InvariantCulture)))} " +
+                               $"together take {Quantity(taken)} out of delivery {shared.Key} on {Day(day)}, but only {Quantity(lowest)} of it " +
+                               "is left to take. Nothing was saved.");
+                }
             }
         }
 

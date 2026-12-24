@@ -731,6 +731,20 @@ public sealed class PurchaseCorrectionRulesTests
     }
 
     [Fact]
+    public void LinesSharingADeliveryMustFitTogether()
+    {
+        var day = new DateTime(2026, 12, 3);
+        Rules.DeliveryNeed Need(int position, decimal taken, int delivery = 88) =>
+            new(position, "BOOTS_43", "MG", taken, new[] { new Rules.DeliveryStock(delivery, 5m, 4m, 6m, 4m) });
+
+        Assert.Empty(Rules.CheckDeliveries(new[] { Need(501, 2m), Need(502, 2m) }, day));
+        Assert.Empty(Rules.CheckDeliveries(new[] { Need(501, 3m), Need(502, 3m, 89) }, day));
+        var error = Assert.Single(Rules.CheckDeliveries(new[] { Need(501, 3m), Need(502, 2m) }, day));
+        Assert.StartsWith("stock: positions 501, 502 together take 5 out of delivery 88 on ", error);
+        Assert.Contains("only 4 of it is left to take", error);
+    }
+
+    [Fact]
     public void EveryDeliveryFigureMustBeRead()
     {
         var day = new DateTime(2026, 12, 3);

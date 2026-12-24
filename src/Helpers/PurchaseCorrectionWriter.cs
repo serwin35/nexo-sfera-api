@@ -321,6 +321,8 @@ public static class PurchaseCorrectionWriter
 
         var errors = new List<string>();
         errors.AddRange(Rules.CheckLock(tag, PeriodLock.Read(sfera, header), header.DataWydaniaWystawienia, header.DataWprowadzenia, corrected: false));
+        var warehouseDay = Rules.WarehouseDay(request);
+        var stockBefore = ReadStockBefore(sfera, corrected, plan, warehouseDay);
         errors.AddRange(SetLines(opened, plan, products, logger));
         (opened.BusinessObject as IPrzelicz)?.Przelicz();
         result.Trace.Add(Snapshot("corrected", header));
@@ -346,10 +348,9 @@ public static class PurchaseCorrectionWriter
 
         if (errors.Count == 0)
         {
-            var day = Rules.WarehouseDay(request);
-            var (needs, deliveries) = StockNeeds(sfera, corrected, held, day, result);
-            errors.AddRange(Rules.CheckStock(needs, day));
-            errors.AddRange(Rules.CheckDeliveries(deliveries, day));
+            var (needs, deliveries) = StockNeeds(corrected, held, stockBefore, result);
+            errors.AddRange(Rules.CheckStock(needs, warehouseDay));
+            errors.AddRange(Rules.CheckDeliveries(deliveries, warehouseDay));
             result.Shortages.AddRange(Shortages(opened.Shortages));
             if (result.Shortages.Count > 0)
             {
@@ -588,15 +589,63 @@ public static class PurchaseCorrectionWriter
     }
 
     /// <summary>
+    /// Stock read before the correction's lines are set: free quantity per product and warehouse, and per corrected position
+    /// what is left of the deliveries its goods came from (with the count of links that could not be read).
+    /// </summary>
+    private sealed record StockBefore(
+        IReadOnlyDictionary<(int Product, int? Warehouse), (decimal OnDay, decimal AnyDay)> Free,
+        IReadOnlyDictionary<int, (IReadOnlyList<Rules.DeliveryStock> Deliveries, int Unreadable)> Deliveries);
+
+    /// <summary>
+    /// Reads the stock of every position the plan lowers. Call it before <see cref="SetLines"/>: Nexo disposes a line's
+    /// stock as soon as its quantity goes down, so <c>IloscWolna</c> read after that already lacks what the correction takes
+    /// out and the check would take it off twice (as with RW, see <see cref="QuantityReservationBypass.ReadStockToday"/>).
+    /// </summary>
+    private static StockBefore ReadStockBefore(Uchwyt sfera, Corrected corrected, Rules.LinePlan plan, DateTime? day)
+    {
+        var free = new Dictionary<(int Product, int? Warehouse), (decimal OnDay, decimal AnyDay)>();
+        var deliveries = new Dictionary<int, (IReadOnlyList<Rules.DeliveryStock> Deliveries, int Unreadable)>();
+        var positions = corrected.Positions.ToDictionary(p => p.Id);
+        IMagazynier? magazynier = null;
+        var at = day.HasValue ? StockAtDate.EndOfDay(day.Value) : (DateTime?)null;
+        foreach (var line in plan.Lines)
+        {
+            if (!positions.TryGetValue(line.OriginalPositionId, out var original) || line.QuantityAfter >= original.Ilosc)
+            {
+                continue;
+            }
+
+            var product = original.AsortymentAktualny;
+            if (product == null || !SdkMember.Read(() => product.Rodzaj.StanyMagazynowe, true))
+            {
+                continue;
+            }
+
+            var stock = magazynier ??= sfera.PodajObiektTypu<IMagazynier>();
+            var warehouse = original.Magazyn ?? corrected.Entity.Magazyn;
+            var key = (product.Id, warehouse?.Id);
+            if (!free.ContainsKey(key))
+            {
+                free[key] = (StockAtDate.Free(stock, at, product, warehouse), StockAtDate.Free(stock, null, product, warehouse));
+            }
+
+            var (found, unreadable) = DeliveriesOf(original);
+            deliveries[original.Id] = (found.Select(d => DeliveryStockOf(stock, at, d.Delivery, d.Warehouse)).ToList(), unreadable);
+        }
+
+        return new StockBefore(free, deliveries);
+    }
+
+    /// <summary>
     /// What the correction takes out of stock (base unit, positions of stock-kept products whose quantity goes down): per
     /// product and warehouse against free stock on the warehouse day and on any day, and per line against the delivery its
-    /// goods came from.
+    /// goods came from. The stock is <paramref name="before"/>, read before the lines were set; a position missing there
+    /// counts as nothing free and an unreadable delivery (fail closed).
     /// </summary>
     private static (List<Rules.StockNeed> Products, List<Rules.DeliveryNeed> Deliveries) StockNeeds(
-        Uchwyt sfera,
         Corrected corrected,
         IEnumerable<PozycjaKorekty> held,
-        DateTime? day,
+        StockBefore before,
         PurchaseCorrectionDto result)
     {
         var positions = corrected.Positions.ToDictionary(p => p.Id);
@@ -634,13 +683,10 @@ public static class PurchaseCorrectionWriter
             return (new List<Rules.StockNeed>(), new List<Rules.DeliveryNeed>());
         }
 
-        var magazynier = sfera.PodajObiektTypu<IMagazynier>();
-        var at = day.HasValue ? StockAtDate.EndOfDay(day.Value) : (DateTime?)null;
         var needs = new List<Rules.StockNeed>();
         foreach (var (product, warehouse, quantity) in takenOut.Values)
         {
-            var onDay = StockAtDate.Free(magazynier, at, product, warehouse);
-            var anyDay = StockAtDate.Free(magazynier, null, product, warehouse);
+            var (onDay, anyDay) = before.Free.TryGetValue((product.Id, warehouse?.Id), out var read) ? read : (0m, 0m);
             var need = new Rules.StockNeed(product.Id, product.Symbol, warehouse?.Symbol, quantity, onDay, anyDay);
             needs.Add(need);
             result.Stock.Add(new PurchaseCorrectionStockDto
@@ -657,8 +703,9 @@ public static class PurchaseCorrectionWriter
         var deliveryNeeds = new List<Rules.DeliveryNeed>();
         foreach (var (original, product, warehouse, quantity) in lines)
         {
-            var (deliveries, unreadable) = DeliveriesOf(original);
-            var stock = deliveries.Select(d => DeliveryStockOf(magazynier, at, d.Delivery, d.Warehouse)).ToList();
+            var (stock, unreadable) = before.Deliveries.TryGetValue(original.Id, out var read)
+                ? read
+                : (new List<Rules.DeliveryStock>(), 1);
             deliveryNeeds.Add(new Rules.DeliveryNeed(original.Id, product.Symbol, warehouse?.Symbol, quantity, stock, unreadable));
             if (stock.Count == 0)
             {
