@@ -973,7 +973,8 @@ SQL read-back of the lines, totals, header and stock. Guards:
   document (`DokumentHandlowy`: FZ, KFZ, FW, KFW…) in any relation (told by entity type), realizing or realized by
   another document (e.g. ZD), automatic (an FZ's PZ), adding cost to another document or with a document adding cost to
   its lines (`PozycjaDokumentu.DokumentyZwiekszajaceKoszty`), paid or settled, payments or links unreadable, in Nexo's
-  locked period (`PeriodLock`, both dates when the setting is unreadable). Associations and related documents are listed
+  locked period (`PeriodLock`: Subiekt's `DoSubiekt` or the accounting `Do`, the later one; both dates when the setting is
+  unreadable). Associations and related documents are listed
   (`linkedDocuments`), not refused.
 - Per line, against what was taken from its delivery (SQL: `Przyjecie.Partie[].Przychody[].Rozchody`, issues and
   dispositions, base unit, the larger of that sum and the stock records below; Nexo's own `PodajIloscNierozchodowana` on

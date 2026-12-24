@@ -608,6 +608,31 @@ public sealed class PurchaseCorrectionRulesTests
             Assert.Single(Rules.CheckLock("KFZ", byIssue, new DateTime(2026, 11, 30), new DateTime(2026, 12, 2), corrected: false)));
     }
 
+    /// <summary>Receipt lines ask for the accounting lock too; a correction keeps following Subiekt's lock only.</summary>
+    [Fact]
+    public void TheAccountingLockRefusesOnlyWhereItIsAskedFor()
+    {
+        var entry = new DateTime(2026, 11, 21);
+        List<string> Check(DateTime? subiekt, DateTime? accounting, bool asked) => Rules.CheckLock(
+            "PZ", new PeriodLock.State(subiekt, accounting, false, DocumentDatesRules.EntryField, false), entry, entry, corrected: true, accounting: asked);
+
+        Assert.Contains("its receipt date 2026-11-21 is in a locked period (Nexo's accounting lock is 2026-11-30)",
+            Assert.Single(Check(null, new DateTime(2026, 11, 30), asked: true)));
+        Assert.Contains("accounting lock is 2026-11-30", Assert.Single(Check(new DateTime(2026, 10, 31), new DateTime(2026, 11, 30), asked: true)));
+        Assert.Contains("period lock is 2026-11-30", Assert.Single(Check(new DateTime(2026, 11, 30), new DateTime(2026, 10, 31), asked: true)));
+        Assert.Empty(Check(new DateTime(2026, 10, 31), new DateTime(2026, 11, 20), asked: true));
+        Assert.Empty(Check(null, null, asked: true));
+        Assert.Empty(Check(null, new DateTime(2026, 11, 30), asked: false));
+    }
+
+    [Fact]
+    public void ReceiptLinesAskForTheAccountingLock()
+    {
+        var code = File.ReadAllText(System.IO.Path.Combine(SourceRoot(), "Helpers", "ReceiptLinesWriter.cs"));
+
+        Assert.Contains("facts.IssueDate, facts.EntryDate, corrected: true, accounting: true)", code);
+    }
+
     [Fact]
     public void AWarehouseDateOnOrBeforeTheLockIsRefused()
     {

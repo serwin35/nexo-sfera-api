@@ -691,9 +691,10 @@ public static class PurchaseCorrectionRules
     /// The period lock against the corrected document (<paramref name="corrected"/>) or the new correction: the date the
     /// lock follows (<see cref="PeriodLock.State.Field"/>) on or before <c>DoSubiekt</c> refuses. A lock that cannot be read
     /// refuses; when the date it follows cannot be read (an unsaved correction may not give its configuration), both dates
-    /// are checked.
+    /// are checked. With <paramref name="accounting"/> the accounting lock (<c>Do</c>) refuses too: the later of the two counts.
     /// </summary>
-    public static List<string> CheckLock(string name, PeriodLock.State state, DateTime? issueDate, DateTime? entryDate, bool corrected)
+    public static List<string> CheckLock(
+        string name, PeriodLock.State state, DateTime? issueDate, DateTime? entryDate, bool corrected, bool accounting = false)
     {
         var errors = new List<string>();
         if (state.Unreadable)
@@ -702,11 +703,13 @@ public static class PurchaseCorrectionRules
             return errors;
         }
 
-        if (state.Subiekt is not DateTime locked)
+        var byAccounting = accounting && state.Accounting != null && (state.Subiekt == null || state.Accounting > state.Subiekt);
+        if ((byAccounting ? state.Accounting : state.Subiekt) is not DateTime locked)
         {
             return errors;
         }
 
+        var lockName = byAccounting ? "accounting lock" : "period lock";
         var unknownField = state.SettingUnreadable || state.Field == null;
         var dates = new List<(string Field, DateTime? Date)>();
         if (unknownField || state.Field == DocumentDatesRules.IssueField) dates.Add(("issue date", issueDate));
@@ -719,9 +722,9 @@ public static class PurchaseCorrectionRules
             if (date is DateTime dated && dated.Date <= locked.Date)
             {
                 errors.Add(corrected
-                    ? $"{name}: its {field} {Day(dated)} is in a locked period (Nexo's period lock is {Day(locked)}){why}; the " +
+                    ? $"{name}: its {field} {Day(dated)} is in a locked period (Nexo's {lockName} is {Day(locked)}){why}; the " +
                       "bridge does not correct documents of a closed period. Enter the correction in Nexo with the accountant."
-                    : $"{name}: the {field} {Day(dated)} is in a locked period (Nexo's period lock is {Day(locked)}){why}; " +
+                    : $"{name}: the {field} {Day(dated)} is in a locked period (Nexo's {lockName} is {Day(locked)}){why}; " +
                       "unlock it in Nexo first.");
             }
         }

@@ -1696,7 +1696,7 @@ tymczasowe) stało się prawdziwą dostawą, gdy przyjdzie faktura. Szczegóły,
   brutto, VAT albo kwota do zapłaty nie wyliczane przez nexo (`WyliczVAT`, `WyliczKwoteDoZaplaty`), zaksięgowane,
   wysłane do biura (`StatusWysylki` 2), z KPZ, powiązane z dokumentem handlowym (FZ, KFZ, FW, KFW…), realizujące lub
   realizowane (np. ZD), automatyczne, z kosztem dodanym przez inny dokument, opłacone albo rozliczone, w okresie
-  zablokowanym; cena z więcej niż 2 miejscami, jakakolwiek zmiana pozycji z rabatem, ilość albo cena powyżej 10 000 000,
+  zablokowanym (Subiekt **lub** księgowość); cena z więcej niż 2 miejscami, jakakolwiek zmiana pozycji z rabatem, ilość albo cena powyżej 10 000 000,
   towar nieznany/niejednoznaczny/w koszu/usługa, brak jednostki; zmieniana pozycja, której przyjęcia nie dają jej ilości
   albo której koszt dostawy nie jest jej wartością netto (korekta kosztu, koszt dodatkowy); towar do zdjęcia (po
   odjęciu tego, co zmiana dokłada tego samego towaru) niewolny w dniu PZ albo teraz, albo potrzebny rezerwacjom

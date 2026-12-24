@@ -176,7 +176,8 @@ public static class ReceiptLinesWriter
         }
 
         var checks = Rules.CheckDocument(facts.Document);
-        checks.AddRange(PurchaseCorrectionRules.CheckLock(name, PeriodLock.Read(sfera, facts.Entity), facts.IssueDate, facts.EntryDate, corrected: true));
+        checks.AddRange(PurchaseCorrectionRules.CheckLock(
+            name, PeriodLock.Read(sfera, facts.Entity), facts.IssueDate, facts.EntryDate, corrected: true, accounting: true));
 
         var lines = ReadLines(sfera, id, logger);
         var stock = lines == null ? null : ReadStock(sfera, id, grantedBranches, logger);
