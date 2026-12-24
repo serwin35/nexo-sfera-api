@@ -167,6 +167,7 @@ public class SettingsController : ControllerBase
     [ProducesResponseType(typeof(ApiResponse<UpdateSettingsResultDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ApiResponse<UpdateSettingsResultDto>), StatusCodes.Status500InternalServerError)]
     public ActionResult<ApiResponse<UpdateSettingsResultDto>> UpdateConnectionSettings(
         [FromBody] UpdateConnectionSettingsRequest request)
     {
@@ -224,6 +225,7 @@ public class SettingsController : ControllerBase
         {
             result.Updated = false;
             result.Message = $"Failed to update settings: {ServerError.Logged(_logger, ex, "Failed to update settings file")}";
+            return StatusCode(500, new ApiResponse<UpdateSettingsResultDto> { Success = false, Data = result, Message = result.Message });
         }
 
         return Ok(ApiResponse<UpdateSettingsResultDto>.Ok(result));
