@@ -7569,8 +7569,9 @@ public class DocumentsController : ControllerBase
     /// The body is the same JSON as for cancel, without <c>statusId</c>. Typed (<see cref="DocumentRemovalWriter"/>):
     /// SQL facts and the same refusals as cancel, then Nexo's <c>MoznaUsunac</c> and <c>Delete()</c> on its copy
     /// (<c>IPrzyjecieZewnetrzne.Usun(UsuwaniePlatnosci)</c>, <c>IWydanieZewnetrzne.Usun(…)</c>, for an FZ
-    /// the business object's <c>Delete()</c>), <c>MoznaZapisac</c>, the attempt in the audit log (the reason lives only
-    /// there once the document is gone) and one <c>Zapisz()</c>; <c>validateOnly</c> stops before the audit and the save.
+    /// the business object's <c>Delete()</c>), the attempt in the audit log (the reason lives only there once the document
+    /// is gone) and one <c>Zapisz()</c>; <c>validateOnly</c> stops before the audit and the save. <c>MoznaZapisac</c> is not
+    /// asked about a deleted copy, so a refusal of the save itself shows only at the real deletion.
     /// Read back in SQL: the document is gone. Status codes as for cancel.
     /// </remarks>
     [HttpDelete("{id}")]

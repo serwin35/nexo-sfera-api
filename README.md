@@ -1498,8 +1498,10 @@ curl -X POST http://localhost:5000/api/documents/130001/cancel \
   `accessible: false`, tak samo w `errors`); wydania lub rezerwacje z dostaw dokumentu; faktura z własnym skutkiem
   magazynowym; PZ, której towar nie jest już wolny; status unieważniający, którego skutek magazynowy nie jest `Brak` (PZ,
   WZ); uwagi, które nie pomieszczą notatki o unieważnieniu (4000 znaków); brak statusu unieważniającego dla typu; każda
-  odmowa nexo (`MoznaUsunac`, `MoznaZapisac`). Nieczytelny którykolwiek z tych faktów → odmowa.
-- `validateOnly: true` → `200`: nexo unieważnia albo usuwa dokument we własnej kopii, waliduje, a kopia jest porzucana.
+  odmowa nexo (`DELETE`: `MoznaUsunac`, `cancel`: `MoznaZapisac`). Nieczytelny którykolwiek z tych faktów → odmowa.
+- `validateOnly: true` → `200`: nexo unieważnia albo usuwa dokument we własnej kopii, a kopia jest porzucana. `cancel` pyta
+  też nexo, czy zapisałby kopię (`MoznaZapisac`); `DELETE` nie (sprawdza `MoznaUsunac` i usunięcie na kopii), więc odmowę
+  samego zapisu widać dopiero przy prawdziwym usunięciu.
   Odpowiedź: `numberEffect` (numer zostaje albo wraca do licznika), `stockEffects` (opisane według skutku, który planuje
   nexo), `stockEffectBefore`/`stockEffectAfter`, `statusAfter` i `cancelNote` (przy `cancel`), `freeStock`, `settlements`,
   `nexoMessages`, `warnings`, `saved: false`. Nic nie trafia do dziennika audytu.
@@ -1635,7 +1637,8 @@ w całości albo wcale i odczytują pozycje przed zapisem i po nim. Szczegóły,
   błędy nexo (`MoznaZapisac`).
 - `validateOnly: true` → `200` bez zapisu i bez rezerwacji numeru: pozycje przed i po, zmiana dokumentu (tabela VAT,
   `changeSource`) i suma zmian pozycji, VAT wg stawek, numer przewidywany, data ujęcia korekty, stany i dostawy,
-  komunikaty nexo i ostrzeżenia. Zapis → `201`.
+  komunikaty nexo i ostrzeżenia; płatność KFZ (forma, kwota, termin, kwota do zapłaty) jest w `trace`, krok `payment`.
+  Zapis → `201`.
 - Stary kształt żądania (`customerId`, `customerNIP`, `correctionReason`, `dryRun`, `unit`…) jest odrzucany z nazwą
   pola i powodem: korekty zakupu bez dokumentu korygowanego nie są już tworzone.
 
