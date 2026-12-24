@@ -1248,7 +1248,8 @@ curl -X PUT http://localhost:5000/api/documents/4711/payment-terms \
 - `dryRun: true` → `200`: sprawdzenia i zmiana w pamięci, nic nie jest zapisane; `removedFinanceDocument` mówi, co nexo
   usunie przy zapisie. Rozrachunek nexo przebudowuje dopiero przy zapisie, więc w próbie `settlement` jest dzisiejszy.
 - Po zapisie `payments` i `settlement` są odczytane z bazy (kształt jak w `GET /api/documents/{id}`),
-  `removedFinanceDocument.stillExists` sprawdza, czy KP/KW lub operacja bankowa zniknęły.
+  `removedFinanceDocument.stillExists` sprawdza, czy KP/KW lub operacja bankowa zniknęły. Zapis inny niż żądanie albo
+  nieudany odczyt po zapisie → `500` z `notKept` (dokument **jest** zapisany, `changed: true`); ponowienie jest bezpieczne.
 - Klient sprawdza `GET /api/documents/capabilities` → `documentPaymentTerms` (obsługiwane symbole).
 
 **Płatność natychmiastowa** (FS i FZ): zamiast terminu podaj `paymentDate`, np.

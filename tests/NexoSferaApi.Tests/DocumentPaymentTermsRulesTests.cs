@@ -1,5 +1,7 @@
 using System.Text.Json;
 using NexoSferaApi.Helpers;
+using Microsoft.Extensions.Logging.Abstractions;
+using NexoSferaApi.Models.Dto;
 using NexoSferaApi.Models.Requests;
 using Xunit;
 using Rules = NexoSferaApi.Helpers.DocumentPaymentTermsRules;
@@ -61,6 +63,44 @@ public sealed class DocumentPaymentTermsRulesTests
 
     private static Rules.FormFacts Transfer(bool active = true, bool? deferred = true, bool? sales = true, bool? purchase = true, string? currency = null) =>
         new(3, "Przelew", active, deferred, sales, purchase, currency);
+
+    private static DocumentPaymentDto Saved(
+        string kind = "Deferred", int formId = 3, decimal amount = 1742.20m, DateTime? due = null, int days = 16) =>
+        new() { Kind = kind, PaymentMethodId = formId, Amount = amount, DueDate = due ?? new DateTime(2022, 2, 24), DueDays = days };
+
+    [Fact]
+    public void WhatTheSaveLeftIsComparedWithTheRequest()
+    {
+        var due = new DateTime(2022, 2, 24);
+        List<string> Differences(params DocumentPaymentDto[] payments) =>
+            Rules.SavedDifferences(payments, 3, 1742.20m, due, null, null);
+
+        Assert.Empty(Differences(Saved()));
+        Assert.Empty(Rules.SavedDifferences(new[] { Saved() }, 3, 1742.20m, null, 16, null));
+        Assert.Single(Differences());
+        Assert.Single(Differences(Saved(), Saved()));
+        Assert.Single(Differences(Saved(kind: "Immediate")));
+        Assert.Single(Differences(Saved(formId: 4)));
+        Assert.Single(Differences(Saved(amount: 1742.19m)));
+        Assert.Single(Differences(Saved(due: due.AddDays(1))));
+        Assert.Single(Rules.SavedDifferences(new[] { Saved() }, 3, 1742.20m, null, 14, null));
+        Assert.Contains("still holds KW 12/2022 (id 77)",
+            Assert.Single(Rules.SavedDifferences(new[] { Saved() }, 3, 1742.20m, due, null, Kw())));
+    }
+
+    [Fact]
+    public void ASaveThatDiffersFromTheRequestIsNotOk()
+    {
+        var kept = DocumentPaymentTermsWriter.AfterSave(new DocumentPaymentTermsDto { Changed = true }, "kept", "not kept", NullLogger.Instance);
+        Assert.Equal((DocumentPaymentTermsWriter.Status.Ok, "kept"), (kept.Status, kept.Message));
+        Assert.Empty(kept.Errors);
+
+        var differs = DocumentPaymentTermsWriter.AfterSave(
+            new DocumentPaymentTermsDto { Changed = true, NotKept = { "another payment" } }, "kept", "not kept", NullLogger.Instance);
+        Assert.Equal((DocumentPaymentTermsWriter.Status.NotKept, "not kept"), (differs.Status, differs.Message));
+        Assert.Equal(new[] { "another payment" }, differs.Errors);
+        Assert.True(differs.Result!.Changed);
+    }
 
     [Fact]
     public void AFormAndADueDatePassTheRequestChecks()

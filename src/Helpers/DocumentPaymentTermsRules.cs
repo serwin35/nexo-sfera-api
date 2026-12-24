@@ -1,4 +1,5 @@
 using System.Globalization;
+using NexoSferaApi.Models.Dto;
 using NexoSferaApi.Models.Requests;
 
 namespace NexoSferaApi.Helpers;
@@ -433,6 +434,30 @@ public static class DocumentPaymentTermsRules
         }
 
         return errors;
+    }
+
+    /// <summary>
+    /// What a saved deferred payment has that the request did not ask for: anything but one deferred payment in form
+    /// <paramref name="formId"/> for <paramref name="amountToPay"/> with the requested term, or a finance document of the
+    /// replaced payment that Nexo still holds (<paramref name="stillHeld"/>). Empty when the save kept the request.
+    /// </summary>
+    public static List<string> SavedDifferences(
+        IReadOnlyList<DocumentPaymentDto> payments, int formId, decimal amountToPay, DateTime? dueDate, int? dueDays, FinanceDocument? stillHeld)
+    {
+        var differences = new List<string>();
+        var single = payments.Count == 1 ? payments[0] : null;
+        if (single == null || single.Kind != KindName(Deferred) || single.PaymentMethodId != formId || single.Amount != amountToPay
+            || (dueDate is DateTime date && single.DueDate?.Date != date.Date) || (dueDays is int days && single.DueDays != days))
+        {
+            differences.Add("Nexo saved payments that differ from the request; see payments.");
+        }
+
+        if (stillHeld != null)
+        {
+            differences.Add($"Nexo still holds {Describe(stillHeld)} after the save; check it in Nexo.");
+        }
+
+        return differences;
     }
 
     /// <summary>"documentId 12 (FS 5/2024)".</summary>

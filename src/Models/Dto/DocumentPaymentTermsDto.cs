@@ -46,6 +46,12 @@ public class DocumentPaymentTermsDto
     /// </summary>
     public decimal? RemainingAmount { get; set; }
 
+    /// <summary>
+    /// After a save: what Nexo holds that differs from the request, or that it could not be read back. Non-empty means 500,
+    /// "saved, but not as requested"; <see cref="Changed"/> stays true.
+    /// </summary>
+    public List<string> NotKept { get; set; } = new();
+
     /// <summary>Things the client should know that did not stop the change.</summary>
     public List<string> Warnings { get; set; } = new();
 }

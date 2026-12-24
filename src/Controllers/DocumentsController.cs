@@ -7297,13 +7297,16 @@ public class DocumentsController : ControllerBase
     /// foreign-currency or several-instalment document, a sales invoice with a generated e-invoice or in KSeF, and whatever
     /// Nexo refuses (a locked period, a closed cash report). <c>expected</c> that does not match: 409. A document that already has the requested
     /// payment: 200 with <c>changed: false</c>. 404, one message for both: no such document, or one in a branch the API key
-    /// was not granted; checked first, so nothing else is said of such a document.
+    /// was not granted; checked first, so nothing else is said of such a document. 500: <c>Zapisz()</c> threw (read the
+    /// document before trying again), or the document was saved but does not hold the requested payment, or could not be
+    /// read back (<c>notKept</c>).
     /// </remarks>
     [HttpPut("{id}/payment-terms")]
     [ProducesResponseType(typeof(ApiResponse<DocumentPaymentTermsDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<DocumentPaymentTermsDto>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<DocumentPaymentTermsDto>), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ApiResponse<DocumentPaymentTermsDto>), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ApiResponse<DocumentPaymentTermsDto>), StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<ApiResponse<DocumentPaymentTermsDto>>> ChangePaymentTerms(
         int id, [FromBody] DocumentPaymentTermsRequest request)
     {
@@ -7345,7 +7348,7 @@ public class DocumentsController : ControllerBase
             DocumentPaymentTermsWriter.Status.Ok => Ok(response),
             DocumentPaymentTermsWriter.Status.NotFound => NotFound(response),
             DocumentPaymentTermsWriter.Status.NotAsExpected => Conflict(response),
-            DocumentPaymentTermsWriter.Status.SaveFailed => StatusCode(500, response),
+            DocumentPaymentTermsWriter.Status.SaveFailed or DocumentPaymentTermsWriter.Status.NotKept => StatusCode(500, response),
             _ => BadRequest(response),
         };
     }
