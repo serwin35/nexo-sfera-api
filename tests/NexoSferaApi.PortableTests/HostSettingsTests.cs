@@ -1,3 +1,6 @@
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Xml.Linq;
@@ -40,7 +43,7 @@ public sealed class HostSettingsTests : IDisposable
                 EnvironmentName = "Production",
                 Args = new[] { $"--{section}:CommandLine=command-line" },
             });
-            HostSettings.AddSecretsFile(builder.Configuration);
+            HostSettings.AddSecretsFile(builder.Configuration, reloadOnChange: false);
             using var configuration = (IDisposable)builder.Configuration;
 
             Assert.Equal("appsettings", builder.Configuration[$"{section}:File"]);
@@ -395,6 +398,154 @@ public sealed class HostSettingsTests : IDisposable
         Assert.False(HostSettings.UpdateSecretsSection(path, "Sfera", new Dictionary<string, JsonNode?> { ["Server"] = "s" }));
 
         Assert.Equal("[]", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void AFailedSwapLeavesNoTemporaryFile()
+    {
+        // A folder in the file's place: the temporary file is written, then cannot be moved there.
+        var path = Path.Combine(_folder, HostSettings.SecretsFileName);
+        Directory.CreateDirectory(path);
+
+        Assert.ThrowsAny<Exception>(() =>
+            HostSettings.UpdateSecretsSection(path, "Sfera", new Dictionary<string, JsonNode?> { ["Server"] = SecretValue }));
+
+        Assert.False(File.Exists(path + ".tmp"));
+    }
+
+    [Fact]
+    public void ATemporaryFileLeftBesideTheSecretsFileIsNotReused()
+    {
+        var path = Path.Combine(_folder, HostSettings.SecretsFileName);
+        File.WriteAllText(path, "{}");
+        File.WriteAllText(path + ".tmp", new string('x', 4096));
+
+        Assert.True(HostSettings.UpdateSecretsSection(path, "Sfera", new Dictionary<string, JsonNode?> { ["Server"] = "s" }));
+
+        Assert.Equal("""{"Sfera":{"Server":"s"}}""", ReadJson(path).ToJsonString());
+        Assert.False(File.Exists(path + ".tmp"));
+    }
+
+    /// <summary>A swap that removed the file and then failed leaves the temporary one; the retry must build on it.</summary>
+    [Fact]
+    public void TheOnlyCopyLeftByAFailedSwapIsPutBackBeforeTheNextWrite()
+    {
+        var path = Path.Combine(_folder, HostSettings.SecretsFileName);
+        File.WriteAllText(path + ".tmp", """{"Sfera":{"Server":"old","NexoLogin":"kept"},"ApiKeys":{"Keys":[{"Key":"kept"}]}}""");
+
+        Assert.True(HostSettings.UpdateSecretsSection(path, "Sfera", new Dictionary<string, JsonNode?> { ["Server"] = "s" }));
+
+        Assert.Equal("""{"Sfera":{"Server":"s","NexoLogin":"kept"},"ApiKeys":{"Keys":[{"Key":"kept"}]}}""", ReadJson(path).ToJsonString());
+        Assert.False(File.Exists(path + ".tmp"));
+    }
+
+    [Theory]
+    [InlineData("{\"Sfera\":{\"Server\":")]
+    [InlineData("[]")]
+    [InlineData("")]
+    public void ATemporaryFileThatIsNotWholeIsLeftForAPerson(string content)
+    {
+        var path = Path.Combine(_folder, HostSettings.SecretsFileName);
+        File.WriteAllText(path + ".tmp", content);
+
+        Assert.False(HostSettings.UpdateSecretsSection(path, "Sfera", new Dictionary<string, JsonNode?> { ["Server"] = "s" }));
+
+        Assert.False(File.Exists(path));
+        Assert.Equal(content, File.ReadAllText(path + ".tmp"));
+    }
+
+    [FactOn(windows: false)]
+    [UnsupportedOSPlatform("windows")]
+    public void OffWindowsTheFileIsTheOwnersOrKeepsItsMode()
+    {
+        var values = new Dictionary<string, JsonNode?> { ["Server"] = "s" };
+        var path = Path.Combine(_folder, HostSettings.SecretsFileName);
+
+        HostSettings.UpdateSecretsSection(path, "Sfera", values);
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
+
+        var shared = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead;
+        File.SetUnixFileMode(path, shared);
+        File.WriteAllText(path + ".tmp", "left behind, readable by everyone");
+        HostSettings.UpdateSecretsSection(path, "Sfera", values);
+        Assert.Equal(shared, File.GetUnixFileMode(path));
+    }
+
+    [FactOn(windows: true)]
+    [SupportedOSPlatform("windows")]
+    public void OnWindowsTheFileTakesNothingFromTheFolder()
+    {
+        var path = Path.Combine(_folder, HostSettings.SecretsFileName);
+        var values = new Dictionary<string, JsonNode?> { ["Server"] = "s" };
+        LetUsersReadTheFolder();
+        HostSettings.UpdateSecretsSection(path, "Sfera", values);
+
+        using var current = WindowsIdentity.GetCurrent();
+        var expected = new[] { "S-1-5-18", "S-1-5-32-544", current.User!.Value }.Distinct().Order().ToArray();
+        var created = new FileInfo(path).GetAccessControl();
+        Assert.True(created.AreAccessRulesProtected);
+        Assert.Equal(expected, Accounts(created));
+
+        // The temporary file of the next write gets the permissions of the file, and the swap keeps them.
+        var copied = HostSettings.RestrictedSecurity(path);
+        Assert.True(copied.AreAccessRulesProtected);
+        Assert.Equal(expected, Accounts(copied));
+        HostSettings.UpdateSecretsSection(path, "Sfera", values);
+        Assert.Equal(expected, Accounts(new FileInfo(path).GetAccessControl()));
+    }
+
+    /// <summary>A secrets file made by hand has the folder's permissions: a write neither widens nor drops them.</summary>
+    [FactOn(windows: true)]
+    [SupportedOSPlatform("windows")]
+    public void OnWindowsAFileWithInheritedPermissionsKeepsThem()
+    {
+        var path = Path.Combine(_folder, HostSettings.SecretsFileName);
+        LetUsersReadTheFolder();
+        File.WriteAllText(path, "{}");
+        var before = new FileInfo(path).GetAccessControl();
+        Assert.False(before.AreAccessRulesProtected);
+        var expected = Accounts(before);
+        Assert.Contains(Users, expected);
+
+        // The temporary file holds them as its own, whatever its folder gives.
+        var copied = HostSettings.RestrictedSecurity(path);
+        Assert.True(copied.AreAccessRulesProtected);
+        Assert.Equal(expected, Accounts(copied));
+
+        Assert.True(HostSettings.UpdateSecretsSection(path, "Sfera", new Dictionary<string, JsonNode?> { ["Server"] = "s" }));
+
+        Assert.Equal(expected, Accounts(new FileInfo(path).GetAccessControl()));
+        Assert.Equal("""{"Sfera":{"Server":"s"}}""", ReadJson(path).ToJsonString());
+        Assert.False(File.Exists(path + ".tmp"));
+    }
+
+    /// <summary>BUILTIN\Users.</summary>
+    private const string Users = "S-1-5-32-545";
+
+    /// <summary>Gives <see cref="Users"/> read access to the test's folder and, by inheritance, to new files in it.</summary>
+    [SupportedOSPlatform("windows")]
+    private void LetUsersReadTheFolder()
+    {
+        var folder = new DirectoryInfo(_folder);
+        var security = folder.GetAccessControl(AccessControlSections.Access);
+        security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(Users), FileSystemRights.Read,
+            InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        folder.SetAccessControl(security);
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static string[] Accounts(FileSecurity security) => security
+        .GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier))
+        .Cast<FileSystemAccessRule>().Select(rule => rule.IdentityReference.Value).Distinct().Order().ToArray();
+
+    /// <summary>A test of one operating system; skipped, not passed, on the others.</summary>
+    [AttributeUsage(AttributeTargets.Method)]
+    private sealed class FactOnAttribute : FactAttribute
+    {
+        public FactOnAttribute(bool windows)
+        {
+            if (OperatingSystem.IsWindows() != windows) Skip = windows ? "Windows only." : "Not on Windows.";
+        }
     }
 
     // ---- The configuration files of the repository ----

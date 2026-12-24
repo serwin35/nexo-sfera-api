@@ -166,7 +166,7 @@ public static class DocumentPartyRules
     public sealed record Payment(int Id, byte Kind, decimal Amount, bool HasCashFlow);
 
     /// <summary>A document linked to this one.</summary>
-    public sealed record LinkedDocument(int Id, string? Symbol, string? Number, string Relation)
+    public record LinkedDocument(int Id, string? Symbol, string? Number, string Relation)
     {
         /// <summary>
         /// The unit it was entered in (<see cref="DocumentReadScope.Readable"/>); null when it was not read, which hides the
@@ -1281,6 +1281,27 @@ public static class DocumentPartyRules
             : null;
     }
 
+    /// <summary>
+    /// The warning of a replay whose request does not say which card the role had (<c>expectedContractorId</c>, optional only
+    /// with <c>validateOnly</c>): the printed NIP is not the card's (<see cref="PrintedNipOnReplay"/>), which is wrong after a
+    /// change from the own company's card but usual on an older document. Null when they agree or are not compared.
+    /// </summary>
+    public static string? ReplayNipWarning(string name, string? printed, string? expected) =>
+        PrintedNipNotKept(printed, expected) is { } difference
+            ? $"{name}: {difference} An older document may hold the NIP the card had then; after a change from the own company's " +
+              "card it must be the supplier's. Send expectedContractorId to have it checked."
+            : null;
+
+    /// <summary>
+    /// How a replay treats the printed NIP: compared with <paramref name="expected"/> (a difference is
+    /// <see cref="NotKeptOnReplay"/>, 500) when the request names the card the role had. Only a check may leave it out;
+    /// without it an old printed NIP cannot be told from one that was not kept, so nothing is compared and a difference is
+    /// a warning.
+    /// </summary>
+    public static (string? Compared, string? Warning) ReplayNip(
+        string name, int? expectedContractorId, string? printed, string? expected) =>
+        expectedContractorId == null ? (null, ReplayNipWarning(name, printed, expected)) : (expected, null);
+
     /// <summary>The warning of a replay on a document whose stock is checked (<see cref="ChecksStock"/>).</summary>
     public static string ReplayStockWarning(string name, bool read) =>
         (read
@@ -1679,7 +1700,7 @@ public static class DocumentPartyRules
         $"{document.Number ?? document.Symbol ?? "document"} (id {document.Id}, {document.Relation})";
 
     /// <summary><see cref="Describe(LinkedDocument)"/>, without the id and number of a document the key may not see.</summary>
-    private static string Describe(LinkedDocument document, IReadOnlyCollection<string> grantedBranches) =>
+    internal static string Describe(LinkedDocument document, IReadOnlyCollection<string> grantedBranches) =>
         LinkReadable(document, grantedBranches)
             ? Describe(document)
             : $"{document.Symbol ?? "a document"} in a branch this API key was not granted ({document.Relation})";

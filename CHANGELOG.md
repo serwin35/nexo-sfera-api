@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-24) - `priceNet` of a new PZ or PW
+- `POST /api/warehouse-documents/pz` and `/pw` save a line at the `priceNet` asked for. Nexo gives a new line the discount
+  of the contractor or the price list, and the bridge wrote only the price before discount, so a line sent at 207.00 was
+  saved at 184.00 (11.11 %) without a word. The discount of a line with a `priceNet` is now taken off (`Cena.RabatProcent`
+  and `Cena.RabatWartosc` = 0) before the price is written.
+- After `Przelicz()` (new on a PW with a price) and before `Zapisz()` the net price after discount is read back. Another
+  price, or a discount that stays, answers 400 and saves nothing; `errors` name the line, both prices and the discount.
+- A price of up to 2 decimals must hold exactly. One with more may be rounded by Nexo to 2 or more decimals (at most half
+  a grosz, as in `line-price`), which `message` says; a price above 0 rounded to 0 is refused. A document
+  counted from gross rounds twice, so a price with more than 2 decimals can be refused there: send 2 decimals.
+- Unchanged: lines without `priceNet`, and WZ, RW and MM, which Nexo values itself. Not tried on a live Nexo yet:
+  the Nexo user of the bridge needs the right to change discounts.
+
+### Changed (2026-12-24) - checks and answers of the document writes
+- `PUT /api/documents/{id}/payment-terms`: a sales document changes only with KSeF status `DoWyslaniaNieWygenerowano`,
+  `NieDotyczy` or `NiePodlegaWysylce`; a generated e-invoice or an unreadable status is refused (400). A `paymentDate`
+  before the invoice's issue date is refused. A save that differs from the request, or that cannot be read back, answers
+  500 with the new `notKept` (it was 200 with a warning). Repeating the request answers 500 again while an immediate
+  payment leaves something to settle, and warns that a deferred one does not confirm the removal of the former KP/KW. The
+  KSeF state is read again once Nexo opened the document, and an e-invoice Nexo holds refuses whatever the status says.
+- `PUT /api/warehouse-documents/{id}/receipt-lines`: the accounting period lock (`Do`) refuses, as `DoSubiekt` does.
+- `POST /api/documents/{id}/cancel`, `DELETE /api/documents/{id}`: `linkedDocuments` and `errors` give only the symbol and
+  relation of a document in a branch the API key was not granted; entries have `accessible` (as in `party`), no `date`.
+  `PUT /api/documents/{id}/dates` does the same; its entries keep `date` when accessible.
+- `PUT /api/documents/{id}/party`: repeating a change with `validateOnly` and no `expectedContractorId` warns of another
+  printed NIP instead of answering 500.
+- `PUT /api/settings/connection`: 500 when the file could not be written (it was 200 with `updated: false`). The temporary
+  file is created with the permissions of the secrets file and removed when the swap fails. When it is the only copy left,
+  the next write puts it back first, or refuses when it is not whole.
+- `POST /api/documents/purchase-invoice-correction`: `trace` → `payment` shows the payment's form, amount and due date.
 ### Fixed (2026-12-23) - KFZ without a payment, deletion of a document
 - `POST /api/documents/purchase-invoice-correction`: when Nexo leaves the KFZ without a payment, the amount is deferred by
   the FZ's own deferred payment form, as for a KFS. Before, every such KFZ was refused with "Suma płatności (0,00 PLN)

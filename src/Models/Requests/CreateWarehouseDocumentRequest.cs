@@ -134,7 +134,8 @@ public class CreateWarehouseDocumentItemRequest
     public string? Unit { get; set; }
 
     /// <summary>
-    /// Net price (for valued documents)
+    /// Net unit price (for valued documents). On a PZ or PW the line is saved at this price, without Nexo's automatic
+    /// discount, or the document is refused (400). WZ, RW and MM are valued by Nexo and may not keep it.
     /// </summary>
     public decimal? PriceNet { get; set; }
 

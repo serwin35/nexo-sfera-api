@@ -4,6 +4,7 @@ using InsERT.Moria.Sfera;
 using InsERT.Mox.ObiektyBiznesowe;
 using NexoSferaApi.Models.Dto;
 using NexoSferaApi.Models.Requests;
+using NexoSferaApi.Models.Responses;
 using ImmediateRules = NexoSferaApi.Helpers.DocumentImmediatePaymentRules;
 using Rules = NexoSferaApi.Helpers.DocumentPaymentTermsRules;
 
@@ -58,7 +59,31 @@ public static class DocumentPaymentTermsWriter
 
         /// <summary><c>Zapisz()</c> threw: the outcome is unknown to the bridge (500).</summary>
         SaveFailed,
+
+        /// <summary>Saved, but what Nexo holds differs from the request or reading it back failed (500).</summary>
+        NotKept,
     }
+
+    /// <summary>
+    /// The HTTP status of each outcome: 200, 404, 400, 409, and 500 for a save whose outcome is unknown or not as requested.
+    /// </summary>
+    public static int HttpStatusOf(Status status) => status switch
+    {
+        Status.Ok => StatusCodes.Status200OK,
+        Status.NotFound => StatusCodes.Status404NotFound,
+        Status.NotAsExpected => StatusCodes.Status409Conflict,
+        Status.SaveFailed or Status.NotKept => StatusCodes.Status500InternalServerError,
+        _ => StatusCodes.Status400BadRequest,
+    };
+
+    /// <summary>The response body of an outcome; <c>success</c> only for <see cref="Status.Ok"/>.</summary>
+    public static ApiResponse<DocumentPaymentTermsDto> ResponseOf(Outcome outcome) => new()
+    {
+        Success = outcome.Status == Status.Ok,
+        Data = outcome.Result,
+        Message = outcome.Message,
+        Errors = outcome.Errors,
+    };
 
     /// <summary>Result of <see cref="Change"/>.</summary>
     public sealed class Outcome
@@ -105,15 +130,10 @@ public static class DocumentPaymentTermsWriter
                 ? ImmediateRules.IsAlreadyApplied(facts, form.Id, paidOn)
                 : Rules.IsAlreadyApplied(facts, form.Id, dueDate, request.DueDays))
         {
-            return new Outcome
-            {
-                Status = Status.Ok,
-                Message = paymentDate == null
-                    ? $"{name} already has this deferred payment; nothing was changed"
-                    : $"{name}: dokument ma już tę płatność natychmiastową; nic nie zmieniono",
-                Result = Result(facts, request.DryRun, false, paymentsBefore, paymentsBefore, ReadSettlement(sfera, id),
+            return Replayed(
+                Result(facts, request.DryRun, false, paymentsBefore, paymentsBefore, ReadSettlement(sfera, id),
                     created: paymentDate == null ? null : facts.Payments[0].Finance),
-            };
+                name, paymentDate != null, logger);
         }
 
         if (request.Expected != null)
@@ -170,6 +190,14 @@ public static class DocumentPaymentTermsWriter
 
         using (opened)
         {
+            // The status above came from an entity the shared context may have loaded earlier: an e-invoice generated since is
+            // seen in SQL and on Nexo's own copy.
+            var now = KsefNow(sfera, facts, opened.Data);
+            if ((paymentDate == null ? Rules.KsefRefusal(now) : ImmediateRules.KsefRefusal(now)) is { } ksef)
+            {
+                return Refused($"{name} was not changed", new List<string> { ksef });
+            }
+
             Rules.FinanceDocument? created = null;
             var planned = paymentDate is DateTime date
                 ? ReplaceWithImmediate(opened, current, form, date, register, facts, name, errors, out created)
@@ -410,12 +438,12 @@ public static class DocumentPaymentTermsWriter
         return (new ImmediateRules.State(
             SdkMember.Text(() => register!.Symbol), lastReport, sessionOpened, accounting?.Booking, accounting?.Sent,
             accounting?.Corrections ?? 0,
-            periodLock.Subiekt, periodLock.Accounting, periodLock.Unreadable, lockDate), register);
+            periodLock.Subiekt, periodLock.Accounting, periodLock.Unreadable, lockDate, row.Issued), register);
     }
 
     /// <summary>
     /// The outcome after an immediate payment was saved: the facts read back in SQL and compared with the request; what
-    /// differs is a warning (the save stands).
+    /// differs is <see cref="Status.NotKept"/> (the save stands).
     /// </summary>
     private static Outcome SavedImmediate(
         Uchwyt sfera,
@@ -433,26 +461,97 @@ public static class DocumentPaymentTermsWriter
                 ?? throw new InvalidOperationException($"Document {before.Id} is gone after the save");
             var created = facts.Payments.Count == 1 ? facts.Payments[0].Finance : null;
             result = Result(facts, false, true, paymentsBefore, payments, ReadSettlement(sfera, before.Id), created: created);
-            result.Warnings.AddRange(ImmediateRules.SavedDifferences(before, facts, formId, date, result.RemainingAmount));
+            result.NotKept.AddRange(ImmediateRules.SavedDifferences(before, facts, formId, date, result.RemainingAmount));
         }
         catch (Exception ex)
         {
-            // Saved: a failed read-back is not reported as a failure, so the client does not change it again.
-            logger.LogError(ex, "[PaymentTerms] Could not read back document {Id} after the save", before.Id);
+            // Saved, but not shown to be as requested. A retry is safe: the same payment answers changed: false.
+            result = Result(before, false, true, paymentsBefore, new List<DocumentPaymentDto>(), null);
+            result.NotKept.Add($"Zapisano, ale odczyt po zapisie się nie udał ({ReadBackError(logger, ex, before.Id)}); " +
+                               $"sprawdź GET /api/documents/{before.Id}.");
+        }
+
+        return AfterSave(result, $"{name}: płatność zmieniona na natychmiastową",
+            $"{name}: płatność zapisano, ale nie potwierdzono, że jest taka, jak żądano; sprawdź dokument w nexo", logger);
+    }
+
+    /// <summary>
+    /// The outcome of a request whose payment the document already has; nothing is changed. It may repeat a save that was
+    /// answered <see cref="Status.NotKept"/>: an immediate payment that leaves something to settle is that again, and a
+    /// deferred one comes with a warning, because a KP/KW Nexo kept is no longer tied to the document and is not seen here.
+    /// </summary>
+    public static Outcome Replayed(DocumentPaymentTermsDto result, string name, bool immediate, ILogger logger)
+    {
+        if (!immediate)
+        {
+            result.Warnings.Add(Rules.ReplayWarning(name));
             return new Outcome
             {
                 Status = Status.Ok,
-                Message = $"{name}: płatność zmieniona; odczyt po zapisie się nie udał, sprawdź GET /api/documents/{before.Id}",
-                Result = Result(before, false, true, paymentsBefore, new List<DocumentPaymentDto>(), null),
+                Message = $"{name} already has this deferred payment; nothing was changed",
+                Result = result,
             };
         }
 
-        foreach (var warning in result.Warnings)
+        if (ImmediateRules.RemainingDifference(result.RemainingAmount) is not { } difference)
         {
-            logger.LogWarning("[PaymentTerms] Document {Id}: {Warning}", before.Id, warning);
+            return new Outcome
+            {
+                Status = Status.Ok,
+                Message = $"{name}: dokument ma już tę płatność natychmiastową; nic nie zmieniono",
+                Result = result,
+            };
         }
 
-        return new Outcome { Status = Status.Ok, Message = $"{name}: płatność zmieniona na natychmiastową", Result = result };
+        if (result.DryRun)
+        {
+            // A check that found nothing to save is not a failure of the bridge.
+            result.Warnings.Add(difference);
+            return new Outcome
+            {
+                Status = Status.Ok,
+                Message = $"{name}: dokument ma już tę płatność natychmiastową, ale nie jest nią rozliczony; sprawdź dokument w nexo",
+                Result = result,
+            };
+        }
+
+        result.NotKept.Add(difference);
+        logger.LogError("[PaymentTerms] Document {Id} already has the requested payment, but is not settled by it: {NotKept}",
+            result.DocumentId, difference);
+        var notKept = new Outcome
+        {
+            Status = Status.NotKept,
+            Message = $"{name}: dokument ma już tę płatność natychmiastową, ale nie jest nią rozliczony; nic nie zmieniono, sprawdź dokument w nexo",
+            Result = result,
+        };
+        notKept.Errors.Add(difference);
+        return notKept;
+    }
+
+    private static string ReadBackError(ILogger logger, Exception ex, int id) =>
+        ServerError.Logged(logger, ex, $"[PaymentTerms] Reading back document {id} after the save");
+
+    /// <summary>
+    /// The outcome of a saved change: <see cref="Status.Ok"/> only when <paramref name="result"/> holds nothing Nexo did not
+    /// keep; otherwise <see cref="Status.NotKept"/> with the differences as errors.
+    /// </summary>
+    public static Outcome AfterSave(DocumentPaymentTermsDto result, string kept, string notKept, ILogger logger)
+    {
+        foreach (var warning in result.Warnings)
+        {
+            logger.LogWarning("[PaymentTerms] Document {Id}: {Warning}", result.DocumentId, warning);
+        }
+
+        if (result.NotKept.Count == 0)
+        {
+            return new Outcome { Status = Status.Ok, Message = kept, Result = result };
+        }
+
+        logger.LogError("[PaymentTerms] Document {Id} was saved, but not as requested: {NotKept}",
+            result.DocumentId, string.Join(" | ", result.NotKept));
+        var outcome = new Outcome { Status = Status.NotKept, Message = notKept, Result = result };
+        outcome.Errors.AddRange(result.NotKept);
+        return outcome;
     }
 
     /// <summary>
@@ -528,8 +627,8 @@ public static class DocumentPaymentTermsWriter
     }
 
     /// <summary>
-    /// The outcome after a save: the payments and settlement read back in SQL, whether the finance document is gone, and
-    /// a warning for anything that differs from the request (the save stands).
+    /// The outcome after a save: the payments and settlement read back in SQL and whether the finance document is gone;
+    /// what differs from the request is <see cref="Status.NotKept"/> (the save stands).
     /// </summary>
     private static Outcome Saved(
         Uchwyt sfera,
@@ -542,50 +641,30 @@ public static class DocumentPaymentTermsWriter
         string name,
         ILogger logger)
     {
-        var warnings = new List<string>();
-        List<DocumentPaymentDto> payments;
-        DocumentSettlementDto? settlement;
-        RemovedFinanceDocumentDto? removed = Removed(current.Finance);
+        DocumentPaymentTermsDto result;
+        var removed = Removed(current.Finance);
         try
         {
-            payments = ReadPaymentRows(sfera, facts.Id).Select(Map).OrderBy(p => p.DueDate ?? DateTime.MinValue).ToList();
-            settlement = ReadSettlement(sfera, facts.Id);
+            var payments = ReadPaymentRows(sfera, facts.Id).Select(Map).OrderBy(p => p.DueDate ?? DateTime.MinValue).ToList();
+            var settlement = ReadSettlement(sfera, facts.Id);
             if (removed != null && current.Finance!.Kind != Rules.FinanceKind.SettlementOnly)
             {
                 removed.StillExists = FinanceExists(sfera, current.Finance);
-                if (removed.StillExists == true)
-                {
-                    warnings.Add($"Nexo still holds {Rules.Describe(current.Finance)} after the save; check it in Nexo.");
-                }
             }
+
+            result = Result(facts, false, true, paymentsBefore, payments, settlement, removed);
+            result.NotKept.AddRange(Rules.SavedDifferences(
+                payments, formId, facts.AmountToPay, dueDate, dueDays, removed?.StillExists == true ? current.Finance : null));
         }
         catch (Exception ex)
         {
-            // Saved: a failed read-back is not reported as a failure, so the client does not change it again.
-            logger.LogError(ex, "[PaymentTerms] Could not read back document {Id} after the save", facts.Id);
-            return new Outcome
-            {
-                Status = Status.Ok,
-                Message = $"{name}: payment changed; reading it back failed, see GET /api/documents/{facts.Id}",
-                Result = Result(facts, false, true, paymentsBefore, new List<DocumentPaymentDto>(), null, removed),
-            };
+            // Saved, but not shown to be as requested. A retry is safe: the same payment answers changed: false.
+            result = Result(facts, false, true, paymentsBefore, new List<DocumentPaymentDto>(), null, removed);
+            result.NotKept.Add($"Saved, but reading it back failed ({ReadBackError(logger, ex, facts.Id)}); see GET /api/documents/{facts.Id}.");
         }
 
-        var single = payments.Count == 1 ? payments[0] : null;
-        if (single == null || single.Kind != "Deferred" || single.PaymentMethodId != formId || single.Amount != facts.AmountToPay
-            || (dueDate is DateTime date && single.DueDate?.Date != date) || (dueDays is int days && single.DueDays != days))
-        {
-            warnings.Add("Nexo saved payments that differ from the request; see payments.");
-        }
-
-        foreach (var warning in warnings)
-        {
-            logger.LogWarning("[PaymentTerms] Document {Id}: {Warning}", facts.Id, warning);
-        }
-
-        var result = Result(facts, false, true, paymentsBefore, payments, settlement, removed);
-        result.Warnings.AddRange(warnings);
-        return new Outcome { Status = Status.Ok, Message = $"{name}: payment changed to deferred", Result = result };
+        return AfterSave(result, $"{name}: payment changed to deferred",
+            $"{name} was saved, but its payment is not shown to be as requested; check it in Nexo", logger);
     }
 
     /// <summary>
@@ -655,6 +734,7 @@ public static class DocumentPaymentTermsWriter
                 AmountToPay = d.KwotaDoZaplaty,
                 SettlementId = d.Rozrachunek == null ? (int?)null : d.Rozrachunek.Id,
                 Installments = d.Rozrachunek == null ? 0 : d.Rozrachunek.Pozycje.Count(),
+                ElectronicDocuments = d.DokumentyElektroniczne.Count(),
             })
             .FirstOrDefault();
         if (row == null) return null;
@@ -674,7 +754,7 @@ public static class DocumentPaymentTermsWriter
         var facts = new Rules.DocumentFacts(
             row.Id, row.Symbol, row.Number, row.Canceled, row.FromFiscalDevice, row.Currency, OrganizationUnits.Symbol(row.Branch),
             string.IsNullOrWhiteSpace(row.KsefNumber) ? null : row.KsefNumber, KsefStatus(sfera, id), row.AmountToPay,
-            row.SettlementId, row.Installments, payments, links);
+            row.SettlementId, row.Installments, payments, links, row.ElectronicDocuments);
         return (facts, paymentRows.Select(Map).OrderBy(p => p.DueDate ?? DateTime.MinValue).ToList());
     }
 
@@ -833,19 +913,41 @@ public static class DocumentPaymentTermsWriter
         _ => null,
     };
 
-    /// <summary>The KSeF status name (<c>KSeFExtensions.StatusKSeF</c>), or null when Nexo does not give one.</summary>
+    /// <summary>
+    /// The KSeF status name of the entity the shared context holds, or null when Nexo does not give one. It may be older than
+    /// the database; <see cref="KsefNow"/> asks again.
+    /// </summary>
     private static string? KsefStatus(Uchwyt sfera, int id)
     {
-        try
+        var entity = SdkMember.Read(() => sfera.Dokumenty().Dane.Wszystkie().FirstOrDefault(d => d.Id == id), null);
+        return entity == null ? null : KsefStatus(entity);
+    }
+
+    /// <summary><c>KSeFExtensions.StatusKSeF</c>; null when it is not a KSeF document type or not readable.</summary>
+    private static string? KsefStatus(Dokument document) =>
+        SdkMember.Read<string?>(() => KSeFExtensions.StatusKSeF(document).ToString(), null);
+
+    /// <summary>
+    /// <paramref name="facts"/> with the KSeF state as it is once Nexo opened the document: the number and the count of
+    /// e-invoices read in SQL, the status on Nexo's copy (as <see cref="DocumentRemovalWriter"/> does).
+    /// </summary>
+    private static Rules.DocumentFacts KsefNow(Uchwyt sfera, Rules.DocumentFacts facts, Dokument copy)
+    {
+        var id = facts.Id;
+        var row = sfera.Dokumenty().Dane.Wszystkie()
+            .Where(d => d.Id == id)
+            .Select(d => new
+            {
+                Number = d.NumerKSeFDokumentu == null ? null : d.NumerKSeFDokumentu.Numer,
+                ElectronicDocuments = d.DokumentyElektroniczne.Count(),
+            })
+            .First();
+        return facts with
         {
-            var entity = sfera.Dokumenty().Dane.Wszystkie().FirstOrDefault(d => d.Id == id);
-            return entity == null ? null : KSeFExtensions.StatusKSeF(entity).ToString();
-        }
-        catch
-        {
-            // not a KSeF document type, or not readable outside a full SDK context
-            return null;
-        }
+            KsefNumber = string.IsNullOrWhiteSpace(row.Number) ? null : row.Number,
+            KsefStatus = KsefStatus(copy),
+            ElectronicDocuments = row.ElectronicDocuments,
+        };
     }
 
     /// <summary>The business object of the document by its symbol, typed, with its payments; null when absent.</summary>
@@ -1002,6 +1104,7 @@ public static class DocumentPaymentTermsWriter
         public decimal AmountToPay { get; set; }
         public int? SettlementId { get; set; }
         public int Installments { get; set; }
+        public int ElectronicDocuments { get; set; }
     }
 
     private sealed class AccountingRow

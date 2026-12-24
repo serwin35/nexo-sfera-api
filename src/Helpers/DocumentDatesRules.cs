@@ -131,8 +131,30 @@ public static class DocumentDatesRules
     /// <summary>One payment of the invoice (<c>PlatnoscDokumentu</c>) and whether a finance document (KP/KW, bank operation) belongs to it.</summary>
     public sealed record Payment(int Id, byte Kind, decimal Amount, DateTime? DueDate, int? DueDays, bool HasFinanceDocument);
 
-    /// <summary>A document Nexo links to the invoice (<see cref="DocumentLinks"/> relation names).</summary>
-    public sealed record LinkedDocument(int Id, string? Symbol, string? Number, string Relation, DateTime? Date);
+    /// <summary>
+    /// A document Nexo links to the invoice (<see cref="DocumentLinks"/> relation names), with the unit that decides
+    /// whether a key may see it (<see cref="Link"/>).
+    /// </summary>
+    public sealed record LinkedDocument(int Id, string? Symbol, string? Number, string Relation, DateTime? Date)
+        : DocumentPartyRules.LinkedDocument(Id, Symbol, Number, Relation);
+
+    /// <summary>
+    /// <see cref="DocumentPartyRules.Link"/> with the document's date, which is withheld like its id and number when the
+    /// key may not see it.
+    /// </summary>
+    public static DocumentDatesLinkDto Link(LinkedDocument document, IReadOnlyCollection<string> grantedBranches)
+    {
+        var link = DocumentPartyRules.Link(document, grantedBranches);
+        return new DocumentDatesLinkDto
+        {
+            Id = link.Id,
+            Number = link.Number,
+            Symbol = link.Symbol,
+            RelationType = link.RelationType,
+            Accessible = link.Accessible,
+            Date = link.Accessible ? document.Date : null,
+        };
+    }
 
     /// <summary>
     /// What Nexo holds for the invoice, read in SQL before anything is opened: number and its sequence, the four header
@@ -604,7 +626,8 @@ public static class DocumentDatesRules
         string? numberingDate,
         Snapshot before,
         Snapshot after,
-        IReadOnlyList<LinkedDocument> linked)
+        IReadOnlyList<LinkedDocument> linked,
+        IReadOnlyCollection<string> grantedBranches)
     {
         var errors = new List<string>();
         Held(errors, IssueField, request.IssueDate, after.IssueDate);
@@ -658,7 +681,7 @@ public static class DocumentDatesRules
         {
             var stock = linked
                 .Where(d => d.Relation == DocumentLinks.Related && WarehouseSymbols.Contains(d.Symbol, StringComparer.Ordinal))
-                .Select(d => d.Number ?? $"{d.Symbol} {d.Id}")
+                .Select(d => DocumentPartyRules.Describe(d, grantedBranches))
                 .ToList();
             if (stock.Count > 0)
             {

@@ -59,8 +59,11 @@ public class DocumentDatesDto
     /// </summary>
     public List<SupplierInvoiceDto> DuplicateInvoices { get; set; } = new();
 
-    /// <summary>Documents Nexo links to the invoice (realized PZ, automatic warehouse documents), for reference.</summary>
-    public List<RelatedDocumentDto> LinkedDocuments { get; set; } = new();
+    /// <summary>
+    /// Documents Nexo links to the invoice (realized PZ, automatic warehouse documents), for reference; one in a branch the
+    /// API key was not granted with its symbol and relation only (<see cref="DocumentPartyLinkDto.Accessible"/>).
+    /// </summary>
+    public List<DocumentDatesLinkDto> LinkedDocuments { get; set; } = new();
 
     /// <summary>The invoice's accounting status (<c>DokumentDoKsiegowania</c>).</summary>
     public DocumentBookingDto? Booking { get; set; }
@@ -225,4 +228,11 @@ public class SupplierInvoiceDto
     public string? Number { get; set; }
     public string? ExternalNumber { get; set; }
     public bool Canceled { get; set; }
+}
+
+/// <summary>A document linked to the invoice, with its date.</summary>
+public class DocumentDatesLinkDto : DocumentPartyLinkDto
+{
+    /// <summary>The issue date; null when <see cref="DocumentPartyLinkDto.Accessible"/> is false.</summary>
+    public DateTime? Date { get; set; }
 }

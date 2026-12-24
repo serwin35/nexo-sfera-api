@@ -95,7 +95,7 @@ public static class PurchaseCorrectionRules
         ["branchSymbol"] = "a correction takes the branch of the document it corrects",
         ["correctionReason"] = "Nexo keeps no reason on a purchase correction's header (only per line, a dictionary entry, " +
                                "PozycjaKorekty.PrzyczynaKorekty, which the bridge does not set); put it in notes",
-        ["refundPaymentMethodId"] = "the correction's payment is left as Nexo sets it",
+        ["refundPaymentMethodId"] = "the correction's payment is the one Nexo sets, else the corrected invoice's deferred payment form; it cannot be chosen",
         ["reserveNumber"] = "the correction takes Nexo's next number; validateOnly shows it",
         ["dryRun"] = "replaced by validateOnly",
     };
@@ -691,9 +691,10 @@ public static class PurchaseCorrectionRules
     /// The period lock against the corrected document (<paramref name="corrected"/>) or the new correction: the date the
     /// lock follows (<see cref="PeriodLock.State.Field"/>) on or before <c>DoSubiekt</c> refuses. A lock that cannot be read
     /// refuses; when the date it follows cannot be read (an unsaved correction may not give its configuration), both dates
-    /// are checked.
+    /// are checked. With <paramref name="accounting"/> the accounting lock (<c>Do</c>) refuses too: the later of the two counts.
     /// </summary>
-    public static List<string> CheckLock(string name, PeriodLock.State state, DateTime? issueDate, DateTime? entryDate, bool corrected)
+    public static List<string> CheckLock(
+        string name, PeriodLock.State state, DateTime? issueDate, DateTime? entryDate, bool corrected, bool accounting = false)
     {
         var errors = new List<string>();
         if (state.Unreadable)
@@ -702,11 +703,13 @@ public static class PurchaseCorrectionRules
             return errors;
         }
 
-        if (state.Subiekt is not DateTime locked)
+        var byAccounting = accounting && state.Accounting != null && (state.Subiekt == null || state.Accounting > state.Subiekt);
+        if ((byAccounting ? state.Accounting : state.Subiekt) is not DateTime locked)
         {
             return errors;
         }
 
+        var lockName = byAccounting ? "accounting lock" : "period lock";
         var unknownField = state.SettingUnreadable || state.Field == null;
         var dates = new List<(string Field, DateTime? Date)>();
         if (unknownField || state.Field == DocumentDatesRules.IssueField) dates.Add(("issue date", issueDate));
@@ -719,9 +722,9 @@ public static class PurchaseCorrectionRules
             if (date is DateTime dated && dated.Date <= locked.Date)
             {
                 errors.Add(corrected
-                    ? $"{name}: its {field} {Day(dated)} is in a locked period (Nexo's period lock is {Day(locked)}){why}; the " +
+                    ? $"{name}: its {field} {Day(dated)} is in a locked period (Nexo's {lockName} is {Day(locked)}){why}; the " +
                       "bridge does not correct documents of a closed period. Enter the correction in Nexo with the accountant."
-                    : $"{name}: the {field} {Day(dated)} is in a locked period (Nexo's period lock is {Day(locked)}){why}; " +
+                    : $"{name}: the {field} {Day(dated)} is in a locked period (Nexo's {lockName} is {Day(locked)}){why}; " +
                       "unlock it in Nexo first.");
             }
         }
@@ -739,6 +742,19 @@ public static class PurchaseCorrectionRules
             ? null
             : $"warehouseDate: {Day(day)} is on or before Nexo's period lock {Day(locked)}; the stock the KFZ moves would be " +
               "dated in a closed period. Send a later warehouseDate (by default the receiptDate), or unlock the period in Nexo first.";
+
+    /// <summary>A payment of the unsaved correction as Nexo holds it.</summary>
+    public sealed record HeldPayment(string? Form, int? FormId, decimal Amount, DateTime? DueDate);
+
+    /// <summary>
+    /// The trace step of a KFZ's payment: each payment's form, amount and due date (Nexo sets the date) and the correction's
+    /// amount to pay, so that whoever approves a <c>validateOnly</c> sees what the save would settle.
+    /// </summary>
+    public static string PaymentTrace(IReadOnlyList<HeldPayment> payments, decimal amountToPay) =>
+        $"payment: {payments.Count} payment(s) [" +
+        string.Join(", ", payments.Select(p => $"{p.Form ?? "?"} ({p.FormId?.ToString() ?? "no form"}) " +
+            $"{p.Amount.ToString("0.00", CultureInfo.InvariantCulture)} due {(p.DueDate is DateTime due ? Day(due) : "(no date)")}")) +
+        $"], amount to pay {amountToPay.ToString("0.00", CultureInfo.InvariantCulture)}";
 
     /// <summary>The correction's dates against the corrected document's: not before them.</summary>
     public static List<string> CheckDates(Kind kind, PurchaseCorrectionRequest request, DocumentFacts document)
@@ -951,9 +967,10 @@ public static class PurchaseCorrectionRules
     /// <summary>
     /// Goods a line takes out leave the delivery they came from: exactly one delivery must be found and what is left of it,
     /// on the warehouse day and after it, must cover them. Otherwise Nexo would move earlier issues to other deliveries.
-    /// A linked line whose delivery could not be read refuses (fail closed). Returns the refusals.
+    /// Lines that share a delivery are also checked together. A linked line whose delivery could not be read refuses (fail
+    /// closed). Returns the refusals.
     /// </summary>
-    public static List<string> CheckDeliveries(IEnumerable<DeliveryNeed> needs, DateTime? day)
+    public static List<string> CheckDeliveries(IReadOnlyCollection<DeliveryNeed> needs, DateTime? day)
     {
         var errors = new List<string>();
         foreach (var need in needs)
@@ -998,6 +1015,22 @@ public static class PurchaseCorrectionRules
                            $"(free on the day {Maybe(delivery.FreeOnDay)}, any day {Maybe(delivery.FreeAnyDay)}, left on the day " +
                            $"{Maybe(delivery.LeftOnDay)}, left {Maybe(delivery.Left)}); the rest was issued, and Nexo would move " +
                            "those issues to other deliveries. Nothing was saved.");
+            }
+        }
+
+        // Each line above fits on its own; lines that share a delivery must fit together (the stock was read once, before them).
+        if (errors.Count == 0)
+        {
+            foreach (var shared in needs.GroupBy(n => n.Deliveries[0].DeliveryId).Where(g => g.Count() > 1))
+            {
+                var taken = shared.Sum(n => n.TakenOut);
+                var lowest = shared.Min(n => n.Deliveries[0].Lowest!.Value);
+                if (taken > lowest)
+                {
+                    errors.Add($"stock: positions {string.Join(", ", shared.Select(n => n.PositionId.ToString(CultureInfo.InvariantCulture)))} " +
+                               $"together take {Quantity(taken)} out of delivery {shared.Key} on {Day(day)}, but only {Quantity(lowest)} of it " +
+                               "is left to take. Nothing was saved.");
+                }
             }
         }
 

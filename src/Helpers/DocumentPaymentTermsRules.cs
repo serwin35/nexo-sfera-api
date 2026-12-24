@@ -1,4 +1,5 @@
 using System.Globalization;
+using NexoSferaApi.Models.Dto;
 using NexoSferaApi.Models.Requests;
 
 namespace NexoSferaApi.Helpers;
@@ -55,6 +56,24 @@ public static class DocumentPaymentTermsRules
     {
         "WTrakcieWysylania", "Wyslano", "PrzyjetoWKsef", "PobranoUPO", "NumerNadanyRecznie"
     };
+
+    /// <summary>
+    /// The only <c>StatusKSeF</c> values of a sales document whose payment may change: no e-invoice was generated yet, or
+    /// none will be. A generated e-invoice holds the payment (FA(3) <c>Platnosc</c>) even before it is sent, so every other
+    /// status, and one that cannot be read, refuses.
+    /// </summary>
+    public static IReadOnlyList<string> PassingKsefStatuses => DocumentPartyRules.PassingKsefStatuses;
+
+    /// <summary>
+    /// Whether the document's KSeF state fixes its payment: a sales document with a KSeF number, an e-invoice or a status
+    /// outside <see cref="PassingKsefStatuses"/>. A purchase invoice is only received from KSeF.
+    /// </summary>
+    public static bool KsefFixesPayment(DocumentFacts document) =>
+        IsSales(document.Symbol)
+        && (!string.IsNullOrWhiteSpace(document.KsefNumber)
+            || document.ElectronicDocuments > 0
+            || document.KsefStatus == null
+            || !PassingKsefStatuses.Contains(document.KsefStatus, StringComparer.Ordinal));
 
     private static readonly string[] SalesSymbols = { "FS", "KFS" };
     private static readonly string[] Kinds = { "Prepayment", "Immediate", "Deferred" };
@@ -127,7 +146,8 @@ public static class DocumentPaymentTermsRules
     /// <summary>
     /// What Nexo holds for the document: symbol and number, whether it is cancelled, from a fiscal device, its currency,
     /// branch, KSeF number and status, the amount to pay (<c>KwotaDoZaplaty</c>), its settlement and instalments, its
-    /// payments, and every <see cref="Link"/> of its settlement and of its payments' settlements.
+    /// payments, every <see cref="Link"/> of its settlement and of its payments' settlements, and the number of its
+    /// e-invoices (<c>DokumentyElektroniczne</c>).
     /// </summary>
     public sealed record DocumentFacts(
         int Id,
@@ -143,7 +163,8 @@ public static class DocumentPaymentTermsRules
         int? SettlementId,
         int Installments,
         IReadOnlyList<Payment> Payments,
-        IReadOnlyList<Link> Links);
+        IReadOnlyList<Link> Links,
+        int ElectronicDocuments = 0);
 
     /// <summary>The payment form a request names, as Nexo holds it (<c>FormaPlatnosci</c>, <c>TypPlatnosci</c>); Cash: <c>Kasowy</c>.</summary>
     public sealed record FormFacts(
@@ -323,16 +344,7 @@ public static class DocumentPaymentTermsRules
             errors.Add($"{name}: it is in {document.Currency ?? "an unknown currency"}; only {SystemCurrency} documents are changed.");
         }
 
-        // A sales invoice's payment terms are part of the invoice sent to KSeF (FA(3) Platnosc); a purchase invoice is only
-        // received from KSeF, so its status, not its number, says whether it was sent.
-        if (IsSales(document.Symbol) && !string.IsNullOrWhiteSpace(document.KsefNumber))
-        {
-            errors.Add($"{name}: it has KSeF number {document.KsefNumber}; an invoice sent to KSeF keeps its payment terms.");
-        }
-        else if (document.KsefStatus != null && SentKsefStatuses.Contains(document.KsefStatus, StringComparer.Ordinal))
-        {
-            errors.Add($"{name}: its KSeF status is {document.KsefStatus}; an invoice sent to KSeF keeps its payment terms.");
-        }
+        if (KsefRefusal(document) is { } ksef) errors.Add(ksef);
 
         if (document.SettlementId == null)
         {
@@ -376,6 +388,40 @@ public static class DocumentPaymentTermsRules
     }
 
     /// <summary>
+    /// Why the document's KSeF state keeps its payment (<see cref="KsefFixesPayment"/>), or a purchase invoice's sent status;
+    /// null when it does not. Asked before the document is opened and again on what Nexo holds once it is.
+    /// </summary>
+    public static string? KsefRefusal(DocumentFacts document)
+    {
+        var name = Name(document);
+
+        // A sales invoice's payment terms are part of the invoice sent to KSeF (FA(3) Platnosc); a purchase invoice is only
+        // received from KSeF, so its status, not its number, says whether it was sent.
+        if (IsSales(document.Symbol) && !string.IsNullOrWhiteSpace(document.KsefNumber))
+        {
+            return $"{name}: it has KSeF number {document.KsefNumber}; an invoice sent to KSeF keeps its payment terms.";
+        }
+
+        if (document.KsefStatus != null && SentKsefStatuses.Contains(document.KsefStatus, StringComparer.Ordinal))
+        {
+            return $"{name}: its KSeF status is {document.KsefStatus}; an invoice sent to KSeF keeps its payment terms.";
+        }
+
+        if (!KsefFixesPayment(document)) return null;
+        if (document.ElectronicDocuments > 0)
+        {
+            return $"{name}: Nexo holds {document.ElectronicDocuments} e-invoice(s) for it (DokumentElektroniczny), generated " +
+                   "with its payment terms.";
+        }
+
+        return document.KsefStatus == null
+            ? $"{name}: its KSeF status could not be read, so it cannot be shown that no e-invoice holds its payment terms; " +
+              "nothing was changed."
+            : $"{name}: its KSeF status is {document.KsefStatus}; an e-invoice was generated with its payment terms. Only " +
+              $"{string.Join(", ", PassingKsefStatuses)} are changed here.";
+    }
+
+    /// <summary>
     /// Whether a key granted <paramref name="grantedBranches"/> (<see cref="RequestBranch.Granted"/>; empty: no limit) may
     /// change the document: it was entered in one of them (<see cref="RequestBranch.Grants"/>). One it may not is answered
     /// exactly as a missing one (<see cref="RequestBranch.NotAccessible"/>), first and alone: before a replay
@@ -409,6 +455,38 @@ public static class DocumentPaymentTermsRules
 
         return errors;
     }
+
+    /// <summary>
+    /// What a saved deferred payment has that the request did not ask for: anything but one deferred payment in form
+    /// <paramref name="formId"/> for <paramref name="amountToPay"/> with the requested term, or a finance document of the
+    /// replaced payment that Nexo still holds (<paramref name="stillHeld"/>). Empty when the save kept the request.
+    /// </summary>
+    public static List<string> SavedDifferences(
+        IReadOnlyList<DocumentPaymentDto> payments, int formId, decimal amountToPay, DateTime? dueDate, int? dueDays, FinanceDocument? stillHeld)
+    {
+        var differences = new List<string>();
+        var single = payments.Count == 1 ? payments[0] : null;
+        if (single == null || single.Kind != KindName(Deferred) || single.PaymentMethodId != formId || single.Amount != amountToPay
+            || (dueDate is DateTime date && single.DueDate?.Date != date.Date) || (dueDays is int days && single.DueDays != days))
+        {
+            differences.Add("Nexo saved payments that differ from the request; see payments.");
+        }
+
+        if (stillHeld != null)
+        {
+            differences.Add($"Nexo still holds {Describe(stillHeld)} after the save; check it in Nexo.");
+        }
+
+        return differences;
+    }
+
+    /// <summary>
+    /// The warning of a repeated request whose deferred payment the document already has: a finance document an earlier save
+    /// left in Nexo has no link to the document any more, so this answer cannot tell whether it is gone.
+    /// </summary>
+    public static string ReplayWarning(string name) =>
+        $"{name}: this answer does not confirm that the KP/KW or bank operation of its former payment is gone. If an earlier " +
+        "answer to this change was a 500, look in Nexo for that answer's removedFinanceDocument.";
 
     /// <summary>"documentId 12 (FS 5/2024)".</summary>
     public static string Name(DocumentFacts document)

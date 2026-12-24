@@ -7294,16 +7294,20 @@ public class DocumentsController : ControllerBase
     /// Typed (<see cref="DocumentPaymentTermsWriter"/>), in one <c>ExecuteWithLockAsync</c>: checks, the change and the
     /// one <c>Zapisz()</c>, then the read-back. Refused (400, nothing saved) for a document settled by anything but its
     /// own immediate payment (a BP or BW, a compensation, a KP of several documents), a receipt, a cancelled, fiscal,
-    /// foreign-currency or several-instalment document, a sales invoice sent to KSeF, and whatever Nexo refuses (a locked
-    /// period, a closed cash report). <c>expected</c> that does not match: 409. A document that already has the requested
-    /// payment: 200 with <c>changed: false</c>. 404, one message for both: no such document, or one in a branch the API key
-    /// was not granted; checked first, so nothing else is said of such a document.
+    /// foreign-currency or several-instalment document, a sales invoice with a generated e-invoice or in KSeF, and whatever
+    /// Nexo refuses (a locked period, a closed cash report). <c>expected</c> that does not match: 409. A document that already has the requested
+    /// payment: 200 with <c>changed: false</c>, or 500 with <c>notKept</c> when an immediate payment leaves something to
+    /// settle (a warning in a dry run). 404, one message for both: no such document, or one in a branch the API key
+    /// was not granted; checked first, so nothing else is said of such a document. 500: <c>Zapisz()</c> threw (read the
+    /// document before trying again), or the document was saved but does not hold the requested payment, or could not be
+    /// read back (<c>notKept</c>).
     /// </remarks>
     [HttpPut("{id}/payment-terms")]
     [ProducesResponseType(typeof(ApiResponse<DocumentPaymentTermsDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<DocumentPaymentTermsDto>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<DocumentPaymentTermsDto>), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ApiResponse<DocumentPaymentTermsDto>), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ApiResponse<DocumentPaymentTermsDto>), StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<ApiResponse<DocumentPaymentTermsDto>>> ChangePaymentTerms(
         int id, [FromBody] DocumentPaymentTermsRequest request)
     {
@@ -7333,21 +7337,7 @@ public class DocumentsController : ControllerBase
             return StatusCode(500, ApiResponse<DocumentPaymentTermsDto>.Error("Error changing the payment terms"));
         }
 
-        var response = new ApiResponse<DocumentPaymentTermsDto>
-        {
-            Success = outcome.Status == DocumentPaymentTermsWriter.Status.Ok,
-            Data = outcome.Result,
-            Message = outcome.Message,
-            Errors = outcome.Errors,
-        };
-        return outcome.Status switch
-        {
-            DocumentPaymentTermsWriter.Status.Ok => Ok(response),
-            DocumentPaymentTermsWriter.Status.NotFound => NotFound(response),
-            DocumentPaymentTermsWriter.Status.NotAsExpected => Conflict(response),
-            DocumentPaymentTermsWriter.Status.SaveFailed => StatusCode(500, response),
-            _ => BadRequest(response),
-        };
+        return StatusCode(DocumentPaymentTermsWriter.HttpStatusOf(outcome.Status), DocumentPaymentTermsWriter.ResponseOf(outcome));
     }
 
     /// <summary>
@@ -7566,8 +7556,9 @@ public class DocumentsController : ControllerBase
     /// The body is the same JSON as for cancel, without <c>statusId</c>. Typed (<see cref="DocumentRemovalWriter"/>):
     /// SQL facts and the same refusals as cancel, then Nexo's <c>MoznaUsunac</c> and <c>Delete()</c> on its copy
     /// (<c>IPrzyjecieZewnetrzne.Usun(UsuwaniePlatnosci)</c>, <c>IWydanieZewnetrzne.Usun(…)</c>, for an FZ
-    /// the business object's <c>Delete()</c>), <c>MoznaZapisac</c>, the attempt in the audit log (the reason lives only
-    /// there once the document is gone) and one <c>Zapisz()</c>; <c>validateOnly</c> stops before the audit and the save.
+    /// the business object's <c>Delete()</c>), the attempt in the audit log (the reason lives only there once the document
+    /// is gone) and one <c>Zapisz()</c>; <c>validateOnly</c> stops before the audit and the save. <c>MoznaZapisac</c> is not
+    /// asked about a deleted copy, so a refusal of the save itself shows only at the real deletion.
     /// Read back in SQL: the document is gone. Status codes as for cancel.
     /// </remarks>
     [HttpDelete("{id}")]

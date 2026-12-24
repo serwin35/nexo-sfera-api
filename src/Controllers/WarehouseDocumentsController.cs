@@ -2,6 +2,7 @@ using System.Linq;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using InsERT.Moria.Dokumenty.Logistyka;
 using NexoSferaApi.Filters;
 using NexoSferaApi.Models.Dto;
 using NexoSferaApi.Models.Requests;
@@ -723,6 +724,11 @@ public class WarehouseDocumentsController : ControllerBase
     /// 2. Call ZarezerwujNumer() to reserve document number
     /// 3. Add items using Pozycje.Dodaj(towarId)
     /// 4. Call Zapisz() to save
+    ///
+    /// <c>priceNet</c> is the net unit price the line is saved at: Nexo's automatic discount is taken off the line. When Nexo
+    /// still computes another price, nothing is saved and the 400 names the line, both prices and the discount
+    /// (<see cref="RequestedReceiptPriceRules"/>). Nexo's rounding to 2 or more decimals is accepted and named in
+    /// <c>message</c>. A line without <c>priceNet</c> keeps Nexo's own price and discount.
     /// </remarks>
     [HttpPost("pz")]
     [AppliesRequestBranch]
@@ -999,11 +1005,19 @@ public class WarehouseDocumentsController : ControllerBase
                     }
 
                     // Add items using SDK pattern (symbol first, then fallback)
-                    AddWarehouseDocumentItemsById(pz, request.Items);
+                    var priced = new List<PricedLine>();
+                    AddWarehouseDocumentItemsById((object)pz, request.Items, priced: priced);
 
                     // SDK Pattern: Przelicz() before Zapisz()
                     pz.Przelicz();
                     _logger.LogInformation("PZ recalculated before save");
+
+                    var prices = ReadPrices(priced);
+                    var priceRefusals = RequestedReceiptPriceRules.Refusals(prices);
+                    if (priceRefusals.Count > 0)
+                    {
+                        return (false, null, PriceNotKept, priceRefusals);
+                    }
 
                     if (RequestBranch.Check(branch, (object)pz.Dane, RequestBranch.Kind.ExternalReceipt, "before Zapisz()", _logger) is { } saveBranchRefusal)
                     {
@@ -1016,7 +1030,7 @@ public class WarehouseDocumentsController : ControllerBase
                         int docId = (int)pz.Dokument.Id;
                         _logger.LogInformation("Created PZ {Number}, Id={Id}", docNumber, docId);
 
-                        return (true, MapPZToDto(pz.Dane), "PZ created successfully", new List<string>());
+                        return (true, MapPZToDto(pz.Dane), CreatedMessage("PZ created successfully", prices), new List<string>());
                     }
                     else
                     {
@@ -1571,6 +1585,11 @@ public class WarehouseDocumentsController : ControllerBase
     /// 2. Call ZarezerwujNumer() to reserve document number
     /// 3. Add items using Pozycje.Dodaj(towarId)
     /// 4. Call Zapisz() to save
+    ///
+    /// <c>priceNet</c> is the net unit price the line is saved at: Nexo's automatic discount is taken off the line. When Nexo
+    /// still computes another price, nothing is saved and the 400 names the line, both prices and the discount
+    /// (<see cref="RequestedReceiptPriceRules"/>). Nexo's rounding to 2 or more decimals is accepted and named in
+    /// <c>message</c>. A line without <c>priceNet</c> keeps Nexo's own price and discount.
     /// </remarks>
     [HttpPost("pw")]
     [AppliesRequestBranch]
@@ -1729,7 +1748,20 @@ public class WarehouseDocumentsController : ControllerBase
                     }
 
                     // Add items using product ID (all validated to exist)
-                    AddWarehouseDocumentItemsById(pw, request.Items);
+                    var priced = new List<PricedLine>();
+                    AddWarehouseDocumentItemsById((object)pw, request.Items, priced: priced);
+
+                    if (priced.Count > 0)
+                    {
+                        ((object)pw as IPrzelicz)?.Przelicz();
+                    }
+
+                    var prices = ReadPrices(priced);
+                    var priceRefusals = RequestedReceiptPriceRules.Refusals(prices);
+                    if (priceRefusals.Count > 0)
+                    {
+                        return (false, null, PriceNotKept, priceRefusals);
+                    }
 
                     if (RequestBranch.Check(branch, (object)pw.Dane, RequestBranch.Kind.InternalReceipt, "before Zapisz()", _logger) is { } saveBranchRefusal)
                     {
@@ -1742,7 +1774,7 @@ public class WarehouseDocumentsController : ControllerBase
                         int docId = (int)pw.Dokument.Id;
                         _logger.LogInformation("Created PW {Number}, Id={Id}", docNumber, docId);
 
-                        return (true, MapPWToDto(pw), "PW created successfully", new List<string>());
+                        return (true, MapPWToDto(pw), CreatedMessage("PW created successfully", prices), new List<string>());
                     }
                     else
                     {
@@ -2348,13 +2380,34 @@ public class WarehouseDocumentsController : ControllerBase
         return missingProducts;
     }
 
+    private const string PriceNotKept = "Nexo does not keep the requested priceNet - document not created";
+
+    /// <summary>A PZ or PW line added with a <c>priceNet</c>: its index in <c>items</c>, the product as requested, the price.</summary>
+    private sealed record PricedLine(int Index, string Product, decimal PriceNet, Model.PozycjaDokumentu? Line);
+
+    /// <summary>What Nexo computed for the lines added with a price, after <c>Przelicz()</c>.</summary>
+    private static List<RequestedReceiptPriceRules.Line> ReadPrices(List<PricedLine> priced) => priced
+        .Select(p => new RequestedReceiptPriceRules.Line(p.Index, p.Product, p.PriceNet,
+            SdkMember.Read<decimal?>(() => p.Line!.Cena.NettoPoRabacie, null),
+            SdkMember.Read(() => p.Line!.Cena.RabatProcent, 0m),
+            SdkMember.Read(() => p.Line!.Cena.RabatWartosc, 0m)))
+        .ToList();
+
+    private static string CreatedMessage(string message, List<RequestedReceiptPriceRules.Line> prices) =>
+        string.Join("; ", RequestedReceiptPriceRules.RoundingNotes(prices).Prepend(message));
+
     /// <param name="failures">
     /// MM only (<see cref="CreateMM"/>): every line Nexo did not add is recorded here, with its index, instead of being
     /// skipped or stopping at the first, so the caller refuses the whole document. Without it (WZ, PZ, RW, PW) the lines
     /// are handled as before.
     /// </param>
+    /// <param name="priced">
+    /// PZ and PW only, where the caller's price is meant to hold: the automatic discount is taken off a line that has a
+    /// <c>priceNet</c>, and the line is added here for the check before <c>Zapisz()</c> (<see cref="ReadPrices"/>). Without
+    /// it (WZ, RW, MM) Nexo values the document itself and the lines are handled as before.
+    /// </param>
     private void AddWarehouseDocumentItemsById(dynamic dokument, List<CreateWarehouseDocumentItemRequest>? items,
-        List<InterWarehouseTransferRules.ItemFailure>? failures = null)
+        List<InterWarehouseTransferRules.ItemFailure>? failures = null, List<PricedLine>? priced = null)
     {
         if (items == null || !items.Any())
         {
@@ -2480,6 +2533,20 @@ public class WarehouseDocumentsController : ControllerBase
             // NOTE: Internal documents (PW/RW) may ignore manual pricing and use inventory valuation instead
             if (item.PriceNet.HasValue)
             {
+                if (priced != null)
+                {
+                    priced.Add(new PricedLine(index, searchKey, item.PriceNet.Value, (object)pozycja as Model.PozycjaDokumentu));
+                    try
+                    {
+                        RequestedReceiptPriceRules.RemoveDiscount(pozycja.Cena);
+                    }
+                    catch (Exception ex)
+                    {
+                        // Not fatal here: the check before Zapisz() refuses the document when the discount stays.
+                        _logger.LogWarning(ex, "[WH-SDK] Could not remove the discount of items[{Index}]", index);
+                    }
+                }
+
                 // Log available price properties for debugging
                 var pozType = ((object)pozycja).GetType();
                 var priceProps = pozType.GetProperties()

@@ -388,7 +388,7 @@ public static class DocumentRemovalRules
         else if (document.Linked.Count > 0 || document.LinkCount > 0)
         {
             var listed = document.Linked.Count > 0
-                ? string.Join(", ", document.Linked.Select(Party.Describe))
+                ? string.Join(", ", document.Linked.Select(d => Party.Describe(d, grantedBranches)))
                 : $"{document.LinkCount} document(s) Nexo keeps a link to";
             errors.Add($"{name}: it is linked to {listed}; Nexo would change or unlink them with it, and this version " +
                        $"{Does(operation)} one unlinked document only. Each is listed in linkedDocuments.");

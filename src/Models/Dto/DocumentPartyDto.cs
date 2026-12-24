@@ -99,7 +99,7 @@ public class DocumentPartyDto
 }
 
 /// <summary>
-/// A document linked to the changed one. Outside the API key's branches (<see cref="Accessible"/> false) only its symbol
+/// A document linked to the changed, cancelled or deleted one. Outside the API key's branches (<see cref="Accessible"/> false) only its symbol
 /// and relation are given, as in <c>GET {id}/line-links</c>.
 /// </summary>
 public class DocumentPartyLinkDto

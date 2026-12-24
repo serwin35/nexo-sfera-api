@@ -106,7 +106,7 @@ public static class DocumentDatesWriter
             return Refused($"{Rules.Name(other)} was not changed", Rules.CheckDocument(other, request, grantedBranches), null);
         }
 
-        var facts = ReadFacts(sfera, id);
+        var facts = ReadFacts(sfera, id, grantedBranches);
         if (facts == null)
         {
             return Refused($"{Rules.Name(other)} was not changed",
@@ -115,7 +115,7 @@ public static class DocumentDatesWriter
 
         var name = Rules.Name(facts);
         var before = Rules.Of(facts);
-        var result = NewResult(facts, request, before);
+        var result = NewResult(facts, request, before, grantedBranches);
 
         if (Rules.IsAlreadyApplied(request, facts))
         {
@@ -259,7 +259,7 @@ public static class DocumentDatesWriter
 
                 if (errors.Count == 0)
                 {
-                    errors.AddRange(Rules.CheckPlanned(request, numberingDate, before, planned, facts.Linked));
+                    errors.AddRange(Rules.CheckPlanned(request, numberingDate, before, planned, facts.Linked, grantedBranches));
                 }
 
                 if (result.NumberChanges)
@@ -547,7 +547,7 @@ public static class DocumentDatesWriter
     /// The invoice's facts, read in SQL (projections: entities the shared context loaded earlier keep the values they had
     /// then). Null when there is no such FZ.
     /// </summary>
-    private static Rules.DocumentFacts? ReadFacts(Uchwyt sfera, int id)
+    private static Rules.DocumentFacts? ReadFacts(Uchwyt sfera, int id, IReadOnlyCollection<string> grantedBranches)
     {
         var row = sfera.DokumentyZakupu().Dane.Wszystkie()
             .Where(d => d.Id == id)
@@ -600,11 +600,15 @@ public static class DocumentDatesWriter
             .ToList();
 
         var entity = sfera.Dokumenty().Dane.Wszystkie().FirstOrDefault(d => d.Id == id);
-        var linked = entity == null
-            ? new List<Rules.LinkedDocument>()
-            : DocumentLinks.Read(entity)
-                .Select(l => new Rules.LinkedDocument(l.Id, l.Symbol, l.Number, l.RelationType ?? DocumentLinks.Related, l.Date))
-                .ToList();
+        var links = entity == null ? new List<RelatedDocumentDto>() : DocumentLinks.Read(entity);
+        // A link whose unit is not found here stays without one, which hides it from a key with branches.
+        var units = DocumentReadScope.Branches(sfera, links.Select(l => l.Id), grantedBranches);
+        var linked = links
+            .Select(l => new Rules.LinkedDocument(l.Id, l.Symbol, l.Number, l.RelationType ?? DocumentLinks.Related, l.Date)
+            {
+                Unit = units.TryGetValue(l.Id, out var unit) ? unit : null,
+            })
+            .ToList();
         var ksefStatus = entity == null ? null : SdkMember.Read<string?>(() => KSeFExtensions.StatusKSeF(entity).ToString(), null);
         // A lock that cannot be read refuses the change (Rules.CheckDocument); PeriodLock.Read reads it as a query and the
         // date it follows for this document type.
@@ -718,7 +722,12 @@ public static class DocumentDatesWriter
             SdkMember.Text(() => data.PrzyczynaZwolnieniaVAT == null ? null : data.PrzyczynaZwolnieniaVAT.Nazwa));
     }
 
-    private static DocumentDatesDto NewResult(Rules.DocumentFacts facts, DocumentDatesRequest request, Rules.Snapshot before)
+    /// <summary>
+    /// The answer as the facts give it before anything is changed; a linked document the key may not see without its id,
+    /// number and date. No SDK here.
+    /// </summary>
+    public static DocumentDatesDto NewResult(
+        Rules.DocumentFacts facts, DocumentDatesRequest request, Rules.Snapshot before, IReadOnlyCollection<string> grantedBranches)
     {
         var result = new DocumentDatesDto
         {
@@ -740,7 +749,7 @@ public static class DocumentDatesWriter
                 Unreadable = facts.LockUnreadable || facts.LockSettingUnreadable,
             },
             LinkedDocuments = facts.Linked
-                .Select(l => new RelatedDocumentDto { Id = l.Id, Symbol = l.Symbol, Number = l.Number, RelationType = l.Relation, Date = l.Date })
+                .Select(l => Rules.Link(l, grantedBranches))
                 .ToList(),
         };
         result.Warnings.AddRange(Rules.Warnings(facts, request));
