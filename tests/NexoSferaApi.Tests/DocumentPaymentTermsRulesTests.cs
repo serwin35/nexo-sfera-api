@@ -102,6 +102,26 @@ public sealed class DocumentPaymentTermsRulesTests
         Assert.True(differs.Result!.Changed);
     }
 
+    [Theory]
+    [InlineData(DocumentPaymentTermsWriter.Status.Ok, 200)]
+    [InlineData(DocumentPaymentTermsWriter.Status.NotFound, 404)]
+    [InlineData(DocumentPaymentTermsWriter.Status.Refused, 400)]
+    [InlineData(DocumentPaymentTermsWriter.Status.NotAsExpected, 409)]
+    [InlineData(DocumentPaymentTermsWriter.Status.SaveFailed, 500)]
+    [InlineData(DocumentPaymentTermsWriter.Status.NotKept, 500)]
+    public void EachOutcomeHasItsHttpStatusAndOnlyOkIsASuccess(DocumentPaymentTermsWriter.Status status, int expected)
+    {
+        var outcome = new DocumentPaymentTermsWriter.Outcome { Status = status, Message = "said", Result = new DocumentPaymentTermsDto() };
+        outcome.Errors.Add("why");
+
+        Assert.Equal(expected, DocumentPaymentTermsWriter.HttpStatusOf(status));
+        var response = DocumentPaymentTermsWriter.ResponseOf(outcome);
+        Assert.Equal(expected == 200, response.Success);
+        Assert.Same(outcome.Result, response.Data);
+        Assert.Equal("said", response.Message);
+        Assert.Equal(new[] { "why" }, response.Errors);
+    }
+
     [Fact]
     public void ARepeatedImmediatePaymentThatLeavesSomethingToSettleIsStillNotKept()
     {

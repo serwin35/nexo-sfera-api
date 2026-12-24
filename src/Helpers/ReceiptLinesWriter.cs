@@ -176,8 +176,7 @@ public static class ReceiptLinesWriter
         }
 
         var checks = Rules.CheckDocument(facts.Document);
-        checks.AddRange(PurchaseCorrectionRules.CheckLock(
-            name, PeriodLock.Read(sfera, facts.Entity), facts.IssueDate, facts.EntryDate, corrected: true, accounting: true));
+        checks.AddRange(CheckLock(name, PeriodLock.Read(sfera, facts.Entity), facts.IssueDate, facts.EntryDate));
 
         var lines = ReadLines(sfera, id, logger);
         var stock = lines == null ? null : ReadStock(sfera, id, grantedBranches, logger);
@@ -505,6 +504,13 @@ public static class ReceiptLinesWriter
         return ReadBack(sfera, facts, lines, after, result.TotalNetAfter.Value, result.TotalGrossAfter.Value, headerBefore, plan, stockNow,
             grantedBranches, result, name, logger);
     }
+
+    /// <summary>
+    /// The period lock against the receipt: unlike a correction, a change of its lines is refused by the accounting lock
+    /// (<c>Do</c>) too. No SDK here.
+    /// </summary>
+    public static List<string> CheckLock(string name, PeriodLock.State state, DateTime? issueDate, DateTime? entryDate) =>
+        PurchaseCorrectionRules.CheckLock(name, state, issueDate, entryDate, corrected: true, accounting: true);
 
     /// <summary>
     /// Reads the saved receipt back in SQL (a projection, not the cached entities) against what was checked on the copy:

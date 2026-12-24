@@ -442,9 +442,24 @@ public sealed class DocumentRemovalRulesTests
     [Fact]
     public void TheResponseListsLinksAsThePartyChangeDoes()
     {
-        var code = File.ReadAllText(System.IO.Path.Combine(SourceRoot(), "Helpers", "DocumentRemovalWriter.cs"));
+        var facts = Doc(linked: new[]
+        {
+            new Party.LinkedDocument(140001, "FZ", "FZ 3/12/2026", DocumentLinks.RealizedBy) { Unit = DocumentUnit.In("IT") },
+            new Party.LinkedDocument(110001, "ZD", "ZD 7/12/2026", Party.LinkedTo) { Unit = DocumentUnit.In("DMs") },
+        });
+        var result = new NexoSferaApi.Models.Dto.DocumentRemovalDto();
 
-        Assert.Contains(".Select(l => Party.Link(l, grantedBranches))", code);
+        Writer.Fill(result, facts, Rules.Cancel, new[] { "DMs" });
+
+        Assert.Equal(1230m, result.GrossTotal);
+        Assert.Collection(result.LinkedDocuments,
+            hidden =>
+            {
+                Assert.Equal(("FZ", DocumentLinks.RealizedBy, false), (hidden.Symbol, hidden.RelationType, hidden.Accessible));
+                Assert.Null(hidden.Id);
+                Assert.Null(hidden.Number);
+            },
+            shown => Assert.Equal((110001, "ZD 7/12/2026", true), (shown.Id, shown.Number, shown.Accessible)));
     }
 
     [Fact]

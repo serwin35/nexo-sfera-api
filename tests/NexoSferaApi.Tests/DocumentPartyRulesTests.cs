@@ -1384,8 +1384,9 @@ public sealed class DocumentPartyRulesTests
         // A save always names the expected card, so its retry keeps the 500.
         var request = new DocumentPartyRequest { Role = Rules.Supplier, ContractorId = Kept, ExpectedNumber = "PZ 1" };
         Assert.Contains(Rules.CheckRequest(request), error => error.StartsWith("expectedContractorId:", StringComparison.Ordinal));
-        var code = File.ReadAllText(System.IO.Path.Combine(SourceRoot(), "Helpers", "DocumentPartyWriter.cs"));
-        Assert.Contains("if (request.ExpectedContractorId == null)", code);
+        Assert.Equal((expected, null), Rules.ReplayNip("PZ", OwnCompany, "6760000003", expected));
+        Assert.Equal((null, warning), Rules.ReplayNip("PZ", null, "6760000003", expected));
+        Assert.Equal((null, null), Rules.ReplayNip("PZ", null, "526-000-00-05", expected));
     }
 
     [Fact]

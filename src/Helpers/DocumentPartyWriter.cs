@@ -344,15 +344,10 @@ public static class DocumentPartyWriter
             result.Warnings.Add(Rules.ReplayStockWarning(name, stock != null));
         }
 
-        if (request.ExpectedContractorId == null)
+        (printedNip, var nipWarning) = Rules.ReplayNip(name, request.ExpectedContractorId, read.Printed.Nip, printedNip);
+        if (nipWarning != null)
         {
-            // Only a check may leave it out; without it an old printed NIP cannot be told from one that was not kept.
-            if (Rules.ReplayNipWarning(name, read.Printed.Nip, printedNip) is { } nipWarning)
-            {
-                result.Warnings.Add(nipWarning);
-            }
-
-            printedNip = null;
+            result.Warnings.Add(nipWarning);
         }
 
         result.NotKept = Rules.NotKeptOnReplay(symbol, facts.Parties, read.Printed.ContractorId, facts.Settlements,

@@ -4,6 +4,7 @@ using InsERT.Moria.Sfera;
 using InsERT.Mox.ObiektyBiznesowe;
 using NexoSferaApi.Models.Dto;
 using NexoSferaApi.Models.Requests;
+using NexoSferaApi.Models.Responses;
 using ImmediateRules = NexoSferaApi.Helpers.DocumentImmediatePaymentRules;
 using Rules = NexoSferaApi.Helpers.DocumentPaymentTermsRules;
 
@@ -62,6 +63,27 @@ public static class DocumentPaymentTermsWriter
         /// <summary>Saved, but what Nexo holds differs from the request or reading it back failed (500).</summary>
         NotKept,
     }
+
+    /// <summary>
+    /// The HTTP status of each outcome: 200, 404, 400, 409, and 500 for a save whose outcome is unknown or not as requested.
+    /// </summary>
+    public static int HttpStatusOf(Status status) => status switch
+    {
+        Status.Ok => StatusCodes.Status200OK,
+        Status.NotFound => StatusCodes.Status404NotFound,
+        Status.NotAsExpected => StatusCodes.Status409Conflict,
+        Status.SaveFailed or Status.NotKept => StatusCodes.Status500InternalServerError,
+        _ => StatusCodes.Status400BadRequest,
+    };
+
+    /// <summary>The response body of an outcome; <c>success</c> only for <see cref="Status.Ok"/>.</summary>
+    public static ApiResponse<DocumentPaymentTermsDto> ResponseOf(Outcome outcome) => new()
+    {
+        Success = outcome.Status == Status.Ok,
+        Data = outcome.Result,
+        Message = outcome.Message,
+        Errors = outcome.Errors,
+    };
 
     /// <summary>Result of <see cref="Change"/>.</summary>
     public sealed class Outcome

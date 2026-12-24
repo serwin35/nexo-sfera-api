@@ -7336,21 +7336,7 @@ public class DocumentsController : ControllerBase
             return StatusCode(500, ApiResponse<DocumentPaymentTermsDto>.Error("Error changing the payment terms"));
         }
 
-        var response = new ApiResponse<DocumentPaymentTermsDto>
-        {
-            Success = outcome.Status == DocumentPaymentTermsWriter.Status.Ok,
-            Data = outcome.Result,
-            Message = outcome.Message,
-            Errors = outcome.Errors,
-        };
-        return outcome.Status switch
-        {
-            DocumentPaymentTermsWriter.Status.Ok => Ok(response),
-            DocumentPaymentTermsWriter.Status.NotFound => NotFound(response),
-            DocumentPaymentTermsWriter.Status.NotAsExpected => Conflict(response),
-            DocumentPaymentTermsWriter.Status.SaveFailed or DocumentPaymentTermsWriter.Status.NotKept => StatusCode(500, response),
-            _ => BadRequest(response),
-        };
+        return StatusCode(DocumentPaymentTermsWriter.HttpStatusOf(outcome.Status), DocumentPaymentTermsWriter.ResponseOf(outcome));
     }
 
     /// <summary>

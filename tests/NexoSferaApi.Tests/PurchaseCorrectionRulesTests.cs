@@ -628,9 +628,14 @@ public sealed class PurchaseCorrectionRulesTests
     [Fact]
     public void ReceiptLinesAskForTheAccountingLock()
     {
-        var code = File.ReadAllText(System.IO.Path.Combine(SourceRoot(), "Helpers", "ReceiptLinesWriter.cs"));
+        var day = new DateTime(2026, 11, 21);
+        List<string> Check(DateTime? subiekt, DateTime? accounting) => ReceiptLinesWriter.CheckLock(
+            "PZ", new PeriodLock.State(subiekt, accounting, false, DocumentDatesRules.EntryField, false), day.AddDays(20), day);
 
-        Assert.Contains("facts.IssueDate, facts.EntryDate, corrected: true, accounting: true)", code);
+        Assert.Contains("its receipt date 2026-11-21 is in a locked period (Nexo's accounting lock is 2026-11-30)",
+            Assert.Single(Check(null, new DateTime(2026, 11, 30))));
+        Assert.Contains("period lock is 2026-11-30", Assert.Single(Check(new DateTime(2026, 11, 30), null)));
+        Assert.Empty(Check(new DateTime(2026, 11, 20), new DateTime(2026, 11, 20)));
     }
 
     [Fact]

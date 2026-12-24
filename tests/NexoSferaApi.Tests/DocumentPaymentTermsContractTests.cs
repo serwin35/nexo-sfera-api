@@ -2,9 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
-using Microsoft.Extensions.DependencyInjection;
 using NexoSferaApi.Helpers;
 using Xunit;
 
@@ -27,17 +25,6 @@ public sealed class DocumentPaymentTermsContractTests(NexoApiFactory factory) : 
         var symbols = document.RootElement.GetProperty("data").GetProperty("documentPaymentTerms")
             .EnumerateArray().Select(element => element.GetString()!).ToArray();
         Assert.Equal(DocumentPaymentTermsRules.SupportedSymbols, symbols);
-    }
-
-    /// <summary>The outcome comes from the SDK, so the mapping is read in the source.</summary>
-    [Fact]
-    public void ASaveThatWasNotKeptAnswers500()
-    {
-        var root = factory.Services.GetRequiredService<IWebHostEnvironment>().ContentRootPath;
-        var code = File.ReadAllText(Path.Combine(root, "Controllers", "DocumentsController.cs"));
-
-        Assert.Contains("DocumentPaymentTermsWriter.Status.SaveFailed or DocumentPaymentTermsWriter.Status.NotKept => StatusCode(500, response)", code);
-        Assert.Contains("Success = outcome.Status == DocumentPaymentTermsWriter.Status.Ok,", code);
     }
 
     [Fact]

@@ -1292,6 +1292,16 @@ public static class DocumentPartyRules
               "card it must be the supplier's. Send expectedContractorId to have it checked."
             : null;
 
+    /// <summary>
+    /// How a replay treats the printed NIP: compared with <paramref name="expected"/> (a difference is
+    /// <see cref="NotKeptOnReplay"/>, 500) when the request names the card the role had. Only a check may leave it out;
+    /// without it an old printed NIP cannot be told from one that was not kept, so nothing is compared and a difference is
+    /// a warning.
+    /// </summary>
+    public static (string? Compared, string? Warning) ReplayNip(
+        string name, int? expectedContractorId, string? printed, string? expected) =>
+        expectedContractorId == null ? (null, ReplayNipWarning(name, printed, expected)) : (expected, null);
+
     /// <summary>The warning of a replay on a document whose stock is checked (<see cref="ChecksStock"/>).</summary>
     public static string ReplayStockWarning(string name, bool read) =>
         (read
