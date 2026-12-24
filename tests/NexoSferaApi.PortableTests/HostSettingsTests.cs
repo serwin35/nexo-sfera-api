@@ -1,3 +1,6 @@
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Xml.Linq;
@@ -395,6 +398,86 @@ public sealed class HostSettingsTests : IDisposable
         Assert.False(HostSettings.UpdateSecretsSection(path, "Sfera", new Dictionary<string, JsonNode?> { ["Server"] = "s" }));
 
         Assert.Equal("[]", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void AFailedSwapLeavesNoTemporaryFile()
+    {
+        // A folder in the file's place: the temporary file is written, then cannot be moved there.
+        var path = Path.Combine(_folder, HostSettings.SecretsFileName);
+        Directory.CreateDirectory(path);
+
+        Assert.ThrowsAny<Exception>(() =>
+            HostSettings.UpdateSecretsSection(path, "Sfera", new Dictionary<string, JsonNode?> { ["Server"] = SecretValue }));
+
+        Assert.False(File.Exists(path + ".tmp"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ATemporaryFileLeftBehindIsNotReused(bool exists)
+    {
+        var path = Path.Combine(_folder, HostSettings.SecretsFileName);
+        if (exists) File.WriteAllText(path, "{}");
+        File.WriteAllText(path + ".tmp", new string('x', 4096));
+
+        Assert.True(HostSettings.UpdateSecretsSection(path, "Sfera", new Dictionary<string, JsonNode?> { ["Server"] = "s" }));
+
+        Assert.Equal("""{"Sfera":{"Server":"s"}}""", ReadJson(path).ToJsonString());
+        Assert.False(File.Exists(path + ".tmp"));
+    }
+
+    [FactOn(windows: false)]
+    [UnsupportedOSPlatform("windows")]
+    public void OffWindowsTheFileIsTheOwnersOrKeepsItsMode()
+    {
+        var values = new Dictionary<string, JsonNode?> { ["Server"] = "s" };
+        var path = Path.Combine(_folder, HostSettings.SecretsFileName);
+        File.WriteAllText(path + ".tmp", "left behind, readable by everyone");
+
+        HostSettings.UpdateSecretsSection(path, "Sfera", values);
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
+
+        var shared = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead;
+        File.SetUnixFileMode(path, shared);
+        HostSettings.UpdateSecretsSection(path, "Sfera", values);
+        Assert.Equal(shared, File.GetUnixFileMode(path));
+    }
+
+    [FactOn(windows: true)]
+    [SupportedOSPlatform("windows")]
+    public void OnWindowsTheFileTakesNothingFromTheFolder()
+    {
+        var path = Path.Combine(_folder, HostSettings.SecretsFileName);
+        var values = new Dictionary<string, JsonNode?> { ["Server"] = "s" };
+        HostSettings.UpdateSecretsSection(path, "Sfera", values);
+
+        static string[] Accounts(FileSecurity security) => security
+            .GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier))
+            .Cast<FileSystemAccessRule>().Select(rule => rule.IdentityReference.Value).Distinct().Order().ToArray();
+        using var current = WindowsIdentity.GetCurrent();
+        var expected = new[] { "S-1-5-18", "S-1-5-32-544", current.User!.Value }.Distinct().Order().ToArray();
+        var created = new FileInfo(path).GetAccessControl();
+        Assert.True(created.AreAccessRulesProtected);
+        Assert.Equal(expected, Accounts(created));
+
+        // The temporary file of the next write gets the permissions of the file, and the swap keeps them.
+        var copied = HostSettings.RestrictedSecurity(path);
+        Assert.True(copied.AreAccessRulesProtected);
+        Assert.Equal(expected, Accounts(copied));
+        HostSettings.UpdateSecretsSection(path, "Sfera", values);
+        Assert.Equal(expected, Accounts(new FileInfo(path).GetAccessControl()));
+    }
+
+    /// <summary>A test of one operating system; skipped, not passed, on the others.</summary>
+    [AttributeUsage(AttributeTargets.Method)]
+    private sealed class FactOnAttribute : FactAttribute
+    {
+        public FactOnAttribute(bool windows)
+        {
+            if (OperatingSystem.IsWindows() != windows) Skip = windows ? "Windows only." : "Not on Windows.";
+        }
     }
 
     // ---- The configuration files of the repository ----

@@ -1,3 +1,7 @@
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Configuration.Json;
@@ -352,20 +356,98 @@ public static class HostSettings
 
     /// <summary>
     /// Writes a sibling file, then swaps it in: a failed write never leaves half a secrets file, and File.Replace keeps
-    /// the existing file's permissions.
+    /// the existing file's permissions. The sibling holds the secrets too, so it is created anew with the permissions of
+    /// the file it replaces (<see cref="CreateRestricted"/>) and never stays behind.
     /// </summary>
     private static void WriteReplacing(string path, string content)
     {
         var temporary = path + ".tmp";
-        File.WriteAllText(temporary, content);
-        if (File.Exists(path))
+        var replaces = File.Exists(path);
+
+        // One left by an interrupted write, with whatever permissions it has.
+        File.Delete(temporary);
+        try
         {
-            File.Replace(temporary, path, destinationBackupFileName: null);
+            using (var stream = CreateRestricted(temporary, replaces ? path : null))
+            {
+                stream.Write(new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(content));
+            }
+
+            if (!replaces)
+            {
+                File.Move(temporary, path);
+                return;
+            }
+
+            try
+            {
+                File.Replace(temporary, path, destinationBackupFileName: null);
+            }
+            catch (IOException) when (!File.Exists(path) && File.Exists(temporary))
+            {
+                // Windows may remove the old file and then fail to rename the new one, which is now the only copy.
+                File.Move(temporary, path);
+            }
         }
-        else
+        finally
         {
-            File.Move(temporary, path);
+            // Not when it is the only copy left of the secrets.
+            if (!replaces || File.Exists(path))
+            {
+                File.Delete(temporary);
+            }
         }
+    }
+
+    /// <summary>
+    /// Creates <paramref name="path"/>, which must not exist, readable from its first byte only by who may read
+    /// <paramref name="existing"/>; without one, by SYSTEM, Administrators and the account the bridge runs as.
+    /// </summary>
+    private static FileStream CreateRestricted(string path, string? existing)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return new FileInfo(path).Create(
+                FileMode.CreateNew, FileSystemRights.Write, FileShare.None, 4096, FileOptions.None, RestrictedSecurity(existing));
+        }
+
+        // Development and tests only: the bridge runs on Windows.
+        return new FileStream(path, new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+            UnixCreateMode = existing == null ? UnixFileMode.UserRead | UnixFileMode.UserWrite : File.GetUnixFileMode(existing),
+        });
+    }
+
+    /// <summary>
+    /// Permissions that take nothing from the folder: those of <paramref name="existing"/> (its inherited ones kept as its
+    /// own), or full control for SYSTEM and Administrators and modify for the bridge's account, as migrate-config.ps1 sets.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    internal static FileSecurity RestrictedSecurity(string? existing)
+    {
+        if (existing != null)
+        {
+            var copied = new FileInfo(existing).GetAccessControl(AccessControlSections.Access);
+            copied.SetAccessRuleProtection(isProtected: true, preserveInheritance: true);
+            return copied;
+        }
+
+        var security = new FileSecurity();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        foreach (var account in new[] { WellKnownSidType.LocalSystemSid, WellKnownSidType.BuiltinAdministratorsSid })
+        {
+            security.AddAccessRule(new FileSystemAccessRule(
+                new SecurityIdentifier(account, null), FileSystemRights.FullControl, AccessControlType.Allow));
+        }
+
+        using var service = WindowsIdentity.GetCurrent();
+        security.AddAccessRule(new FileSystemAccessRule(
+            service.User ?? throw new InvalidOperationException("The account the bridge runs as has no SID."),
+            FileSystemRights.Modify, AccessControlType.Allow));
+        return security;
     }
 
     /// <summary>The <c>appsettings*.json</c> files that exist and are loaded, in load order, by file name.</summary>
