@@ -497,7 +497,8 @@ taken back, is corrected by hand in Subiekt. `warnings` says so (also with `vali
 
 **Retry.** A request for a card the PZ already names saves nothing. It still checks the printed card, the settlements and,
 unless `expectedContractorId` has the target's NIP, that the printed NIP is the target's, so a retry after a 500 for the
-printed NIP answers 500 again. The stock before the change is not known to a retry: `stockBefore` is empty, `stockAfter`
+printed NIP answers 500 again; a check without `expectedContractorId` (`validateOnly`) only warns, because an older PZ may
+print the NIP the card had then. The stock before the change is not known to a retry: `stockBefore` is empty, `stockAfter`
 is the stock now, and a warning says it was not compared. A 200 after a 500 does not confirm the stock: compare
 `stockAfter` with `stockBefore` of the 500, or read `lot-trace`.
 

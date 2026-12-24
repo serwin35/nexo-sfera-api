@@ -1281,6 +1281,17 @@ public static class DocumentPartyRules
             : null;
     }
 
+    /// <summary>
+    /// The warning of a replay whose request does not say which card the role had (<c>expectedContractorId</c>, optional only
+    /// with <c>validateOnly</c>): the printed NIP is not the card's (<see cref="PrintedNipOnReplay"/>), which is wrong after a
+    /// change from the own company's card but usual on an older document. Null when they agree or are not compared.
+    /// </summary>
+    public static string? ReplayNipWarning(string name, string? printed, string? expected) =>
+        PrintedNipNotKept(printed, expected) is { } difference
+            ? $"{name}: {difference} An older document may hold the NIP the card had then; after a change from the own company's " +
+              "card it must be the supplier's. Send expectedContractorId to have it checked."
+            : null;
+
     /// <summary>The warning of a replay on a document whose stock is checked (<see cref="ChecksStock"/>).</summary>
     public static string ReplayStockWarning(string name, bool read) =>
         (read
