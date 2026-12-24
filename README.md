@@ -1305,7 +1305,8 @@ curl -X PUT http://localhost:5000/api/documents/113535/dates \
 - Odpowiedź: `before`/`after` (numer i daty), `changes` (każde zmienione pole, także zmienione przez nexo:
   `requested: false`, np. data magazynowa lub termin), `numberingDate` (data, za którą idzie seria), `vat` (okres rejestru
   VAT przed i po, uwagi dla księgowej), `chronologicalNumbers` (wolne numery serii, które nie łamią chronologii),
-  `linkedDocuments`, `booking`, `periodLock`, `nexoMessages` (informacje nexo, np. o zmianie rezerwacji numeru),
+  `linkedDocuments` (dokument z oddziału, którego klucz nie ma, bez id, numeru i daty, `accessible: false`, tak samo w
+  `errors`), `booking`, `periodLock`, `nexoMessages` (informacje nexo, np. o zmianie rezerwacji numeru),
   `warnings` (np. data nadal po dzisiejszej, data zakupu daleko od daty wystawienia).
 - Odmowa `400`, nic nie jest zapisane: nie FZ (KFZ: data korekty ustala też datę ujęcia korekty), anulowana, nie w PLN,
   z numerem lub wysłanym statusem KSeF, z korektami, rozliczona (całkiem lub częściowo), z płatnością natychmiastową lub

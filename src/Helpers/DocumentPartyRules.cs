@@ -166,7 +166,7 @@ public static class DocumentPartyRules
     public sealed record Payment(int Id, byte Kind, decimal Amount, bool HasCashFlow);
 
     /// <summary>A document linked to this one.</summary>
-    public sealed record LinkedDocument(int Id, string? Symbol, string? Number, string Relation)
+    public record LinkedDocument(int Id, string? Symbol, string? Number, string Relation)
     {
         /// <summary>
         /// The unit it was entered in (<see cref="DocumentReadScope.Readable"/>); null when it was not read, which hides the

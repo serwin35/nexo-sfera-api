@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `PUT /api/warehouse-documents/{id}/receipt-lines`: the accounting period lock (`Do`) refuses, as `DoSubiekt` does.
 - `POST /api/documents/{id}/cancel`, `DELETE /api/documents/{id}`: `linkedDocuments` and `errors` give only the symbol and
   relation of a document in a branch the API key was not granted; entries have `accessible` (as in `party`), no `date`.
+  `PUT /api/documents/{id}/dates` does the same; its entries keep `date` when accessible.
 - `PUT /api/documents/{id}/party`: repeating a change with `validateOnly` and no `expectedContractorId` warns of another
   printed NIP instead of answering 500.
 - `PUT /api/settings/connection`: 500 when the file could not be written (it was 200 with `updated: false`). The temporary
