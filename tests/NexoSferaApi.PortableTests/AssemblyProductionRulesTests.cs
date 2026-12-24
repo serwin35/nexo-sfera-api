@@ -1,3 +1,4 @@
+using System.Text.Json;
 using NexoSferaApi.Helpers;
 using NexoSferaApi.Models.Requests;
 using Xunit;
@@ -8,6 +9,8 @@ namespace NexoSferaApi.PortableTests;
 /// <summary>Rules of POST /api/assembly/production that need no Nexo. All products are made up.</summary>
 public sealed class AssemblyProductionRulesTests
 {
+    private const string Key = "wfpp:1234:1";
+    private const int Kit = 10;
     private const int Jacket = 11;
     private const int Backing = 12;
     private const int Thread = 13;
@@ -21,7 +24,8 @@ public sealed class AssemblyProductionRulesTests
 
     private static AssemblyProductionRequest ListRequest(params AssemblyProductionComponentRequest[] components) => new()
     {
-        KitId = 10,
+        ReferenceKey = Key,
+        KitId = Kit,
         Quantity = 15,
         WarehouseSymbol = " MAG ",
         Composition = "list",
@@ -37,7 +41,8 @@ public sealed class AssemblyProductionRulesTests
         var (errors, order) = Rules.Validate(ListRequest(Component(), Component(Backing, "0.024", " mb ")));
 
         Assert.Empty(errors);
-        Assert.Equal((10, 15m, "MAG", false), (order!.KitId, order.Quantity, order.WarehouseSymbol, order.Apply));
+        Assert.Equal((Key, Kit, 15m, "MAG", false), (order!.ReferenceKey, order.KitId, order.Quantity, order.WarehouseSymbol, order.Apply));
+        Assert.Null(order.Notes);
         Assert.Equal(new[] { Requested[0], Requested[1] }, order.Components);
     }
 
@@ -61,7 +66,45 @@ public sealed class AssemblyProductionRulesTests
         var (errors, order) = Rules.Validate(new AssemblyProductionRequest());
 
         Assert.Null(order);
-        Assert.Equal(new[] { "kitId", "quantity", "warehouseSymbol", "composition" }, errors.Select(e => e.Split(':')[0]));
+        Assert.Equal(new[] { "referenceKey", "kitId", "quantity", "warehouseSymbol", "composition" }, errors.Select(e => e.Split(':')[0]));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("wfpp 1")]
+    [InlineData("wfpp/1")]
+    [InlineData("wfpp:1:1\n")]
+    [InlineData("123456789012345678901234567890123456789012345678901")]
+    public void AKeyNexoOrThePathCouldNotCarryIsRefused(string key)
+    {
+        var request = ListRequest(Component());
+        request.ReferenceKey = key;
+
+        Assert.StartsWith("referenceKey", Assert.Single(Rules.Validate(request).Errors));
+    }
+
+    /// <summary>The order is dated the day it is saved, so a retry on the next day is the same request.</summary>
+    [Theory]
+    [InlineData("\"2026-12-24\"", 1)]
+    [InlineData("\"\"", 1)]
+    [InlineData("null", 0)]
+    public void AnIssueDateIsRefused(string json, int errors)
+    {
+        var request = ListRequest(Component());
+        request.IssueDate = JsonDocument.Parse(json).RootElement;
+
+        Assert.Equal(errors, Rules.Validate(request).Errors.Count(e => e.StartsWith("issueDate", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void NotesAreKeptUpToTheirLimit()
+    {
+        var request = ListRequest(Component());
+        request.Notes = new string('x', Rules.MaxNotesLength);
+        Assert.Equal(request.Notes, Rules.Validate(request).Order!.Notes);
+
+        request.Notes += "x";
+        Assert.StartsWith("notes", Assert.Single(Rules.Validate(request).Errors));
     }
 
     [Fact]
@@ -70,6 +113,15 @@ public sealed class AssemblyProductionRulesTests
     [Fact]
     public void AListWithoutComponentsIsRefused() =>
         Assert.StartsWith("components: required", Assert.Single(Rules.Validate(ListRequest()).Errors));
+
+    [Fact]
+    public void AListIsAcceptedUpToItsLimit()
+    {
+        AssemblyProductionComponentRequest[] Products(int count) => Enumerable.Range(1, count).Select(id => Component(id)).ToArray();
+
+        Assert.Empty(Rules.Validate(ListRequest(Products(Rules.MaxComponents))).Errors);
+        Assert.Equal("components: at most 100.", Assert.Single(Rules.Validate(ListRequest(Products(Rules.MaxComponents + 1))).Errors));
+    }
 
     [Fact]
     public void ACardWithComponentsIsRefused()
@@ -158,6 +210,75 @@ public sealed class AssemblyProductionRulesTests
     [InlineData(100.00, 0, false)]
     public void ThePwCostsWhatTheRwIssued(decimal issued, decimal received, bool passes) =>
         Assert.Equal(passes, Rules.CostError(issued, received) == null);
+
+    [Fact]
+    public void TheSameKeyKitQuantityAndCompositionIsAReplay() => Assert.True(Rules.IsReplay(Order(), HeldOrder()));
+
+    [Fact]
+    public void AnotherOrderWithTheKeyIsNotAReplay()
+    {
+        Assert.False(Rules.IsReplay(Order(), HeldOrder() with { KitId = 99 }));
+        Assert.False(Rules.IsReplay(Order(), HeldOrder() with { KitId = null }));
+        Assert.False(Rules.IsReplay(Order(), HeldOrder() with { Quantity = 14 }));
+        Assert.False(Rules.IsReplay(Order(), HeldOrder() with { Components = Held().Skip(1).ToList() }));
+        Assert.False(Rules.IsReplay(Order(), HeldOrder() with { Components = Held().Append(new(99, "szt.", 1, 15, 0)).ToList() }));
+    }
+
+    /// <summary>The database finds the key in any letter case.</summary>
+    [Fact]
+    public void AKeyInAnotherCaseIsNotAReplay() =>
+        Assert.False(Rules.IsReplay(Order(), HeldOrder() with { ReferenceKey = Key.ToUpperInvariant() }));
+
+    [Fact]
+    public void ACardRequestIsAReplayWhateverTheCardHeldThen()
+    {
+        var card = Order() with { Components = null };
+
+        Assert.True(Rules.IsReplay(card, HeldOrder() with { Components = Held().Take(1).ToList() }));
+        Assert.False(Rules.IsReplay(card, HeldOrder() with { Quantity = 14 }));
+    }
+
+    /// <summary>In WF_Test the unit is <c>szt</c>, and <c>szt.</c> only an alias of it.</summary>
+    [Fact]
+    public void AnAliasOfAUnitBecomesItsSymbol()
+    {
+        var dictionary = new Rules.UnitNames[] { new("szt", new[] { "szt.", "sztuka" }), new("mb", Array.Empty<string>()) };
+
+        var units = Rules.InMainUnits(Order(), dictionary).Components!.Select(component => component.Unit);
+
+        Assert.Equal(new[] { "szt", "mb", "m" }, units);
+    }
+
+    [Fact]
+    public void ASymbolWinsOverAnAliasAndAnAmbiguousAliasStays()
+    {
+        var dictionary = new Rules.UnitNames[] { new("opak", new[] { "szt.", "mb" }), new("szt.", Array.Empty<string>()), new("rolka", new[] { "mb" }) };
+
+        var units = Rules.InMainUnits(Order(), dictionary).Components!.Select(component => component.Unit);
+
+        Assert.Equal(new[] { "szt.", "mb", "m" }, units);
+    }
+
+    [Fact]
+    public void ACardRequestHasNoUnitsToRename() =>
+        Assert.Null(Rules.InMainUnits(Order() with { Components = null }, Array.Empty<Rules.UnitNames>()).Components);
+
+    [Fact]
+    public void AShortageNamesTheProductWithItsWholeNeed()
+    {
+        var shortage = Assert.Single(Rules.Shortages(new Rules.ComponentNeed[]
+        {
+            new(Jacket, "JACKET", "szt", 15, 15),
+            new(Thread, "THREAD", "m", 100, 150),
+            new(Thread, "THREAD", "m", 92.75m, 150),
+        }));
+
+        Assert.Equal((Thread, "THREAD", "m", 192.75m, 150m), (shortage.ProductId, shortage.Symbol, shortage.Unit, shortage.Needed, shortage.Free));
+    }
+
+    private static AssemblyProductionOrder Order() => new(Key, Kit, 15, "MAG", Requested, null, true);
+
+    private static Rules.HeldOrder HeldOrder() => new(Key, Kit, 15, Held());
 
     private static List<Rules.HeldComponent> Held() => new()
     {

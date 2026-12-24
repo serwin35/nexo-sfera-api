@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.RegularExpressions;
+using NexoSferaApi.Models.Dto;
 using NexoSferaApi.Models.Requests;
 
 namespace NexoSferaApi.Helpers;
@@ -12,16 +14,28 @@ public sealed record AssemblyProductionComponent(int ProductId, decimal Quantity
 /// null when it comes from the kit card.
 /// </summary>
 public sealed record AssemblyProductionOrder(
-    int KitId, decimal Quantity, string WarehouseSymbol, IReadOnlyList<AssemblyProductionComponent>? Components, bool Apply);
+    string ReferenceKey,
+    int KitId,
+    decimal Quantity,
+    string WarehouseSymbol,
+    IReadOnlyList<AssemblyProductionComponent>? Components,
+    string? Notes,
+    bool Apply);
 
 /// <summary>
-/// The rules of <c>POST /api/assembly/production</c> that need no SDK: the shape of the request (400) and the comparison of
-/// the components Nexo holds with the requested ones. <see cref="AssemblyProduction"/> feeds them what it read.
+/// The rules of <c>POST /api/assembly/production</c> that need no SDK: the shape of the request (400), whether an order that
+/// already has the key is the requested one, the comparison of the components Nexo holds with the requested ones, and missing
+/// stock. <see cref="AssemblyProduction"/> feeds them what it read.
 /// </summary>
 public static class AssemblyProductionRules
 {
     public const string FromCard = "card";
     public const string FromList = "list";
+
+    public const int MaxNotesLength = 4000;
+
+    /// <summary>Each component is looked up on the one SDK thread, which every other request waits for.</summary>
+    public const int MaxComponents = 100;
 
     /// <summary>Nexo cuts a component's quantity for one kit to 6 decimals before it multiplies it by the kits.</summary>
     private const int QuantityDecimals = 6;
@@ -34,6 +48,15 @@ public static class AssemblyProductionRules
     /// </summary>
     public sealed record HeldComponent(int ProductId, string? Unit, decimal PerKit, decimal Total, int? UnitDecimals);
 
+    /// <summary>The order that carries the key, as Nexo holds it; <see cref="Quantity"/> in the base unit of the kit.</summary>
+    public sealed record HeldOrder(string? ReferenceKey, int? KitId, decimal Quantity, IReadOnlyCollection<HeldComponent> Components);
+
+    /// <summary>A unit of the dictionary: its symbol and the other names it goes by (<c>szt</c>, also <c>szt.</c>).</summary>
+    public sealed record UnitNames(string Symbol, IReadOnlyCollection<string> Aliases);
+
+    /// <summary>A stock-tracked component: what the RW issues and what is free, both in the base unit.</summary>
+    public sealed record ComponentNeed(int ProductId, string? Symbol, string? Unit, decimal Needed, decimal Free);
+
     /// <summary>One message per problem, or the typed order when there is none.</summary>
     public static (List<string> Errors, AssemblyProductionOrder? Order) Validate(AssemblyProductionRequest? request)
     {
@@ -42,6 +65,11 @@ public static class AssemblyProductionRules
         {
             errors.Add("body: the request is required.");
             return (errors, null);
+        }
+
+        if (!DocumentKey.IsValid(request.ReferenceKey))
+        {
+            errors.Add($"referenceKey: required, {DocumentKey.Rule}.");
         }
 
         if (request.KitId is not > 0)
@@ -57,6 +85,16 @@ public static class AssemblyProductionRules
         if (string.IsNullOrWhiteSpace(request.WarehouseSymbol))
         {
             errors.Add("warehouseSymbol: required.");
+        }
+
+        if (request.IssueDate is { ValueKind: not JsonValueKind.Null })
+        {
+            errors.Add("issueDate: not accepted; the order is dated the day it is saved.");
+        }
+
+        if (request.Notes is { Length: > MaxNotesLength })
+        {
+            errors.Add($"notes: at most {MaxNotesLength} characters.");
         }
 
         List<AssemblyProductionComponent>? components = null;
@@ -78,8 +116,58 @@ public static class AssemblyProductionRules
         return errors.Count > 0
             ? (errors, null)
             : (errors, new AssemblyProductionOrder(
-                request.KitId!.Value, request.Quantity!.Value, request.WarehouseSymbol!.Trim(), components, request.Apply));
+                request.ReferenceKey!, request.KitId!.Value, request.Quantity!.Value, request.WarehouseSymbol!.Trim(), components,
+                string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes, request.Apply));
     }
+
+    /// <summary>
+    /// The request with each unit under its main symbol, the one Nexo's documents are read back with. A symbol wins over an
+    /// alias; a name no unit has, or several have as an alias, stays as it is and is refused later as a unit the card lacks.
+    /// </summary>
+    public static AssemblyProductionOrder InMainUnits(AssemblyProductionOrder order, IReadOnlyCollection<UnitNames> dictionary)
+    {
+        string Main(string unit)
+        {
+            if (dictionary.Any(known => SameUnit(known.Symbol, unit)))
+            {
+                return unit;
+            }
+
+            var named = dictionary.Where(known => known.Aliases.Any(alias => SameUnit(alias, unit))).Take(2).ToList();
+            return named.Count == 1 ? named[0].Symbol : unit;
+        }
+
+        return order with { Components = order.Components?.Select(component => component with { Unit = Main(component.Unit) }).ToList() };
+    }
+
+    /// <summary>
+    /// Whether the one document with the key is the requested order, so that nothing has to be created: exactly this key (the
+    /// database compares keys without case), the same kit and quantity, and for a list the same composition. The components
+    /// of a <c>card</c> request are not compared: the card may have changed since. A cancelled order is still this order.
+    /// </summary>
+    public static bool IsReplay(AssemblyProductionOrder request, HeldOrder held) =>
+        string.Equals(held.ReferenceKey, request.ReferenceKey, StringComparison.Ordinal)
+        && held.KitId == request.KitId
+        && held.Quantity == request.Quantity
+        && (request.Components == null || CompositionErrors(request.Components, held.Components, held.Quantity).Count == 0);
+
+    /// <summary>
+    /// The components whose free stock is below what the RW issues. A product on several lines of the kit card counts once,
+    /// with its needs added.
+    /// </summary>
+    public static List<AssemblyProductionShortageDto> Shortages(IEnumerable<ComponentNeed> needs) => needs
+        .GroupBy(need => need.ProductId)
+        .Select(product => product.First() with { Needed = product.Sum(need => need.Needed) })
+        .Where(need => Round(need.Free) < Round(need.Needed))
+        .Select(need => new AssemblyProductionShortageDto
+        {
+            ProductId = need.ProductId,
+            Symbol = need.Symbol,
+            Unit = need.Unit,
+            Needed = Round(need.Needed),
+            Free = Round(need.Free),
+        })
+        .ToList();
 
     /// <summary>
     /// The components Nexo holds against the requested ones: each requested product once, in its unit, with exactly its
@@ -143,6 +231,12 @@ public static class AssemblyProductionRules
         if (requested is not { Count: > 0 })
         {
             errors.Add($"components: required with composition {FromList}.");
+            return components;
+        }
+
+        if (requested.Count > MaxComponents)
+        {
+            errors.Add($"components: at most {MaxComponents}.");
             return components;
         }
 
