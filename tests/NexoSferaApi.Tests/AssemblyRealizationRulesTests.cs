@@ -138,6 +138,18 @@ public sealed class AssemblyRealizationRulesTests
     public void AShortfallBelowTheFourthDecimalIsNoShortage() =>
         Assert.Empty(Rules.Shortages(new[] { new Rules.ComponentNeed("HXRPROD00069", 0.20004m, 0.2m) }, Day));
 
+    [Theory]
+    [InlineData(4, 4, false)]
+    [InlineData(4.0001, 4, true)]
+    [InlineData(5, 4, true)]
+    public void TheWholeFreeStockMayBeUsedAndNotOneStepMore(decimal needed, decimal free, bool refused) =>
+        Assert.Equal(refused, Rules.Shortages(new[] { new Rules.ComponentNeed("MALPROD00001_01", needed, free) }, Day).Count > 0);
+
+    [Fact]
+    public void AComponentWhoseStockWasNotReadIsAShortage() =>
+        Assert.Equal("MALPROD00001_01: needed 1, free stock on 2024-11-17 was not read",
+            Assert.Single(Rules.Shortages(new[] { new Rules.ComponentNeed("MALPROD00001_01", 1m, null) }, Day)));
+
     [Fact]
     public void DatesOnTheRequestedDayPassWhateverTheTime() =>
         Assert.Empty(Rules.DateErrors("RW MG/2024/11/8", Day,

@@ -53,8 +53,8 @@ do Nexo, drugie dostaje `200` z `replayed: true`, a nie drugi dokument.
   rabatów i nie poprawia ceny Nexo**, więc nabywca z rabatem w Subiekcie dostaje stałe 422;
 - suma brutto dokumentu albo kwota do zapłaty różni się od sumy żądania;
 - brak stanu: suma ilości karty towarowej ze wszystkich pozycji większa niż `IMagazynier.IloscWolna` w magazynie
-  w chwili żądania. **Karty usługowe** (`RodzajAsortymentu.CzyUsluga()`, np. personalizacja, wysyłka) nie są
-  sprawdzane. Karta, której rodzaju nie da się odczytać, jest sprawdzana jak towar;
+  w chwili żądania. Most czyta stan przed dodaniem pozycji. **Karty usługowe** (`RodzajAsortymentu.CzyUsluga()`, np.
+  personalizacja, wysyłka) nie są sprawdzane. Karta, której rodzaju nie da się odczytać, jest sprawdzana jak towar;
 - dokument nie ma dokładnie jednej płatności żądanej formy na całą kwotę (płatność domyślna z kartoteki nabywcy też
   się liczy), albo termin płatności odroczonej różni się od `dueDate`;
 - Nexo nie zachował liczenia od brutto, daty sprzedaży albo formy faktury;
@@ -95,6 +95,8 @@ na innym dokumencie też daje konflikt.
 
 ## Ograniczenia
 
+- `IloscWolna` nie odejmuje rezerwacji ilościowych, np. z ZK. Przy 7 wolnych i 2 zarezerwowanych kontrola przepuści
+  sprzedaż 7 sztuk, a Nexo wyda najwyżej 5. Co wtedy robi `Zapisz()`, sprawdzi próba na żywym Nexo.
 - Klucz nie jest unikalny w bazie Nexo. Jedna praca na wątku SDK łączy sprawdzenie klucza i `Zapisz()` dla żądań tego
   mostu, ale nie chroni przed Subiektem ani innym programem, który zapisze ten sam `NumerReferencyjny`. Taki przypadek
   kończy się 409.
