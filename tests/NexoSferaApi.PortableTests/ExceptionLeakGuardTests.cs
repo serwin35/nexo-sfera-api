@@ -28,6 +28,7 @@ public sealed class ExceptionLeakGuardTests
         ("Controllers/KsefController.cs", new[] { "ImportElectronicDocument" }),
         ("Controllers/ProductsController.cs", new[] { "AddProductUnit", "RemoveProductUnit", "SetProductBaseUnit", "AddProductComponent", "RemoveProductComponent" }),
         ("Controllers/WarehouseDocumentsController.cs", new[] { "SetWZContractor", "SetPZContractor" }),
+        ("Helpers/AssemblyProduction.cs", new[] { "Attempt" }),
         ("Helpers/AssemblyRealization.cs", new[] { "Realize" }),
         ("Helpers/BankSettlementWriter.cs", new[] { "Settle" }),
         ("Helpers/CustomerCardFieldWriter.cs", new[] { "Apply", "ApplyBankAccount", "Set" }),

@@ -87,7 +87,8 @@ public static class RequestBranch
     /// number, branch, payer, payments or balance. Checked first and said alone. One accepted exception, by design:
     /// <c>PUT /api/documents/{id}/dates</c> may refuse with "a purchase invoice with this supplier invoice number exists in
     /// a branch this API key cannot access" (<see cref="DocumentDatesRules.HiddenDuplicate"/>), which reveals that such an
-    /// invoice exists, but never its id, number or branch.
+    /// invoice exists, but never its id, number or branch. The reads of assembly orders (<see cref="AssemblyOrderReader"/>)
+    /// are another: they say that a document lies outside the key's branches instead of leaving it out.
     /// </summary>
     public static string NotAccessible(string field, int documentId) =>
         $"{field} {documentId}: not found, or not in a branch this API key was granted.";

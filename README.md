@@ -405,7 +405,8 @@ Błędy: `success: false` + `message`/`errors`, status HTTP 400/404/500. (Częś
   środowiska, także `Development`.
 
 Sprzedaż sklepu (`shop-sale`, `by-reference`) używa też `409` (w `data` lista dokumentów z kluczem), `422` (odmowa Nexo,
-nic nie zapisano) i `503` (nie udało się przeszukać kluczy): [docs/shop-sale.md](docs/shop-sale.md).
+nic nie zapisano) i `503` (nie udało się przeszukać kluczy): [docs/shop-sale.md](docs/shop-sale.md). Tak samo odpowiada
+montaż z kluczem (`assembly/production`): [docs/assembly-production.md](docs/assembly-production.md).
 
 ### Paginacja i filtrowanie
 
@@ -889,6 +890,13 @@ curl -X POST http://localhost:5000/api/assembly/assemble -H "Content-Type: appli
 # montaż z datą wsteczną: ZPM zrealizowane w RW składników i PW kompletu (bez apply = próba, nic nie zapisuje)
 curl -X POST http://localhost:5000/api/assembly/realize -H "Content-Type: application/json" -H "Authorization: Bearer your-api-key" \
   -d '{ "kitSymbol": "ZESTAW-01", "quantity": 10, "warehouseSymbol": "MG", "issueDate": "2024-11-17", "apply": false }'
+
+# montaż z własnym składem i kluczem idempotencji (bez apply = próba); po timeoucie albo 500 najpierw odczyt po kluczu
+curl -X POST http://localhost:5000/api/assembly/production -H "Content-Type: application/json" -H "Authorization: Bearer your-api-key" \
+  -d '{ "referenceKey": "wfpp:1234:1", "kitId": 10, "quantity": 15, "warehouseSymbol": "MG", "composition": "list",
+        "components": [ { "productId": 11, "quantityPerKit": "1", "unit": "szt" }, { "productId": 12, "quantityPerKit": "0.024", "unit": "mb" } ],
+        "apply": false }'
+curl http://localhost:5000/api/assembly/by-reference/wfpp%3A1234%3A1 -H "Authorization: Bearer your-api-key"
 
 # braki składników dla istniejącego zlecenia / montaż z pozycji zamówienia od klienta
 curl http://localhost:5000/api/assembly/1234/shortages -H "Authorization: Bearer your-api-key"

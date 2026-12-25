@@ -73,7 +73,7 @@ public static class ShopSaleRules
     public const int MaxItems = 500;
 
     /// <summary>Length of <c>Dokument.NumerReferencyjny</c> and <c>PozycjaDokumentu.NumerReferencyjny</c> (nvarchar(50)).</summary>
-    public const int MaxReferenceLength = 50;
+    public const int MaxReferenceLength = DocumentKey.MaxLength;
 
     /// <summary>Length of <c>Dokument.NumerZewnetrzny</c> (nvarchar(64)).</summary>
     public const int MaxExternalNumberLength = 64;
@@ -84,7 +84,6 @@ public static class ShopSaleRules
     public const string Paid = "paid";
     public const string Due = "due";
 
-    private static readonly Regex Reference = new($"^[A-Za-z0-9:_-]{{1,{MaxReferenceLength}}}$", RegexOptions.CultureInvariant);
     private static readonly Regex QuantityText = new(@"^\d{1,9}(\.\d{1,4})?$", RegexOptions.CultureInvariant);
     private static readonly Regex PriceText = new(@"^\d{1,9}(\.\d{1,2})?$", RegexOptions.CultureInvariant);
 
@@ -94,7 +93,7 @@ public static class ShopSaleRules
     public static decimal Money(decimal value) => Math.Round(value, 2, MidpointRounding.AwayFromZero);
 
     /// <summary>True for a key (or line reference) this bridge stores: 1 to 50 of <c>A-Z a-z 0-9 : _ -</c>.</summary>
-    public static bool IsReference(string? value) => value != null && Reference.IsMatch(value);
+    public static bool IsReference(string? value) => DocumentKey.IsValid(value);
 
     /// <summary>
     /// Validates the request shape without the SDK. Returns one message per problem (prefixed with the JSON path), or

@@ -44,6 +44,10 @@
     <Compile Include="../../src/Helpers/ReceiptLinesRules.cs" Link="Linked/ReceiptLinesRules.cs" />
     <Compile Include="../../src/Helpers/RequestedReceiptPriceRules.cs" Link="Linked/RequestedReceiptPriceRules.cs" />
     <Compile Include="../../src/Models/Requests/ReceiptLinesRequest.cs" Link="Linked/ReceiptLinesRequest.cs" />
+    <Compile Include="../../src/Helpers/DocumentKey.cs" Link="Linked/DocumentKey.cs" />
+    <Compile Include="../../src/Helpers/AssemblyProductionRules.cs" Link="Linked/AssemblyProductionRules.cs" />
+    <Compile Include="../../src/Models/Dto/AssemblyProductionDto.cs" Link="Linked/AssemblyProductionDto.cs" />
+    <Compile Include="../../src/Models/Requests/AssemblyProductionRequest.cs" Link="Linked/AssemblyProductionRequest.cs" />
   </ItemGroup>
 
 </Project>

@@ -242,6 +242,7 @@ WolfFire blocks this in the UI today: "Pozycje ZK z Nexo edytuje się w Subiekci
 | Assemble / disassemble | `Montuj`, `Rozkompletuj`, `PodajMaksymalnaIloscKompletu`, `WypelnijnaPodstawieZK` | `/api/assembly/*` | write. Custom components are broken (`PozycjeSkladniki.Usun(poz)` does not exist; the no-argument `Usun()` would delete the order) | M: production waits on an owner decision (O5) |
 | Shortages | `IBraki.Lista/PosiadaBraki` (explicit) | `GET /api/assembly/{id}/shortages` | broken: always empty | M |
 | Assembly realized into RW + PW | `ZleceniaProdukcyjneMontowania()`, `Montuj`, status with `TworzDokumentyAutomatyczne`, `DokumentZPM.DokumentRozchodujacy/DokumentPrzychodujacyPW` (typed) | `POST /api/assembly/realize` | write, dry run by default; dates and lines read back | - |
+| Assembly with the caller's own components, once per key | as above; a component line is removed with `Dokument.Pozycje.Remove`, then `PozycjeSkladniki.Dodaj` and `Przelicz()`; key in `Dokument.NumerReferencyjny` | `POST /api/assembly/production`, `GET /api/assembly/by-reference/{key}`, `by-kit/{kitId}`, `documents` | write, dry run by default; read back typed ([assembly-production.md](assembly-production.md)) | production orders (COD-4025) |
 | Regenerate PW | `PrzegenerujAutomatycznePW` | - | - | L |
 
 ### 2.13 Stocktaking and stock
@@ -287,6 +288,7 @@ the database. Effort is S (under a day), M (1-3 days), L (more).
 | 22 | Stocktaking create/close | M later | L | H | |
 
 Do not "fix" `AssemblyController` custom components by calling the no-argument `Usun()`: that deletes the whole order.
+`AssemblyProduction.Replace` shows the way that works (`Dokument.Pozycje.Remove`).
 
 ## 4. What has to be decided by the owner
 
