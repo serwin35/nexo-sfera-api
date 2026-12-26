@@ -1932,6 +1932,14 @@ curl -X POST http://localhost:5000/api/payments/bank/vat-transfers \
   jest zapisane. Kontrole, które nexo robi dopiero w `Zapisz()`, mogą odrzucić prawdziwy zapis.
 - `500` oznacza nieznany wynik: powtórz żądanie z tą samą referencją. Przy `409` porównaj `data` ze swoim transferem.
   Referencję może mieć też inna operacja, np. BP, a drugą stronę mógł ktoś usunąć; `vatOperationId` jest wtedy puste.
+- **Usunięcie strony głównej zwalnia referencję.** Gdy ktoś w Subiekcie usunie operację na rachunku głównym, a operację na
+  rachunku VAT zostawi, powtórka z tą samą referencją dostaje `201` i tworzy nową parę, a pozostawiona operacja dalej
+  liczy się do salda VAT. Przed powtórką sprawdź w `vat-account`, czy nie ma operacji z pustym `counterpartOperationId`.
+  Subiekt pyta przy usuwaniu, czy usunąć też powiązane operacje transferu, a domyślna odpowiedź to „NIE”. „TAK” usuwa
+  obie strony (sprawdzone przy usuwaniu od strony VAT).
+- Okna „Wpłata” i „Wypłata” w Subiekcie nie mają rachunku VAT na liście, więc transferu `to_vat` nie da się w nich wpisać.
+  Ręcznie działa kierunek `from_vat`: „Operacje na rachunku VAT” → „Transfer VAT -> RR”. `vat-account` pokazuje taki
+  transfer z pustym `pairReference`.
 
 Odmowa to zawsze `400` z polem `code`, a nic nie jest zapisane. Klient sprawdza `code`, nie treść komunikatu:
 
@@ -1949,7 +1957,8 @@ Parametr to `TworzOperacjeBankowaNaWartoscVATDlaPP` w parametrach bankowości: c
 podzielonej płatności. Przy `on` nexo samo dopisuje transfery do podzielonej płatności, więc transfer
 z mostu byłby drugi. „Pytaj” działa przez most jak `on`, bo nie ma kogo zapytać. Most czyta parametr z bazy przy każdym
 żądaniu, a samo nexo trzyma go w pamięci do 5 minut: BP albo BW z `vatAmount` zapisane tuż po wyłączeniu parametru może
-jeszcze dostać transfery od nexo.
+jeszcze dostać transfery od nexo, choć `vat-account` podaje już `off`. Po wyłączeniu odczekaj ponad 5 minut, zanim
+zapiszesz podzieloną płatność.
 
 ### Rachunek VAT: saldo i operacje
 

@@ -23,7 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   operations, by `Data`.
 - `GET /api/payments/bank` and `/bank/{id}`: `vatTransferType` and `counterpartOperationId` on a side of a VAT transfer,
   absent on every other operation. The type names the side (`main_account_side`, `vat_account_side`), not the direction.
-- The bridge reads the parameter from the database each time; Nexo itself may use the former value for up to 5 minutes.
+- The bridge reads the parameter from the database each time; Nexo itself may use the former value for up to 5 minutes. In
+  the trial a split payment saved 2 seconds after switching it off still got Nexo's transfers, one saved after 6 minutes
+  did not.
+- Deleting the main side of a transfer in Subiekt frees its reference: a repeated request is then a 201 with a new pair,
+  while the operation left on the VAT account still counts in the balance. Look for an operation without
+  `counterpartOperationId` in `vat-account` first.
+- Tried on an empty test company, Nexo 63.0.0.9652 (COD-6306).
 - `GET /api/documents/capabilities` → `bankVatTransfers` lists both paths. BP and BW are unchanged.
 
 ### Added (2026-12-24) - assembly order with the caller's own components, once per key

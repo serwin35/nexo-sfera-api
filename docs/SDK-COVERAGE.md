@@ -221,7 +221,7 @@ WolfFire blocks this in the UI today: "Pozycje ZK z Nexo edytuje się w Subiekci
 | KP / KW | `POST /api/payments/cash/kp`, `kw` | **broken: the amount is never assigned**; 500 on `DataUtworzenia` | M (money: must not stay as is) |
 | BP / BW | `POST /api/payments/bank/bp`, `bw` | broken: 500 (`Dane.Podmiot`, `Dane.Opis` outside try) | M |
 | Settle | - | `documentIdsToSettle` returns 400 | M |
-| Transfer to and from the VAT account | `POST /api/payments/bank/vat-transfers`, `GET /api/payments/bank/vat-account` | typed; not tried on a live Nexo yet (COD-6291) | H |
+| Transfer to and from the VAT account | `POST /api/payments/bank/vat-transfers`, `GET /api/payments/bank/vat-account` | typed; tried on an empty test company, Nexo 63.0.0.9652 (COD-6306) | H |
 | Payment on FS / PA | `SetPaymentMethodOnDocument` | broken (explicit `IPlatnosciNaDokumencie`); owned by another session | H |
 
 ### 2.11 KSeF
