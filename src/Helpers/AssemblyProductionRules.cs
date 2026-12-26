@@ -57,8 +57,11 @@ public static class AssemblyProductionRules
     /// <summary>A unit of the dictionary: its symbol and the other names it goes by (<c>szt</c>, also <c>szt.</c>).</summary>
     public sealed record UnitNames(string Symbol, IReadOnlyCollection<string> Aliases);
 
-    /// <summary>A stock-tracked component: what the RW issues and what is free, both in the base unit.</summary>
-    public sealed record ComponentNeed(int ProductId, string? Symbol, string? Unit, decimal Needed, decimal Free);
+    /// <summary>
+    /// A stock-tracked component: what the RW issues and what was free before the order was built, both in the base unit.
+    /// <see cref="Free"/> is null when it was not read.
+    /// </summary>
+    public sealed record ComponentNeed(int ProductId, string? Symbol, string? Unit, decimal Needed, decimal? Free);
 
     /// <summary>One message per problem, or the typed order when there is none.</summary>
     public static (List<string> Errors, AssemblyProductionOrder? Order) Validate(AssemblyProductionRequest? request)
@@ -156,20 +159,30 @@ public static class AssemblyProductionRules
 
     /// <summary>
     /// The components whose free stock is below what the RW issues. A product on several lines of the kit card counts once,
-    /// with its needs added.
+    /// with its needs added. One whose stock was not read is no shortage, but <see cref="UnreadStock"/> refuses it.
     /// </summary>
     public static List<AssemblyProductionShortageDto> Shortages(IEnumerable<ComponentNeed> needs) => needs
         .GroupBy(need => need.ProductId)
         .Select(product => product.First() with { Needed = product.Sum(need => need.Needed) })
-        .Where(need => Round(need.Free) < Round(need.Needed))
+        .Where(need => need.Free is decimal free && Round(free) < Round(need.Needed))
         .Select(need => new AssemblyProductionShortageDto
         {
             ProductId = need.ProductId,
             Symbol = need.Symbol,
             Unit = need.Unit,
             Needed = Round(need.Needed),
-            Free = Round(need.Free),
+            Free = Round(need.Free!.Value),
         })
+        .ToList();
+
+    /// <summary>
+    /// A refusal for each component whose free stock was not read before the order was built. Nexo does not stop such an
+    /// order: <c>MoznaZapisac</c> was true for 1000 with 7 free (S-6 of COD-5653).
+    /// </summary>
+    public static List<string> UnreadStock(IEnumerable<ComponentNeed> needs) => needs
+        .Where(need => need.Free == null)
+        .DistinctBy(need => need.ProductId)
+        .Select(need => $"Component {need.ProductId} ({need.Symbol}): its free stock was not read before the order was built.")
         .ToList();
 
     /// <summary>

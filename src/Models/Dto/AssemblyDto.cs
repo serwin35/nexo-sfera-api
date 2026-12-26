@@ -343,7 +343,7 @@ public class AssemblyRealizationDto
 
     public List<AssemblyRealizationComponentDto> Components { get; set; } = new();
 
-    /// <summary>Components short of free stock on the issue day; any shortage refuses the run before a save.</summary>
+    /// <summary>Components short of free stock on the issue day, or whose stock was not read; any refuses the run before a save.</summary>
     public List<string> Shortages { get; set; } = new();
 
     /// <summary>Number Nexo predicts for the order (dry run); the real one is in <see cref="Order"/> after a save.</summary>
@@ -397,7 +397,10 @@ public class AssemblyRealizationComponentDto
     /// <summary>False for a component that keeps no stock (a service): not checked, not expected on the RW.</summary>
     public bool StockTracked { get; set; }
 
-    /// <summary><c>IMagazynier.IloscWolna</c> at the end of the issue day, base unit; null when not stock-tracked.</summary>
+    /// <summary>
+    /// <c>IMagazynier.IloscWolna</c> at the end of the issue day, read before the order was built, base unit; null when not
+    /// stock-tracked, or not read (a shortage then).
+    /// </summary>
     public decimal? FreeOnIssueDate { get; set; }
 }
 

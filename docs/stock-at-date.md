@@ -26,6 +26,10 @@ czeka na liczby z hosta; ten PR dodaje tylko odczyt (`GET /api/inventory/stock-a
 - Most sumował dotąd `StanyMagazynowe.IloscDostepna`. Schemat bazy mówi o tej tabeli: zagregowane stany
   „uwzględniają cały istniejący ruch magazynowy”, czyli stan na teraz.
 
+**Reguła mostu: gdy most buduje dokument wydający towar, stan wolny czyta przed dodaniem pierwszej pozycji**
+(`StockAtDate.FreeBeforeLines`, dla RW `QuantityReservationBypass.ReadStockToday`), bo Nexo dysponuje stan już na
+niezapisanym dokumencie i późniejszy odczyt odejmuje tę samą ilość drugi raz.
+
 ## 2. Co robi Nexo przy wydaniu z datą wsteczną
 
 - Rozchód dostaje datę dokumentu (`Dokument.DataWprowadzenia`). Most ustawia `DataWydaniaWystawienia` i

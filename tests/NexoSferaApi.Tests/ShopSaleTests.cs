@@ -320,6 +320,14 @@ public sealed class ShopSaleRulesTests
     }
 
     [Theory]
+    [InlineData(7, null)]
+    [InlineData(7.0001, "Insufficient stock for 'GAS-6': requested 7.0001, available 7.00.")]
+    public void TheLastPieceCanBeSoldAndNotOneStepMore(decimal requested, string? refusal) =>
+        Assert.Equal(refusal, ShopSaleRules.StockShortages(
+            new Dictionary<int, decimal> { [10] = requested }, new Dictionary<int, decimal> { [10] = 7m },
+            new Dictionary<int, string> { [10] = "GAS-6" }).SingleOrDefault());
+
+    [Theory]
     [InlineData(true, false, false)]
     [InlineData(false, true, false)]
     [InlineData(true, true, true)]

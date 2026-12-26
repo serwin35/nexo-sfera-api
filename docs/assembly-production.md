@@ -52,7 +52,10 @@ Przy `card` powtórzone żądanie nie porównuje składu, bo karta mogła się o
 - skład po `Przelicz()` inny niż żądany: inny składnik, jednostka albo ilość na komplet;
 - suma składnika spoza tolerancji, także przy `card`, np. gdy ilość zablokowana na karcie nie wzrosła z liczbą kompletów;
 - brak stanu: `shortages[]` podaje `productId`, `symbol`, `unit`, `needed` i `free` w jednostce podstawowej karty. Liczy
-  się stan wolny w magazynie na koniec dnia zapisu, a składnik z kilku pozycji karty liczony jest razem. Usługi pomijamy;
+  się stan wolny w magazynie na koniec dnia zapisu, odczytany przed zbudowaniem ZM, więc `free` to stan sprzed żądania,
+  a ilość równa stanowi przechodzi. Składnik z kilku pozycji karty liczony jest razem. Usługi pomijamy;
+- na ZM jest składnik, którego stanu most nie odczytał przed jego zbudowaniem. Samo Nexo by go nie zatrzymało
+  (`canSave: true` przy braku). Gdy sam odczyt stanu zakończy się błędem, odpowiedzią jest `500`;
 - operator mostu nie ma w Nexo prawa do zmiany ilości składnika;
 - ZM powstałoby w oddziale, do którego klucz API nie ma dostępu;
 - Nexo odmówiło zapisu: komunikaty walidacji Nexo.
@@ -126,5 +129,15 @@ próbie, przy `422`, przy `exists: false` i gdy odczyt po zapisie się nie udał
   mostu nie założą dwóch ZM. Nie chroni to przed Subiektem ani innym programem; taki przypadek kończy się 409.
 - Klucz jest tylko na ZM. RW i PW go nie mają, wskazuje je ZM.
 - ZM nie jest powiązane z ZK w Nexo. Numer ZK może być w `notes`.
-- Na żywym Nexo (WF_Test, SDK 63.0.0.9652, 24.12.2026) sprawdzono prototyp bez klucza: ZM z własnym składem, kartę bez składu
-  oraz powiązane RW i PW (próby S-1, S-2, S-4). Klucz, powtórzenie, zaokrąglenia, braki, anulowanie i odczyty sprawdzają próby S-3 i S-5…S-8.
+- Próby na żywym Nexo (WF_Test, SDK 63.0.0.9652):
+  - 24.12.2026, prototyp bez klucza: ZM z własnym składem, karta bez składu, powiązane RW i PW (S-1, S-2, S-4) przeszły;
+  - 25.12.2026: zaokrąglenia (S-3), klucz i powtórzenie (S-5), wycofanie ZM (S-7), lista i błąd odczytu (S-8) przeszły;
+  - 25.12.2026, braki (S-6): **nie przeszły**. Odmowa niczego nie zapisała i nie zużyła numeru, ale most czytał stan po
+    dodaniu składników i odejmował ilość dwa razy: przy stanie 7 odmówił 4 kompletów (`free: 3`) i 7 kompletów (`free: 0`).
+    Teraz czyta stan przed `Montuj`. Powtórki na żywym Nexo jeszcze nie było.
+- Wycofanie ZM w Subiekcie (S-7): po usunięciu nie ma ZM, RW ani PW, a klucz jest wolny. Po unieważnieniu ZM i RW mają
+  `isCanceled: true`, PW **znika** (`exists: false`), a klucz zostaje. Numer usuniętego ZM dostaje następne ZM, więc
+  dokumenty rozpoznaje się po ID.
+- `IloscWolna` nie odejmuje rezerwacji ilościowych, np. z ZK. Przy 7 wolnych i 2 zarezerwowanych kontrola przepuści
+  ilość 7, a Nexo wyda najwyżej 5. Co wtedy robi `Zapisz()`, sprawdzi próba na żywym Nexo.
+- Nie sprawdzono wycofania ZM, którego komplety są już sprzedane, ani praw operatora mostu (próby szły na operatorze Szef).

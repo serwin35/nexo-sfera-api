@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-25) - free stock is read before the lines of a new document
+- `POST /api/assembly/production`, `POST /api/assembly/realize` and `POST /api/documents/shop-sale` read the free stock
+  (`IMagazynier.IloscWolna`) after the lines went in. Nexo disposes their stock while the document is still unsaved, so the
+  check took the quantity off twice. Live trial S-6 (25.12.2026, 7 pieces free): 3 kits passed, 4 were refused with
+  `free: 3`, 7 with `free: 0`; `realize` refused 3 kits with 4 free. `shop-sale` has the same order of calls and was not
+  tried live: it could have refused the last piece.
+- The stock is now read before the first line (`StockAtDate.FreeBeforeLines`), for `card` and `realize` from the components
+  of the kit card. A quantity equal to the free stock passes, and `shortages[].free`, `freeOnIssueDate` and "available" show
+  the stock before the request.
+- A component found on the order whose stock was not read before it refuses the order (422; 400 on `realize`). Nexo would
+  not stop it: it answered `canSave: true` for 1000 pieces with 7 free. A read that throws is a 500, as before.
+- Known limit: `IloscWolna` does not take off quantity reservations (of a ZK), and Nexo issues at most what they leave. The
+  double count refused some of these by accident; now a quantity between the two passes this check and is left to `Zapisz()`.
+- Unchanged: status codes and fields, services are not checked, a component on several lines counts once with its needs
+  added. `montaz` and `issue-stock` are not touched; `issue-stock` reads the stock of an invoice that has no WZ yet.
+
 ### Added (2026-12-24) - assembly order with the caller's own components, once per key
 - `POST /api/assembly/production`: one assembly order (ZPM) that Nexo realizes on save into an RW and a PW, dry run unless
   `apply` is true. `composition: list` makes `components[]` the whole composition (a component of the kit card that is not

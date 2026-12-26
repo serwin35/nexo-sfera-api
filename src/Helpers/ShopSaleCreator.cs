@@ -155,6 +155,14 @@ public static class ShopSaleCreator
             return Refuse(logger, sale, reasons);
         }
 
+        // Service cards (personalisation, shipping) have no stock; an unreadable kind is checked like goods.
+        var services = products.Values
+            .Where(product => SdkMember.Read(() => product.Rodzaj != null && product.Rodzaj.CzyUsluga(), false))
+            .Select(product => product.Id)
+            .ToHashSet();
+        var demand = ShopSaleRules.GoodsDemand(sale.Lines, services);
+        var free = StockAtDate.FreeBeforeLines(sfera.PodajObiektTypu<IMagazynier>(), now, demand.Keys.Select(id => products[id]), warehouse);
+
         using var document = sale.Type == ShopSaleDocumentType.Invoice
             ? sfera.DokumentySprzedazy().UtworzFaktureSprzedazy()
             : sfera.DokumentySprzedazy().UtworzParagon();
@@ -236,18 +244,7 @@ public static class ShopSaleCreator
             lines.Select(entry => (entry.Line, entry.Position.Cena.BruttoPoRabacie, entry.Position.Wartosc.BruttoPoRabacie))));
         reasons.AddRange(ShopSaleRules.TotalMismatches(sale.TotalGross, header.Wartosc.BruttoPoRabacie, header.KwotaDoZaplaty));
 
-        // Service cards (personalisation, shipping) have no stock; an unreadable kind is checked like goods.
-        var services = products.Values
-            .Where(product => SdkMember.Read(() => product.Rodzaj != null && product.Rodzaj.CzyUsluga(), false))
-            .Select(product => product.Id)
-            .ToHashSet();
-        var demand = ShopSaleRules.GoodsDemand(sale.Lines, services);
-        if (demand.Count > 0)
-        {
-            var stock = sfera.PodajObiektTypu<IMagazynier>();
-            var free = demand.Keys.ToDictionary(id => id, id => StockAtDate.Free(stock, now, products[id], warehouse));
-            reasons.AddRange(ShopSaleRules.StockShortages(demand, free, products.ToDictionary(entry => entry.Key, entry => entry.Value.Symbol)));
-        }
+        reasons.AddRange(ShopSaleRules.StockShortages(demand, free, products.ToDictionary(entry => entry.Key, entry => entry.Value.Symbol)));
 
         // The payment is for what the shop charged; the totals above already refuse a document Nexo totals differently.
         var added = new List<PlatnoscDokumentu>();

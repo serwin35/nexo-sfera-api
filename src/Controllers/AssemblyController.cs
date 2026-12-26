@@ -364,7 +364,7 @@ public class AssemblyController : ControllerBase
     /// owner does by hand, e.g. ZM MG/2024/11/1 with RW MG/2024/11/8 and PW MG/2024/11/8 on 17.11.2024. Components come from
     /// the kit card (<c>Montuj</c>), scaled to <c>quantity</c>. Dry run unless <c>apply</c>: the order is built, checked and
     /// discarded unsaved. Refused (400, nothing saved): a card without components, a status that creates no RW and PW, a
-    /// component short of free stock at the end of <c>issueDate</c> (<c>shortages</c>), a date Nexo did not take,
+    /// component short of free stock at the end of <c>issueDate</c> or not read (<c>shortages</c>), a date Nexo did not take,
     /// <c>MoznaZapisac</c> false. Unknown kit or warehouse: 404. After a save every date, stock row and line of the order,
     /// the RW and the PW is read back; if the RW or the PW is missing or anything differs the answer is 409 with
     /// <c>state</c> and <c>stayedSaved</c>, the documents to fix or delete in Subiekt.
