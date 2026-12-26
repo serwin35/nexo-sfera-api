@@ -285,6 +285,42 @@ public sealed class AssemblyProductionRulesTests
         Assert.Equal((Thread, "THREAD", "m", 192.75m, 150m), (shortage.ProductId, shortage.Symbol, shortage.Unit, shortage.Needed, shortage.Free));
     }
 
+    [Theory]
+    [InlineData(7, 7, false)]
+    [InlineData(7.000001, 7, true)]
+    [InlineData(8, 7, true)]
+    [InlineData(0.000001, 0, true)]
+    public void TheWholeFreeStockMayBeUsedAndNotOneStepMore(decimal needed, decimal free, bool refused)
+    {
+        var needs = new Rules.ComponentNeed[] { new(Jacket, "JACKET", "szt", needed, free) };
+
+        Assert.Equal(refused ? new[] { free } : Array.Empty<decimal>(), Rules.Shortages(needs).Select(shortage => shortage.Free));
+        Assert.Empty(Rules.UnreadStock(needs));
+    }
+
+    [Fact]
+    public void AComponentOnSeveralLinesIsWeighedAgainstTheStockOnce()
+    {
+        var needs = new Rules.ComponentNeed[] { new(Thread, "THREAD", "m", 100, 150), new(Thread, "THREAD", "m", 50, 150) };
+
+        Assert.Empty(Rules.Shortages(needs));
+        Assert.Single(Rules.Shortages(needs.Append(new(Thread, "THREAD", "m", 0.000001m, 150))));
+    }
+
+    [Fact]
+    public void AComponentWhoseStockWasNotReadIsRefusedOnceAndClaimsNoFreeStock()
+    {
+        var needs = new Rules.ComponentNeed[]
+        {
+            new(Jacket, "JACKET", "szt", 1, 1),
+            new(Thread, "THREAD", "m", 100, null),
+            new(Thread, "THREAD", "m", 50, null),
+        };
+
+        Assert.Equal("Component 13 (THREAD): its free stock was not read before the order was built.", Assert.Single(Rules.UnreadStock(needs)));
+        Assert.Empty(Rules.Shortages(needs));
+    }
+
     private static AssemblyProductionOrder Order() => new(Key, Kit, 15, "MAG", Requested, null, true);
 
     private static Rules.HeldOrder HeldOrder() => new(Key, Kit, 15, Held());

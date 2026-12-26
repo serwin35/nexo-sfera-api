@@ -250,7 +250,7 @@ public sealed class ExceptionLeakGuardTests
     }
 
     /// <summary><c>src</c> of this repository; <c>NEXO_SOURCE_ROOT</c> points the guard at another one.</summary>
-    private static string SourceRoot()
+    internal static string SourceRoot()
     {
         if (Environment.GetEnvironmentVariable("NEXO_SOURCE_ROOT") is { Length: > 0 } configured) return configured;
 

@@ -34,6 +34,18 @@ public static class StockAtDate
     public static decimal Free(IMagazynier magazynier, DateTime? at, Asortyment asortyment, Magazyn? magazyn) =>
         magazynier.IloscWolna(at, asortyment, magazyn);
 
+    /// <summary>
+    /// Free stock of each product at <paramref name="at"/>, by product id, for a document about to be built. Call it before
+    /// the first call that adds a line: Nexo disposes a line's stock while the document is still unsaved, so
+    /// <c>IloscWolna</c> read after that already lacks the document's own quantity, and a check against it takes that
+    /// quantity off twice (S-6 of COD-5653: 7 free, an order of 4 read 3 and was refused). The quantity must not be added back
+    /// to a later read either: an order of 8 read 0, not -1. A product missing from the result was not read: refuse it.
+    /// </summary>
+    public static Dictionary<int, decimal> FreeBeforeLines(
+        IMagazynier magazynier, DateTime? at, IEnumerable<Asortyment> products, Magazyn magazyn) => products
+        .DistinctBy(product => product.Id)
+        .ToDictionary(product => product.Id, product => Free(magazynier, at, product, magazyn));
+
     public static decimal Available(IMagazynier magazynier, DateTime? at, Asortyment asortyment, Magazyn? magazyn) =>
         magazynier.IloscDostepna(at, asortyment, magazyn);
 

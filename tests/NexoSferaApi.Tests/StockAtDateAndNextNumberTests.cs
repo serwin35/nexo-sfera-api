@@ -54,6 +54,20 @@ public sealed class StockAtDateTests
         }, calls);
     }
 
+    [Fact]
+    public void StockBeforeTheLinesIsReadOncePerProductAndSaysWhichWereRead()
+    {
+        var magazynier = DispatchProxy.Create<IMagazynier, MagazynierProxy>();
+        var at = StockAtDate.EndOfDay(new DateTime(2026, 12, 25));
+
+        var free = StockAtDate.FreeBeforeLines(
+            magazynier, at, new[] { new Asortyment { Id = 11 }, new Asortyment { Id = 13 }, new Asortyment { Id = 11 } }, new Magazyn());
+
+        Assert.Equal(new Dictionary<int, decimal> { [11] = 7m, [13] = 7m }, free);
+        Assert.Equal(Enumerable.Repeat("IloscWolna(Nullable`1, Asortyment, Magazyn) 2026-12-25 23:59:59", 2),
+            ((MagazynierProxy)(object)magazynier).Calls);
+    }
+
     public class MagazynierProxy : DispatchProxy
     {
         public List<string> Calls { get; } = new();

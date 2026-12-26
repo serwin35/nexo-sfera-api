@@ -144,6 +144,12 @@ public static class AssemblyProduction
         result.KitSymbol = kit!.Symbol;
         result.Status = Reader.Describe(status);
 
+        // Montuj adds the components of the card, and the listed ones follow, so the stock of either is read before it.
+        var freeBefore = StockAtDate.FreeBeforeLines(sfera.PodajObiektTypu<IMagazynier>(), StockAtDate.EndOfDay(today),
+            (request.Components == null ? kit.SkladnikiKompletu.Select(part => part.Skladnik) : components.Select(part => part.Product))
+                .Where(product => product.Rodzaj.StanyMagazynowe),
+            warehouse!);
+
         var orders = sfera.ZleceniaProdukcyjneMontowania();
         using var order = orders.Utworz();
         var header = order.Dane;
@@ -195,7 +201,9 @@ public static class AssemblyProduction
             result.Refusals.Add($"The order holds {ofDocument.Count} component lines, its kit line {ofKit.Count}: they are not the same ones.");
         }
 
-        result.Shortages = Rules.Shortages(Needs(sfera, ofKit, warehouse!, today));
+        var needs = Needs(ofKit, freeBefore);
+        result.Refusals.AddRange(Rules.UnreadStock(needs));
+        result.Shortages = Rules.Shortages(needs);
         if (result.Shortages.Count > 0)
         {
             result.Refusals.Add($"Not enough free stock in {warehouse!.Symbol} for: "
@@ -313,17 +321,16 @@ public static class AssemblyProduction
             () => order.PozycjeSkladniki.Dodaj(component.Product, component.QuantityPerKit, component.Unit)));
     }
 
-    /// <summary>What the RW takes of each stock-tracked component, and what is free of it at the end of <paramref name="today"/>.</summary>
-    private static List<Rules.ComponentNeed> Needs(Uchwyt sfera, IEnumerable<PozycjaSkladnik> components, Magazyn warehouse, DateTime today)
-    {
-        var stock = sfera.PodajObiektTypu<IMagazynier>();
-        return components
-            .Where(line => line.AsortymentAktualny.Rodzaj.StanyMagazynowe)
-            .Select(line => new Rules.ComponentNeed(line.AsortymentAktualny.Id, line.AsortymentAktualny.Symbol,
-                ProductReader.UnitSymbol(line.AsortymentAktualny.PodstawowaJednostkaMiaryAsortymentu), Reader.TotalInBaseUnit(line),
-                StockAtDate.Free(stock, StockAtDate.EndOfDay(today), line.AsortymentAktualny, warehouse)))
-            .ToList();
-    }
+    /// <summary>
+    /// What the RW takes of each stock-tracked component, and what was free of it in <paramref name="freeBefore"/>
+    /// (<see cref="StockAtDate.FreeBeforeLines"/>).
+    /// </summary>
+    private static List<Rules.ComponentNeed> Needs(IEnumerable<PozycjaSkladnik> components, IReadOnlyDictionary<int, decimal> freeBefore) => components
+        .Where(line => line.AsortymentAktualny.Rodzaj.StanyMagazynowe)
+        .Select(line => new Rules.ComponentNeed(line.AsortymentAktualny.Id, line.AsortymentAktualny.Symbol,
+            ProductReader.UnitSymbol(line.AsortymentAktualny.PodstawowaJednostkaMiaryAsortymentu), Reader.TotalInBaseUnit(line),
+            freeBefore.TryGetValue(line.AsortymentAktualny.Id, out var free) ? free : null))
+        .ToList();
 
     /// <summary>One step Nexo may refuse (a card that is not a kit, a missing right of the operator).</summary>
     private static bool Attempt(AssemblyProductionDto result, ILogger logger, string step, Action action)

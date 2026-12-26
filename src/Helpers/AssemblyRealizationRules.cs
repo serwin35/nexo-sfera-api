@@ -22,8 +22,11 @@ public static class AssemblyRealizationRules
     /// <summary>Stock rows are compared to 4 decimals, the precision Nexo shows on documents.</summary>
     private const int QuantityDecimals = 4;
 
-    /// <summary>One component's total need and its free stock on the day, both in the base unit.</summary>
-    public sealed record ComponentNeed(string Symbol, decimal Needed, decimal Free);
+    /// <summary>
+    /// One component's total need and its free stock on the day before the order was built, both in the base unit.
+    /// <see cref="Free"/> is null when it was not read.
+    /// </summary>
+    public sealed record ComponentNeed(string Symbol, decimal Needed, decimal? Free);
 
     /// <summary>A product and its quantity in the base unit, as planned or as read from a saved document.</summary>
     public sealed record Line(string Symbol, decimal Quantity);
@@ -120,14 +123,16 @@ public static class AssemblyRealizationRules
             .ToList();
 
     /// <summary>
-    /// Components whose free stock on the day is below what the RW issues. One product listed twice in a kit counts once,
-    /// with both needs added.
+    /// Components whose free stock on the day is below what the RW issues, or was not read. One product listed twice in a kit
+    /// counts once, with both needs added.
     /// </summary>
     public static List<string> Shortages(IEnumerable<ComponentNeed> needs, DateTime day) => needs
         .GroupBy(n => n.Symbol, StringComparer.OrdinalIgnoreCase)
         .Select(g => new { Symbol = g.First().Symbol, Needed = g.Sum(n => n.Needed), Free = g.First().Free })
-        .Where(n => Round(n.Free) < Round(n.Needed))
-        .Select(n => $"{n.Symbol}: needed {Number(n.Needed)}, free {Number(n.Free)} on {Day(day)}")
+        .Where(n => n.Free is not decimal free || Round(free) < Round(n.Needed))
+        .Select(n => n.Free is decimal free
+            ? $"{n.Symbol}: needed {Number(n.Needed)}, free {Number(free)} on {Day(day)}"
+            : $"{n.Symbol}: needed {Number(n.Needed)}, free stock on {Day(day)} was not read")
         .ToList();
 
     /// <summary>Each named date that is missing or falls on another day than the requested one.</summary>

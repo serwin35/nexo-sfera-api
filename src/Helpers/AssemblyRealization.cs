@@ -88,6 +88,11 @@ public static class AssemblyRealization
             return result;
         }
 
+        // Before Montuj, which adds the components of the card. When they cannot be read here, the check below refuses them.
+        var freeBefore = StockAtDate.FreeBeforeLines(sfera.PodajObiektTypu<IMagazynier>(), StockAtDate.EndOfDay(day),
+            SdkMember.Read(() => kit.SkladnikiKompletu.Select(part => part.Skladnik).ToList(), new List<Asortyment>()).Where(StockTracked),
+            warehouse);
+
         var orders = sfera.ZleceniaProdukcyjneMontowania();
         using var order = orders.Utworz();
         var header = order.Dane;
@@ -124,12 +129,10 @@ public static class AssemblyRealization
             return result;
         }
 
-        var magazynier = sfera.PodajObiektTypu<IMagazynier>();
-        var stockAt = StockAtDate.EndOfDay(day);
         foreach (var line in components)
         {
             var product = line.AsortymentAktualny;
-            var stockTracked = SdkMember.Read<bool?>(() => product.Rodzaj.StanyMagazynowe, null) != false;
+            var stockTracked = StockTracked(product);
             result.Components.Add(new AssemblyRealizationComponentDto
             {
                 Symbol = product.Symbol,
@@ -140,7 +143,7 @@ public static class AssemblyRealization
                 TotalInBaseUnit = Rules.TotalInBaseUnit(line.Ilosc, line.IloscWJednostceBazowej, line.IloscSumaryczna),
                 UnitPrice = SdkMember.Read<decimal?>(() => line.Cena.NettoPoRabacie, null),
                 StockTracked = stockTracked,
-                FreeOnIssueDate = stockTracked ? StockAtDate.Free(magazynier, stockAt, product, warehouse) : null,
+                FreeOnIssueDate = stockTracked && freeBefore.TryGetValue(product.Id, out var free) ? free : null,
             });
         }
 
@@ -151,10 +154,10 @@ public static class AssemblyRealization
 
         result.Shortages = Rules.Shortages(result.Components
             .Where(c => c.StockTracked)
-            .Select(c => new Rules.ComponentNeed(c.Symbol ?? "?", c.TotalInBaseUnit, c.FreeOnIssueDate ?? 0m)), day);
+            .Select(c => new Rules.ComponentNeed(c.Symbol ?? "?", c.TotalInBaseUnit, c.FreeOnIssueDate)), day);
         if (result.Shortages.Count > 0)
         {
-            // Said before the save: the RW of the components could not issue them on that day.
+            // Said before the save, because MoznaZapisac stays true for such an order (S-6 of COD-5653).
             result.Refusals.Add($"Not enough free stock on {Rules.Day(day)} for the RW of the components.");
         }
 
@@ -202,6 +205,9 @@ public static class AssemblyRealization
 
         return result;
     }
+
+    /// <summary>A card whose kind cannot be read is checked like goods.</summary>
+    private static bool StockTracked(Asortyment product) => SdkMember.Read<bool?>(() => product.Rodzaj.StanyMagazynowe, null) != false;
 
     /// <summary>The warehouse of the kit and of the components, and the four dates, on the order's data.</summary>
     private static void Place(DokumentZPM header, Magazyn warehouse, DateTime day)
@@ -266,7 +272,7 @@ public static class AssemblyRealization
 
         // The order is the plan the RW and the PW must match: its stock-tracked components and its kit, in base units.
         var plannedIssue = components
-            .Where(c => SdkMember.Read<bool?>(() => c.AsortymentAktualny.Rodzaj.StanyMagazynowe, null) != false)
+            .Where(c => StockTracked(c.AsortymentAktualny))
             .Select(c => new Rules.Line(c.AsortymentAktualny.Symbol, Rules.TotalInBaseUnit(c.Ilosc, c.IloscWJednostceBazowej, c.IloscSumaryczna)))
             .ToList();
         var plannedReceipt = kitLine == null
