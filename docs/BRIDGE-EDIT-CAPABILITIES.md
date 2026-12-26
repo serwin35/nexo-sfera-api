@@ -126,6 +126,7 @@ number *contained* the one asked for (`FS 2024/07/7` could answer `FS 2024/07/77
 |---|---|---|
 | `POST /api/payments/cash/kp`, `cash/kw` | KP, KW | mixed |
 | `POST /api/payments/bank/bp`, `bank/bw` (optional settlements), `bank/{id}/settlements`, `settlements` | Bank operations, settlements, compensations | yes |
+| `POST /api/payments/bank/vat-transfers` | A transfer between a main bank account and its VAT account: two linked bank operations in one save, once per `externalReference`; dry run | yes |
 | `POST /api/ksef/generate/{documentId}`, `generate/batch`, `send/{electronicDocumentId}`, `send/batch` | e-invoices to KSeF | mixed |
 | `POST /api/ksef/status/check`, `status/check/batch`, `upo/download`, `receive`, `receive/{ksefNumber}` | KSeF status, UPO, receiving | mixed |
 | `POST /api/ksef/inbox/{id}/import`, `inbox/import-pending` | FZ/KFZ from received e-invoices | mixed |

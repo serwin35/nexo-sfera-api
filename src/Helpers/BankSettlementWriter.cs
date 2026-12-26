@@ -654,10 +654,7 @@ public static class BankSettlementWriter
     /// </summary>
     private static RachunekBankowy? ResolveAccount(Uchwyt sfera, CreatePaymentRequest request, List<string> errors)
     {
-        // The query shape Nexo uses itself (OperacjaBankowaBO.NewInitializing: Podmioty OfType<PodmiotMojaFirma>).
-        var companyIds = sfera.Podmioty().Dane.Wszystkie().OfType<PodmiotMojaFirma>().Select(p => p.Id).ToList();
-        var own = sfera.RachunkiBankowe().Dane.Wszystkie()
-            .Where(r => r.Wlasciciel != null && companyIds.Contains(r.Wlasciciel.Id));
+        var own = BankAccountReader.Own(sfera);
         RachunekBankowy? account;
         if (request.BankAccountId is int accountId)
         {

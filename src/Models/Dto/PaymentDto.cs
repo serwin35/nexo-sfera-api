@@ -52,6 +52,21 @@ public class PaymentDto
     public decimal? VatAmount { get; set; }
 
     /// <summary>
+    /// BP, BW: which side of a VAT transfer the operation is (<c>OperacjaBankowa.TypTransferuVAT</c>):
+    /// <c>main_account_side</c>, <c>vat_account_side</c> or <c>own_transfer</c>. It does not say the direction; that is the
+    /// type (BP or BW) of the operation. Absent for any other operation.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? VatTransferType { get; set; }
+
+    /// <summary>
+    /// BP, BW with <see cref="VatTransferType"/>: the bank operation on the other account. Absent when it is no longer in
+    /// Nexo.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? CounterpartOperationId { get; set; }
+
+    /// <summary>
     /// BP, BW: the part of the amount not settled yet (the operation's own <c>Rozrachunek.KwotaPozostala</c>; the whole
     /// amount when Nexo holds no settlement for it). After a dry run: what would stay unsettled.
     /// </summary>

@@ -76,6 +76,17 @@ public static class BankAccountReader
             .ToList();
     }
 
+    /// <summary>
+    /// The company's own bank accounts, those of <c>PodmiotMojaFirma</c>: the query shape Nexo uses itself
+    /// (<c>OperacjaBankowaBO.NewInitializing</c>).
+    /// </summary>
+    public static IQueryable<RachunekBankowy> Own(Uchwyt sfera)
+    {
+        var companyIds = sfera.Podmioty().Dane.Wszystkie().OfType<PodmiotMojaFirma>().Select(p => p.Id).ToList();
+        return sfera.RachunkiBankowe().Dane.Wszystkie()
+            .Where(r => r.Wlasciciel != null && companyIds.Contains(r.Wlasciciel.Id));
+    }
+
     /// <summary>Raw values of one bank account, read in SQL.</summary>
     private sealed class Row
     {

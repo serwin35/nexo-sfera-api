@@ -54,6 +54,7 @@ public sealed class ExceptionLeakGuardTests
         ("Helpers/ReceiptLinesWriter.cs", new[] { "ChangeCore", "Apply", "Apply" }),
         ("Helpers/RequestedPayment.cs", new[] { "Add" }),
         ("Helpers/VariantCreator.cs", new[] { "Create" }),
+        ("Helpers/VatTransferWriter.cs", new[] { "Create" }),
         ("Mcp/Tools/DocumentTools.cs", new[] { "AssignCustomer" }),
         ("Middleware/ErrorHandlingMiddleware.cs", new[] { "HandleExceptionAsync" }),
     };

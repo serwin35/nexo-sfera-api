@@ -773,7 +773,7 @@ public static class BankSettlementRules
         }
     }
 
-    private static void CheckReference(string? reference, List<string> errors)
+    internal static void CheckReference(string? reference, List<string> errors)
     {
         if (reference != null && (string.IsNullOrWhiteSpace(reference) || reference.Trim() != reference))
         {

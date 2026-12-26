@@ -163,6 +163,9 @@ on `RachunekBankowy`: `NumerRachunku`, `NazwaBanku`, `Glowny`.
 `OperacjaKasowa`: `Stanowisko`, `Podmiot` (`PodmiotHistoria`; set with `IOperacjaKasowa.UstawPodmiot(Podmiot)`), `Opis`,
 `Rodzaj`, `Osoba`. `OperacjaBankowa`: `Rachunek`, `Kontrahent`, `RodzajOperacji`, `DataEfektywna`, `KwotaVAT` (split
 payment only: `JestPodzielonaPlatnoscia()`, `RodzajOperacji.TypOperacjiBankowej` 6 or 7), `OperacjaBankowaNaKwoteVAT`.
+VAT transfer: `TypTransferuVAT` marks the side, not the direction (1 on the main account, 0 on the VAT account, both ways;
+the direction is `Wplyw`), `ElementTransferu.Centrum` = the other account, `IOperacjaBankowa.WypelnijNaPodstawie(element)`
+fills the other side. Setting `RodzajOperacji` clears `Centrum` and `TypCGFTransferu`, so set it first.
 Settling (SDK sample "Dodawanie dokumentów finansowych"): `bp.Rozrachunek.Rozlicz(naleznosc, kwota)` before `Zapisz()`;
 `IOperacjaKasowa/IOperacjaBankowa.Rozrachunek` is `IRozrachunek : IRozliczenie` (`Rozlicz(Rozrachunek, decimal)`,
 `Rozlicz(PozycjaHarmonogramuRozrachunku, decimal)`), `Rozrachunkowa` (whether the operation creates a settlement).

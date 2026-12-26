@@ -32,6 +32,10 @@ namespace NexoSferaApi.Helpers;
 /// <c>RozwiazanieWlasne</c> = 5), <c>NazwaKontrahentaZaimportowanego</c>, <c>NumerRachunkuKontrahenta</c> and
 /// <c>Status</c> (<c>StatusOperacjiBankowej.Uzgodniona</c> = 0).
 /// </para>
+/// <para>
+/// A transfer between a main account and its VAT account: <c>TypTransferuVAT</c> and the other side,
+/// the operation of the linked <c>ElementTransferu</c> (<see cref="Counterparts"/>).
+/// </para>
 /// <para>Read only. Must run on the SDK thread.</para>
 /// </remarks>
 public static class BankOperationReader
@@ -166,6 +170,7 @@ public static class BankOperationReader
             Status = o.Status,
             ImportedContractorName = o.NazwaKontrahentaZaimportowanego,
             CounterpartyAccountNumber = o.NumerRachunkuKontrahenta,
+            VatTransferType = o.TypTransferuVAT,
         });
 
     private static List<PaymentDto> Map(Uchwyt sfera, List<Row> rows)
@@ -173,6 +178,11 @@ public static class BankOperationReader
         var settled = rows.Count == 0
             ? new Dictionary<int, List<SettledDocumentDto>>()
             : Settled(sfera, rows.Select(r => r.Id).ToList());
+        var transfers = rows.Where(r => r.VatTransferType != null).Select(r => r.Id).ToList();
+        var operations = sfera.OperacjeBankowe().Dane.Wszystkie();
+        var counterparts = transfers.Count == 0
+            ? new Dictionary<int, Counterpart>()
+            : Counterparts(operations.Where(o => transfers.Contains(o.Id)), operations).ToDictionary(c => c.OperationId);
 
         return rows.Select(row => new PaymentDto
         {
@@ -195,6 +205,8 @@ public static class BankOperationReader
             UnsettledAmount = row.Unsettled ?? row.Amount,
             Source = SourceName(row.Source),
             Reconciled = row.Status == Reconciled,
+            VatTransferType = VatTransferRules.TransferTypeName(row.VatTransferType),
+            CounterpartOperationId = counterparts.TryGetValue(row.Id, out var counterpart) ? counterpart.Id : null,
             ImportedContractorName = string.IsNullOrEmpty(row.ImportedContractorName) ? null : row.ImportedContractorName,
             CounterpartyAccountNumber = string.IsNullOrEmpty(row.CounterpartyAccountNumber) ? null : row.CounterpartyAccountNumber,
             SettledDocuments = settled.TryGetValue(row.Id, out var documents) ? documents : new List<SettledDocumentDto>(),
@@ -214,6 +226,32 @@ public static class BankOperationReader
         5 => "custom",
         _ => source.ToString(System.Globalization.CultureInfo.InvariantCulture),
     };
+
+    /// <summary>
+    /// The other side of each transfer in <paramref name="sides"/>, at most one row per side: an incoming operation is
+    /// linked to an outgoing one (<c>ElementTransferu.PowiazaneWydanie</c>), an outgoing one to an incoming one
+    /// (<c>PowiazanePrzyjecie</c>), chosen by <c>Wplyw</c> as Nexo does (<c>OperacjaBankowaBO</c>). The other side is looked
+    /// up among the bank operations (<paramref name="all"/>), so one no longer in Nexo is left out, and so is a cash operation.
+    /// </summary>
+    /// <remarks>
+    /// Two branches instead of one conditional key: a key that can be null makes Entity Framework add "or both are null" to
+    /// the join, which SQL Server answers by comparing every pair.
+    /// </remarks>
+    public static IQueryable<Counterpart> Counterparts(IQueryable<OperacjaBankowa> sides, IQueryable<OperacjaBankowa> all)
+    {
+        var incoming = sides
+            .Where(o => o.Wplyw && o.ElementTransferu != null && o.ElementTransferu.PowiazaneWydanie != null)
+            .Select(o => new { o.Id, OtherId = o.ElementTransferu.PowiazaneWydanie.Przeplyw.Id });
+        var outgoing = sides
+            .Where(o => !o.Wplyw && o.ElementTransferu != null && o.ElementTransferu.PowiazanePrzyjecie != null)
+            .Select(o => new { o.Id, OtherId = o.ElementTransferu.PowiazanePrzyjecie.Przeplyw.Id });
+
+        return incoming.Concat(outgoing).Join(
+            all,
+            side => side.OtherId,
+            other => other.Id,
+            (side, other) => new Counterpart { OperationId = side.Id, Id = other.Id, Reference = other.TNR });
+    }
 
     /// <summary>What each operation settled, by operation id, oldest settlement first; read in one SQL query.</summary>
     private static Dictionary<int, List<SettledDocumentDto>> Settled(Uchwyt sfera, List<int> ids) =>
@@ -281,6 +319,17 @@ public static class BankOperationReader
         public byte Status { get; set; }
         public string? ImportedContractorName { get; set; }
         public string? CounterpartyAccountNumber { get; set; }
+        public byte? VatTransferType { get; set; }
+    }
+
+    /// <summary>The other side of a transfer: the bank operation <see cref="Id"/> linked to <see cref="OperationId"/>.</summary>
+    public sealed class Counterpart
+    {
+        public int OperationId { get; set; }
+        public int Id { get; set; }
+
+        /// <summary>Its <c>TNR</c>.</summary>
+        public string? Reference { get; set; }
     }
 
     /// <summary>One settlement of an operation, read in SQL.</summary>
