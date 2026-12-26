@@ -11,7 +11,8 @@ public class ApiResponse<T>
 
     /// <summary>
     /// A stable code of the refusal, for clients that act on it instead of the message. Only the endpoints that say so set
-    /// it (<c>POST /api/payments/bank/bp|bw</c>: <c>vat_amount_required</c>); absent everywhere else.
+    /// it (<c>POST /api/payments/bank/bp|bw</c>: <c>vat_amount_required</c>; every 400 of
+    /// <see cref="Helpers.VatTransferRules"/>); absent everywhere else.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Code { get; set; }

@@ -806,7 +806,9 @@ public class DocumentsController : ControllerBase
     /// Nexo refuses the payment or, on a BW, may make up the amount). <c>bankOperationSettlement</c> lists the endpoint
     /// that settles an existing bank operation, and <c>documentSettlement</c> the one that settles documents against each
     /// other (<c>documentSettlementKinds</c>);
-    /// a bridge without them has no such endpoint (404). <c>documentSettlementOptions</c> names its optional fields
+    /// a bridge without them has no such endpoint (404). <c>bankVatTransfers</c> lists the endpoints that write transfers
+    /// between a main bank account and its VAT account and read the VAT account; a bridge without the entry has neither
+    /// (<c>GET vat-account</c> then answers 400). <c>documentSettlementOptions</c> names its optional fields
     /// (<c>receivables</c>, <c>payables</c>: one compensation of several documents; a bridge without them takes one pair
     /// only and refuses the request without <c>documentId</c>). <c>documentPaymentTerms</c> lists the document symbols
     /// <c>PUT {id}/payment-terms</c> changes to a deferred payment; a bridge without the entry has no such endpoint.
@@ -869,6 +871,7 @@ public class DocumentsController : ControllerBase
             BankSettlement = BankSettlementRules.SupportedEndpoints,
             BankSettlementOptions = BankSettlementRules.SupportedOptions,
             BankOperationSettlement = BankSettlementRules.OperationSettlementEndpoints,
+            BankVatTransfers = VatTransferRules.SupportedEndpoints,
             DocumentSettlement = BankSettlementRules.DocumentSettlementEndpoints,
             DocumentSettlementKinds = BankSettlementRules.DocumentSettlementKinds,
             DocumentSettlementOptions = BankSettlementRules.DocumentSettlementOptions,

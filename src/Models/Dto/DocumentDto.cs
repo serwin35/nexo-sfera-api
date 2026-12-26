@@ -583,6 +583,12 @@ public class DocumentCapabilitiesDto
     public IReadOnlyList<string> BankOperationSettlement { get; set; } = Array.Empty<string>();
 
     /// <summary>
+    /// The endpoints, as paths, that write transfers between a main bank account and its VAT account and read the VAT
+    /// account: <c>/api/payments/bank/vat-transfers</c>, <c>/api/payments/bank/vat-account</c>.
+    /// </summary>
+    public IReadOnlyList<string> BankVatTransfers { get; set; } = Array.Empty<string>();
+
+    /// <summary>
     /// The endpoint that settles two documents against each other, <c>/api/payments/settlements</c>, and the pairs it
     /// takes in <see cref="DocumentSettlementKinds"/>.
     /// </summary>

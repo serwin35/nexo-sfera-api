@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using NexoSferaApi.Filters;
 using NexoSferaApi.Models.Dto;
 using NexoSferaApi.Models.Requests;
 using NexoSferaApi.Models.Responses;
@@ -351,7 +352,8 @@ public class PaymentsController : ControllerBase
     /// that carries it (<c>TNR</c>). <c>amount</c>: the operation's amount, exactly. <c>unsettledOnly</c>: only operations
     /// with something left to settle (<c>unsettledAmount</c> &gt; 0). Each operation lists what it settled
     /// (<c>settledDocuments</c>) and what is left (<c>unsettledAmount</c>); one from a statement also the contractor's name
-    /// and account number as the bank sent them.
+    /// and account number as the bank sent them; a side of a VAT transfer <c>vatTransferType</c> and
+    /// <c>counterpartOperationId</c>, the operation on the other account.
     /// </remarks>
     [HttpGet("bank")]
     public async Task<ActionResult<PagedResponse<PaymentDto>>> GetBankOperations(
@@ -493,26 +495,8 @@ public class PaymentsController : ControllerBase
                 return StatusCode(500, ApiResponse<PaymentDto>.Error($"Error creating bank operation {tag}"));
             }
 
-            if (outcome.Conflict)
-            {
-                return Conflict(new ApiResponse<PaymentDto>
-                {
-                    Success = false,
-                    Data = dto,
-                    Message = outcome.Message,
-                    Errors = new List<string>
-                    {
-                        $"externalReference: already on bank operation {string.Join(", ", outcome.ExistingOperationIds)}.",
-                    },
-                });
-            }
-
-            if (!outcome.Success)
-            {
-                var refused = ApiResponse<PaymentDto>.Error(outcome.Message, outcome.Errors);
-                refused.Code = outcome.Code;
-                return BadRequest(refused);
-            }
+            if (outcome.Conflict) return ReferenceTaken(dto, outcome.Message, outcome.ExistingOperationIds);
+            if (!outcome.Success) return Refused<PaymentDto>(outcome.Code, outcome.Message, outcome.Errors);
 
             if (outcome.DryRun)
             {
@@ -543,6 +527,150 @@ public class PaymentsController : ControllerBase
             _logger.LogError(ex, "Error creating bank operation {Tag}", tag);
             return StatusCode(500, ApiResponse<PaymentDto>.Error($"Error creating bank operation {tag}"));
         }
+    }
+
+    /// <summary>
+    /// Transfer money between a main bank account and its VAT account (both sides in one save)
+    /// </summary>
+    /// <remarks>
+    /// <c>direction</c>: <c>to_vat</c> or <c>from_vat</c>; <c>amount</c>, <c>paymentDate</c>, <c>bankAccountId</c> (the main
+    /// account; Nexo knows its VAT account) and <c>externalReference</c> are required, <c>title</c> and <c>dryRun</c>
+    /// optional. Two linked bank operations are created, or none; the reference is on the one of the main account
+    /// (<c>TNR</c>). 201: both ids, both operations read back from Nexo, and its warnings, for example that the VAT
+    /// account's balance goes below zero. 200: dry run. 400: refused with a <c>code</c>, nothing saved:
+    /// <c>invalid_request</c>, <c>bank_account_not_found</c>, <c>bank_account_unusable</c>, <c>vat_account_missing</c>,
+    /// <c>vat_transfers_created_by_nexo</c> (the company's parameter makes Nexo add these transfers itself; also in a dry
+    /// run) or <c>refused_by_nexo</c>. 409: <c>externalReference</c> is already in Nexo, with the existing pair in
+    /// <c>data</c>.
+    /// </remarks>
+    [HttpPost("bank/vat-transfers")]
+    [CodesInvalidRequest(VatTransferRules.InvalidRequest)]
+    [ProducesResponseType(typeof(ApiResponse<VatTransferDto>), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ApiResponse<VatTransferDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<VatTransferDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<VatTransferDto>), StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<ApiResponse<VatTransferDto>>> CreateVatTransfer([FromBody] CreateVatTransferRequest request)
+    {
+        var invalid = VatTransferRules.CheckRequest(request);
+        if (invalid.Count > 0)
+        {
+            return Refused<VatTransferDto>(VatTransferRules.InvalidRequest, "Invalid VAT transfer; nothing was saved", invalid);
+        }
+
+        try
+        {
+            var (outcome, dto) = await _sferaService.ExecuteWithLockAsync<(VatTransferWriter.Outcome? Outcome, VatTransferDto? Dto)>(() =>
+            {
+                var sfera = _sferaService.GetSfera();
+                var created = VatTransferWriter.Create(sfera, request, _logger);
+                return (created, ReadVatTransfer(sfera, created));
+            });
+
+            if (outcome == null) return StatusCode(500, ApiResponse<VatTransferDto>.Error("Error creating VAT transfer"));
+            if (outcome.Conflict) return ReferenceTaken(dto, outcome.Message, outcome.ExistingOperationIds);
+            if (outcome.Code != null) return Refused<VatTransferDto>(outcome.Code, outcome.Message, outcome.Errors);
+            if (outcome.DryRun) return Ok(ApiResponse<VatTransferDto>.Ok(outcome.Preview!, outcome.Message));
+
+            var message = dto!.Operation != null && dto.VatOperation != null
+                ? outcome.Message
+                : $"{outcome.Message}; reading it back failed, see GET /api/payments/bank/{outcome.OperationId} and " +
+                  $"/api/payments/bank/{outcome.VatOperationId}";
+            return CreatedAtAction(nameof(GetBankOperation), new { id = outcome.OperationId },
+                ApiResponse<VatTransferDto>.Ok(dto, message));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error creating VAT transfer");
+            return StatusCode(500, ApiResponse<VatTransferDto>.Error("Error creating VAT transfer"));
+        }
+    }
+
+    /// <summary>
+    /// Get the VAT account of a main bank account: balance, operations from a date on, Nexo's VAT transfer parameter
+    /// </summary>
+    /// <remarks>
+    /// <c>bankAccountId</c>: the main account; <c>dateFrom</c>: the first day of the list; both required.
+    /// <c>automaticVatTransfers</c> is the company's parameter, read from the database on every request: <c>off</c>,
+    /// <c>on</c> or <c>ask</c>. <c>balanceBefore</c> is the balance before <c>dateFrom</c>, <c>balance</c> that of all
+    /// operations; both count reconciled operations only, by <c>Data</c>, as Nexo does. <c>operations</c> are all of them
+    /// from <c>dateFrom</c> on, not paged; <c>counterpartOperationId</c> is null when the other side is no longer in Nexo.
+    /// 400 with a <c>code</c>: <c>invalid_request</c>, <c>bank_account_not_found</c>, <c>bank_account_unusable</c> (the
+    /// account is a VAT account itself) or <c>vat_account_missing</c>.
+    /// </remarks>
+    [HttpGet("bank/vat-account")]
+    [CodesInvalidRequest(VatTransferRules.InvalidRequest)]
+    [ProducesResponseType(typeof(ApiResponse<VatAccountDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<VatAccountDto>), StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<ApiResponse<VatAccountDto>>> GetVatAccount(
+        [FromQuery] int? bankAccountId, [FromQuery] DateTime? dateFrom)
+    {
+        var invalid = VatTransferRules.CheckQuery(bankAccountId, dateFrom);
+        if (invalid.Count > 0) return Refused<VatAccountDto>(VatTransferRules.InvalidRequest, "Invalid query", invalid);
+
+        try
+        {
+            var (refusal, dto) = await _sferaService.ExecuteWithLockAsync<(VatTransferRules.Refusal? Refusal, VatAccountDto? Dto)>(() =>
+            {
+                var sfera = _sferaService.GetSfera();
+                var account = VatAccountReader.FindAccount(sfera, bankAccountId!.Value);
+                return VatTransferRules.CheckAccount(bankAccountId.Value, account, toWrite: false) is { } refused
+                    ? (refused, null)
+                    : (null, VatAccountReader.Read(sfera, account!, dateFrom!.Value));
+            });
+
+            if (refusal != null) return Refused<VatAccountDto>(refusal.Code, "The VAT account cannot be read", new List<string> { refusal.Error });
+            if (dto == null) return StatusCode(500, ApiResponse<VatAccountDto>.Error("Error retrieving VAT account"));
+            return Ok(ApiResponse<VatAccountDto>.Ok(dto));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error getting the VAT account of bank account {Id}", bankAccountId);
+            return StatusCode(500, ApiResponse<VatAccountDto>.Error("Error retrieving VAT account"));
+        }
+    }
+
+    /// <summary>
+    /// The pair a VAT transfer saved, or the one that already carries the reference, read from Nexo; null for a dry run or a
+    /// refusal. A failed read-back of a saved transfer leaves the operations out and is logged: reported as a failure, it
+    /// would make a client move the money twice. A failed read of the existing pair throws (500): nothing was saved, and a
+    /// pair without its other side would say that side was deleted.
+    /// </summary>
+    private VatTransferDto? ReadVatTransfer(InsERT.Moria.Sfera.Uchwyt sfera, VatTransferWriter.Outcome outcome)
+    {
+        var id = outcome.OperationId ?? (outcome.Conflict ? outcome.ExistingOperationIds[0] : (int?)null);
+        if (id == null) return null;
+
+        var pair = new VatTransferDto { OperationId = id, VatOperationId = outcome.VatOperationId, NexoMessages = outcome.NexoMessages };
+        try
+        {
+            pair.Operation = BankOperationReader.Get(sfera, id.Value);
+            pair.VatOperationId ??= pair.Operation?.CounterpartOperationId;
+            if (pair.VatOperationId is int otherId) pair.VatOperation = BankOperationReader.Get(sfera, otherId);
+        }
+        catch (Exception ex) when (!outcome.Conflict)
+        {
+            _logger.LogError(ex, "Could not read back the VAT transfer of bank operation {Id}", id);
+        }
+
+        return pair;
+    }
+
+    /// <summary>409: the reference of the request is already on bank operations; <paramref name="existing"/> is what Nexo holds.</summary>
+    private ConflictObjectResult ReferenceTaken<T>(T? existing, string message, IReadOnlyList<int> operationIds) =>
+        Conflict(new ApiResponse<T>
+        {
+            Success = false,
+            Data = existing,
+            Message = message,
+            Errors = new List<string> { $"externalReference: already on bank operation {string.Join(", ", operationIds)}." },
+        });
+
+    /// <summary>400 with the refusal's stable <paramref name="code"/>, absent when there is none.</summary>
+    private BadRequestObjectResult Refused<T>(string? code, string message, List<string> errors)
+    {
+        var refused = ApiResponse<T>.Error(message, errors);
+        refused.Code = code;
+        return BadRequest(refused);
     }
 
     /// <summary>

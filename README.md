@@ -1896,6 +1896,108 @@ curl -X POST http://localhost:5000/api/payments/bank/bp \
   `importedContractorName` i `counterpartyAccountNumber` (dane kontrahenta z wyciągu). Filtry: `amount` (dokładna
   kwota) i `unsettledOnly=true`.
 
+### Transfer między rachunkiem głównym a rachunkiem VAT
+
+`POST /api/payments/bank/vat-transfers` przesuwa kwotę między rachunkiem głównym a jego rachunkiem VAT. Powstają dwie
+powiązane operacje bankowe, po jednej na każdym rachunku, w jednym `Zapisz()`: obie albo żadna.
+
+```bash
+curl -X POST http://localhost:5000/api/payments/bank/vat-transfers \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer your-api-key" \
+  -d '{
+    "direction": "to_vat",
+    "amount": 230.00,
+    "paymentDate": "2024-05-14",
+    "bankAccountId": 100003,
+    "title": "Przekazanie własne",
+    "externalReference": "WF-VAT-2024-0007",
+    "dryRun": true
+  }'
+```
+
+- `direction`: `to_vat` (z rachunku głównego na VAT) albo `from_vat` (z VAT na główny).
+- `bankAccountId` to rachunek główny. Rachunek VAT wynika z niego (`RachunekBankowy.RachunekBankowyVAT`).
+- Wymagane są wszystkie pola oprócz `title` (niepusty, do 500 znaków) i `dryRun`. `amount` jest większe od 0 i ma najwyżej 2
+  miejsca po przecinku. Pole spoza listy → `400` z jego nazwą.
+- `externalReference` (do 100 znaków) trafia do `OperacjaBankowa.TNR` operacji na rachunku głównym. Ponowne żądanie z tą
+  samą referencją → `409` z istniejącą parą w `data`, nic nie jest zapisane. Referencja jest sprawdzana jako pierwsza,
+  więc powtórka dostaje `409` także wtedy, gdy parametr nexo zmienił się w międzyczasie.
+- `201`: `operationId` (rachunek główny), `vatOperationId` (rachunek VAT), `operation` i `vatOperation` odczytane z nexo
+  po zapisie oraz `nexoMessages`. Gdy sam odczyt po zapisie się nie uda, `operation` albo `vatOperation` jest puste, a
+  transfer i tak jest zapisany, co mówi `message`.
+- Ostrzeżenie o ujemnym saldzie rachunku VAT jest w `nexoMessages` tylko w `201`: nexo liczy saldo dopiero w trakcie
+  zapisu, więc `dryRun` go nie pokaże.
+- `dryRun: true` → `200`: wszystkie sprawdzenia i obie operacje w pamięci (`operation`, `vatOperation` bez ID); nic nie
+  jest zapisane. Kontrole, które nexo robi dopiero w `Zapisz()`, mogą odrzucić prawdziwy zapis.
+- `500` oznacza nieznany wynik: powtórz żądanie z tą samą referencją. Przy `409` porównaj `data` ze swoim transferem.
+  Referencję może mieć też inna operacja, np. BP, a drugą stronę mógł ktoś usunąć; `vatOperationId` jest wtedy puste.
+- **Usunięcie strony głównej zwalnia referencję.** Gdy ktoś w Subiekcie usunie operację na rachunku głównym, a operację na
+  rachunku VAT zostawi, powtórka z tą samą referencją dostaje `201` i tworzy nową parę, a pozostawiona operacja dalej
+  liczy się do salda VAT. Przed powtórką sprawdź w `vat-account`, czy nie ma operacji z pustym `counterpartOperationId`.
+  Subiekt pyta przy usuwaniu, czy usunąć też powiązane operacje transferu, a domyślna odpowiedź to „NIE”. „TAK” usuwa
+  obie strony (sprawdzone przy usuwaniu od strony VAT).
+- Okna „Wpłata” i „Wypłata” w Subiekcie nie mają rachunku VAT na liście, więc transferu `to_vat` nie da się w nich wpisać.
+  Ręcznie działa kierunek `from_vat`: „Operacje na rachunku VAT” → „Transfer VAT -> RR”. `vat-account` pokazuje taki
+  transfer z pustym `pairReference`.
+
+Odmowa to zawsze `400` z polem `code`, a nic nie jest zapisane. Klient sprawdza `code`, nie treść komunikatu:
+
+| `code` | Kiedy | `vat-transfers` | `vat-account` |
+|---|---|---|---|
+| `invalid_request` | brak pola, zły typ albo wartość, pole spoza listy; pola wymienia `errors` | tak | tak |
+| `bank_account_not_found` | firma nie ma rachunku o tym ID | tak | tak |
+| `bank_account_unusable` | `bankAccountId` sam jest rachunkiem VAT | tak | tak |
+| `bank_account_unusable` | rachunek główny albo VAT jest nieaktywny lub przyjmuje operacje tylko z wyciągu | tak | nie |
+| `vat_account_missing` | rachunek nie ma w nexo rachunku VAT | tak | tak |
+| `vat_transfers_created_by_nexo` | parametr nexo ma wartość inną niż „nie twórz” (`on` albo `ask`), także w `dryRun` | tak | nie |
+| `refused_by_nexo` | nexo odrzuciło operację; powody są w `errors` | tak | nie |
+
+Parametr to `TworzOperacjeBankowaNaWartoscVATDlaPP` w parametrach bankowości: czy nexo tworzy operacje bankowe na kwotę VAT
+podzielonej płatności. Przy `on` nexo samo dopisuje transfery do podzielonej płatności, więc transfer
+z mostu byłby drugi. „Pytaj” działa przez most jak `on`, bo nie ma kogo zapytać. Most czyta parametr z bazy przy każdym
+żądaniu, a samo nexo trzyma go w pamięci do 5 minut: BP albo BW z `vatAmount` zapisane tuż po wyłączeniu parametru może
+jeszcze dostać transfery od nexo, choć `vat-account` podaje już `off`. Po wyłączeniu odczekaj ponad 5 minut, zanim
+zapiszesz podzieloną płatność.
+
+### Rachunek VAT: saldo i operacje
+
+`GET /api/payments/bank/vat-account?bankAccountId=100003&dateFrom=2024-05-01` zwraca rachunek VAT podanego rachunku
+głównego. Oba parametry są wymagane. W `data`:
+
+```json
+{
+  "bankAccountId": 100003,
+  "vatAccountId": 100004,
+  "vatAccountName": "Rachunek VAT",
+  "vatAccountNumber": "…",
+  "automaticVatTransfers": "off",
+  "dateFrom": "2024-05-01T00:00:00",
+  "balanceBefore": 1000.00,
+  "balance": 1230.00,
+  "operations": [
+    { "id": 4413, "date": "2024-05-14T00:00:00", "amount": 230.00, "direction": "to_vat",
+      "vatTransferType": "vat_account_side", "counterpartOperationId": 4412, "pairReference": "WF-VAT-2024-0007",
+      "reconciled": true }
+  ]
+}
+```
+
+- `automaticVatTransfers`: parametr opisany wyżej, `off`, `on` albo `ask`, czytany z bazy przy każdym żądaniu.
+- `balanceBefore` to saldo sprzed `dateFrom`, `balance` to saldo wszystkich operacji, także z datą w przyszłości. Oba
+  liczą się tak jak w nexo: według `Data` i bez operacji nieuzgodnionych (`reconciled: false`). nexo nie zna salda
+  początkowego rachunku.
+- `operations` to wszystkie operacje od `dateFrom`, od najstarszej, bez stronicowania.
+- `counterpartOperationId` to druga strona transferu na rachunku głównym. Jest puste, gdy tej operacji już nie ma w nexo
+  albo operacja nie jest transferem. `pairReference` to `externalReference` drugiej strony.
+- `vatTransferType` mówi, na którym rachunku stoi operacja, a nie w którą stronę poszły pieniądze: `main_account_side`
+  (rachunek główny) albo `vat_account_side` (rachunek VAT), w obu kierunkach tak samo (`TypTransferuVAT`). `own_transfer`
+  to przekazanie własne między dwoma rachunkami głównymi; jego transfery VAT są osobnymi operacjami. Kierunek podaje
+  `direction`, a w `GET /api/payments/bank` typ `BP`/`BW`.
+- `GET /api/payments/bank` i `/bank/{id}` też podają `vatTransferType` i `counterpartOperationId`. Operacja, która nie
+  jest transferem VAT, nie ma tych pól.
+- Klient sprawdza `GET /api/documents/capabilities` → `bankVatTransfers` (lista obu adresów); starszy most go nie ma.
+
 ### Rozliczenie istniejącej operacji bankowej (np. z zaimportowanego wyciągu)
 
 `POST /api/payments/bank/{id}/settlements` rozlicza operację, która już jest w nexo, dokumentami z `settlements`. Można

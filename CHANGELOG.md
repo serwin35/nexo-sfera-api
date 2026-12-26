@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-26) - transfers between a main bank account and its VAT account (COD-6291)
+- `POST /api/payments/bank/vat-transfers`: moves an amount between a main account and the VAT account Nexo links to it
+  (`direction`: `to_vat`, `from_vat`). Two linked bank operations in one `Zapisz()`, both or neither; 201 has both ids and
+  Nexo's messages. `externalReference` is required and goes to `TNR` of the operation on the main account; sent again it
+  is a 409 with the existing pair. `dryRun` builds both in memory and saves nothing.
+- Every 400 has a `code`: `invalid_request`, `bank_account_not_found`, `bank_account_unusable`, `vat_account_missing`,
+  `vat_transfers_created_by_nexo` or `refused_by_nexo`. The fifth one, also in a dry run: the company's parameter
+  `TworzOperacjeBankowaNaWartoscVATDlaPP` is anything but "no", "ask" included, so Nexo adds the transfers of split
+  payments itself.
+- The warning that the VAT account's balance goes below zero comes only with a save, Nexo adds it while saving.
+- `GET /api/payments/bank/vat-account?bankAccountId=&dateFrom=`: the parameter (`off`, `on`, `ask`), the balance before
+  `dateFrom` and in total, and every operation from that day on, not paged, with its direction, the operation on the other
+  account (null when it is no longer in Nexo) and the reference of the pair. The balance is Nexo's own sum: reconciled
+  operations, by `Data`.
+- `GET /api/payments/bank` and `/bank/{id}`: `vatTransferType` and `counterpartOperationId` on a side of a VAT transfer,
+  absent on every other operation. The type names the side (`main_account_side`, `vat_account_side`), not the direction.
+- The bridge reads the parameter from the database each time; Nexo itself may use the former value for up to 5 minutes. In
+  the trial a split payment saved 2 seconds after switching it off still got Nexo's transfers, one saved after 6 minutes
+  did not.
+- Deleting the main side of a transfer in Subiekt frees its reference: a repeated request is then a 201 with a new pair,
+  while the operation left on the VAT account still counts in the balance. Look for an operation without
+  `counterpartOperationId` in `vat-account` first.
+- Tried on an empty test company, Nexo 63.0.0.9652 (COD-6306).
+- `GET /api/documents/capabilities` → `bankVatTransfers` lists both paths. BP and BW are unchanged.
+
 ### Fixed (2026-12-25) - free stock is read before the lines of a new document
 - `POST /api/assembly/production`, `POST /api/assembly/realize` and `POST /api/documents/shop-sale` read the free stock
   (`IMagazynier.IloscWolna`) after the lines went in. Nexo disposes their stock while the document is still unsaved, so the
