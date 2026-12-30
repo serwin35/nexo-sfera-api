@@ -25,6 +25,8 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/NexoSferaApi.csproj" />
+    <!-- The requests of the clients, one copy for both test projects (ClientPayloadContractTests). -->
+    <Compile Include="../NexoSferaApi.PortableTests/ClientPayloads.cs" Link="Linked/ClientPayloads.cs" />
   </ItemGroup>
 
   <ItemGroup>

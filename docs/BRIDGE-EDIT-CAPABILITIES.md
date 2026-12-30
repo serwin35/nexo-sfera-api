@@ -76,7 +76,7 @@ number *contained* the one asked for (`FS 2024/07/7` could answer `FS 2024/07/77
 
 | Method and route | What it writes | Typed | Dry run |
 |---|---|---|---|
-| `POST wz`, `pz`, `rw`, `pw`, `mm`, `rw/from-order` | New WZ, PZ, RW, PW, MM, RW realizing a ZK | mixed | no |
+| `POST wz`, `pz`, `rw`, `pw`, `mm`, `rw/from-order` | New WZ, PZ, RW, PW, MM, RW realizing a ZK. An unknown warehouse or contractor, a line Nexo does not take and a field the endpoint does not write refuse the document | mixed | no |
 | `PATCH {id}` | See 2.4. Opens the document through the manager of its kind (`PrzyjeciaZewnetrzne().Znajdz` …); it used to call `manager.Edytuj`, which no manager has | yes | yes |
 | `POST {id}/receipt-date` | PZ header date back to the day its stock entered (only within the number's month) | yes | yes |
 | `POST {id}/line-product` | Move one PZ line to another card | yes | yes |
@@ -113,9 +113,9 @@ number *contained* the one asked for (`FS 2024/07/7` could answer `FS 2024/07/77
 
 | Method and route | What it writes | Typed |
 |---|---|---|
-| `POST /api/customer-orders`, `PUT {id}` (header only: deadline, external and reference number, title, notes, status, delivery method), `DELETE {id}` (`Usun()`, ignores prepayments), `POST {id}/close` | ZK | mixed |
-| `POST /api/orders/supplier`, `POST /api/orders/offers` | ZD, commercial offer | dynamic |
-| `POST /api/offers`, `POST {id}/accept`, `POST {id}/close` | Offers (OE) | dynamic |
+| `POST /api/customer-orders`, `PUT {id}` (header only: deadline, external and reference number, title, notes, status, delivery method), `DELETE {id}` (`Usun()`, ignores prepayments). `POST {id}/close` always answers 400: it saved the order unchanged | ZK | mixed |
+| `POST /api/orders/supplier`, `POST /api/orders/offers` | ZD, commercial offer. An unknown contractor, warehouse or product and a field they do not write refuse the request (400) | mixed |
+| `POST /api/offers`, `POST {id}/accept`, `POST {id}/close` | Offers (OE); creating one refuses as above | mixed |
 | `POST /api/assembly/assemble` (alias `montaz`), `disassemble` (alias `demontaz`), `from-order-line`, `realize`, `DELETE {id}` | ZPM/ZPR | mixed |
 | `POST /api/assembly/production` | ZPM with its RW and PW, components of the card or of the request, once per `referenceKey`; dry run by default | yes |
 | `POST /api/inventory/lot-swap`, `lot-swap/returned-reissue`, `cost-correction` | Delivery swaps and KK, behind `Inventory:LotSwapEnabled`; only for a key of the whole company (403 otherwise, dry run included) | yes |
@@ -124,7 +124,7 @@ number *contained* the one asked for (`FS 2024/07/7` could answer `FS 2024/07/77
 
 | Method and route | What it writes | Typed |
 |---|---|---|
-| `POST /api/payments/cash/kp`, `cash/kw` | KP, KW | mixed |
+| `POST /api/payments/cash/kp`, `cash/kw` | Nothing: always 400, the write never put the amount on the cash operation | - |
 | `POST /api/payments/bank/bp`, `bank/bw` (optional settlements), `bank/{id}/settlements`, `settlements` | Bank operations, settlements, compensations | yes |
 | `POST /api/payments/bank/vat-transfers` | A transfer between a main bank account and its VAT account: two linked bank operations in one save, once per `externalReference`; dry run | yes |
 | `POST /api/ksef/generate/{documentId}`, `generate/batch`, `send/{electronicDocumentId}`, `send/batch` | e-invoices to KSeF | mixed |

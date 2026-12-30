@@ -1,9 +1,12 @@
 using System.ComponentModel;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using InsERT.Moria.Dokumenty.Logistyka;
 using InsERT.Moria.ModelDanych;
 using InsERT.Mox.ObiektyBiznesowe;
 using ModelContextProtocol.Server;
 using NexoSferaApi.Helpers;
+using NexoSferaApi.Models.Requests;
 using NexoSferaApi.Services;
 
 namespace NexoSferaApi.Mcp.Tools;
@@ -193,14 +196,15 @@ public class DocumentTools(ISferaService sferaService, ILogger<DocumentTools> lo
         }
     }
 
-    [McpServerTool, Description("Create a sales invoice (Faktura Sprzedazy - FS). Items format: [{\"productSymbol\":\"ABC\",\"quantity\":10,\"priceNet\":100.00}]")]
+    [McpServerTool, Description("Create a sales invoice (Faktura Sprzedazy - FS). Items format: [{\"productSymbol\":\"ABC\",\"quantity\":10,\"priceNet\":100.00}]. All or nothing: an unknown product, another item field or an unknown payment method refuses the invoice and nothing is saved.")]
     public async Task<string> CreateSalesInvoice(
         [Description("Customer ID")] int? customerId = null,
         [Description("Customer NIP (tax number) - used to find customer")] string? customerNip = null,
         [Description("Invoice items as JSON array: [{\"productSymbol\":\"...\",\"quantity\":1,\"priceNet\":100}]")] string items = "[]",
-        [Description("Payment method name (e.g. 'przelew', 'gotówka')")] string? paymentMethod = null,
+        [Description("Exact name of the payment form in Nexo, letter case ignored (e.g. 'Przelew', 'Gotówka')")] string? paymentMethod = null,
         [Description("Notes/remarks for the invoice")] string? notes = null)
     {
+        const string notCreated = "Sales invoice not created; nothing was saved";
         if (customerId == null && string.IsNullOrEmpty(customerNip))
             return McpToolHelper.Error("Provide either customerId or customerNip");
 
@@ -221,16 +225,27 @@ public class DocumentTools(ISferaService sferaService, ILogger<DocumentTools> lo
             return ServerError.Mcp(httpContextAccessor, logger, ex, "Invalid items JSON format");
         }
 
+        var requested = Requested(parsedItems!);
+        var invalid = DocumentLineProducts.CheckRequest(requested, nameof(CreateSalesInvoice));
+        if (invalid.Count > 0) return McpToolHelper.Error(notCreated, string.Join(" ", invalid));
+
         try
         {
             return await sferaService.ExecuteWithLockAsync(() =>
             {
                 var customer = ResolveCustomer(customerId, customerNip, out var customerError);
-                if (customer == null) return McpToolHelper.Error("Sales invoice not created; nothing was saved", customerError);
+                if (customer == null) return McpToolHelper.Error(notCreated, customerError);
 
                 var dokumentySprzedazy = sferaService.GetManager("DokumentySprzedazy");
                 if (dokumentySprzedazy == null)
                     return McpToolHelper.Error("DokumentySprzedazy manager unavailable");
+
+                var (payment, paymentRefusal) = ResolvePayment(paymentMethod);
+                if (paymentRefusal != null) return McpToolHelper.Error(notCreated, paymentRefusal);
+
+                var unresolved = new List<string>();
+                var lines = DocumentLineProducts.Resolve(sferaService.GetSfera(), requested, unresolved);
+                if (lines == null) return McpToolHelper.Error(notCreated, string.Join(" ", unresolved));
 
                 using var faktura = dokumentySprzedazy.UtworzFaktureSprzedazy();
                 dynamic dane = faktura.Dane;
@@ -240,20 +255,11 @@ public class DocumentTools(ISferaService sferaService, ILogger<DocumentTools> lo
                 if (buyerRefused != null) return McpToolHelper.Error("Sales invoice not created", buyerRefused);
 
                 // Set notes
-                if (!string.IsNullOrEmpty(notes))
-                {
-                    try { dane.Uwagi = notes; } catch { }
-                }
+                if (!string.IsNullOrEmpty(notes)) dane.Uwagi = notes;
 
-                // Set payment method
-                if (!string.IsNullOrEmpty(paymentMethod))
-                    SetPaymentMethod(dane, paymentMethod);
-
-                // Add items
-                AddItems(faktura, parsedItems!);
-
-                // Recalculate
-                try { faktura.Przelicz(); } catch { }
+                // The lines with their prices, then the payment; anything Nexo does not take: nothing is saved
+                var refused = Fill((object)faktura, lines, payment);
+                if (refused.Count > 0) return McpToolHelper.Error(notCreated, string.Join(" ", refused));
 
                 // Save; a save that throws stays in the log (see SaveFailed)
                 bool saved;
@@ -292,11 +298,12 @@ public class DocumentTools(ISferaService sferaService, ILogger<DocumentTools> lo
         }
     }
 
-    [McpServerTool, Description("Create a receipt (Paragon - PA). Items format: [{\"productSymbol\":\"ABC\",\"quantity\":1,\"priceNet\":100}]")]
+    [McpServerTool, Description("Create a receipt (Paragon - PA). Items format: [{\"productSymbol\":\"ABC\",\"quantity\":1,\"priceNet\":100}]. All or nothing: an unknown product, another item field or an unknown payment method refuses the receipt and nothing is saved.")]
     public async Task<string> CreateReceipt(
         [Description("Receipt items as JSON array: [{\"productSymbol\":\"...\",\"quantity\":1,\"priceNet\":100}]")] string items = "[]",
-        [Description("Payment method name (e.g. 'gotówka', 'karta')")] string? paymentMethod = null)
+        [Description("Exact name of the payment form in Nexo, letter case ignored (e.g. 'Gotówka', 'Karta')")] string? paymentMethod = null)
     {
+        const string notCreated = "Receipt not created; nothing was saved";
         List<ItemInput>? parsedItems;
         try
         {
@@ -314,6 +321,10 @@ public class DocumentTools(ISferaService sferaService, ILogger<DocumentTools> lo
             return ServerError.Mcp(httpContextAccessor, logger, ex, "Invalid items JSON format");
         }
 
+        var requested = Requested(parsedItems!);
+        var invalid = DocumentLineProducts.CheckRequest(requested, nameof(CreateReceipt));
+        if (invalid.Count > 0) return McpToolHelper.Error(notCreated, string.Join(" ", invalid));
+
         try
         {
             return await sferaService.ExecuteWithLockAsync(() =>
@@ -322,15 +333,19 @@ public class DocumentTools(ISferaService sferaService, ILogger<DocumentTools> lo
                 if (dokumentySprzedazy == null)
                     return McpToolHelper.Error("DokumentySprzedazy manager unavailable");
 
+                var (payment, paymentRefusal) = ResolvePayment(paymentMethod);
+                if (paymentRefusal != null) return McpToolHelper.Error(notCreated, paymentRefusal);
+
+                var unresolved = new List<string>();
+                var lines = DocumentLineProducts.Resolve(sferaService.GetSfera(), requested, unresolved);
+                if (lines == null) return McpToolHelper.Error(notCreated, string.Join(" ", unresolved));
+
                 using dynamic paragon = dokumentySprzedazy.UtworzParagon();
                 dynamic dane = paragon.Dane;
 
-                if (!string.IsNullOrEmpty(paymentMethod))
-                    SetPaymentMethod(dane, paymentMethod);
-
-                AddItems(paragon, parsedItems!);
-
-                try { paragon.Przelicz(); } catch { }
+                // The lines with their prices, then the payment; anything Nexo does not take: nothing is saved
+                var refused = Fill((object)paragon, lines, payment);
+                if (refused.Count > 0) return McpToolHelper.Error(notCreated, string.Join(" ", refused));
 
                 bool saved;
                 try
@@ -365,13 +380,14 @@ public class DocumentTools(ISferaService sferaService, ILogger<DocumentTools> lo
         }
     }
 
-    [McpServerTool, Description("Create a customer order (Zamówienie od Klienta - ZK). Items format: [{\"productSymbol\":\"ABC\",\"quantity\":10,\"priceNet\":100}]")]
+    [McpServerTool, Description("Create a customer order (Zamówienie od Klienta - ZK). Items format: [{\"productSymbol\":\"ABC\",\"quantity\":10,\"priceNet\":100}]. All or nothing: an unknown product or another item field refuses the order and nothing is saved.")]
     public async Task<string> CreateCustomerOrder(
         [Description("Customer ID")] int? customerId = null,
         [Description("Customer NIP (tax number)")] string? customerNip = null,
         [Description("Order items as JSON array: [{\"productSymbol\":\"...\",\"quantity\":1,\"priceNet\":100}]")] string items = "[]",
         [Description("Notes/remarks for the order")] string? notes = null)
     {
+        const string notCreated = "Customer order not created; nothing was saved";
         if (customerId == null && string.IsNullOrEmpty(customerNip))
             return McpToolHelper.Error("Provide either customerId or customerNip");
 
@@ -392,16 +408,24 @@ public class DocumentTools(ISferaService sferaService, ILogger<DocumentTools> lo
             return ServerError.Mcp(httpContextAccessor, logger, ex, "Invalid items JSON format");
         }
 
+        var requested = Requested(parsedItems!);
+        var invalid = DocumentLineProducts.CheckRequest(requested, nameof(CreateCustomerOrder));
+        if (invalid.Count > 0) return McpToolHelper.Error(notCreated, string.Join(" ", invalid));
+
         try
         {
             return await sferaService.ExecuteWithLockAsync(() =>
             {
                 var customer = ResolveCustomer(customerId, customerNip, out var customerError);
-                if (customer == null) return McpToolHelper.Error("Customer order not created; nothing was saved", customerError);
+                if (customer == null) return McpToolHelper.Error(notCreated, customerError);
 
                 var zamowieniaManager = sferaService.GetManager("ZamowieniaOdKlientow");
                 if (zamowieniaManager == null)
                     return McpToolHelper.Error("ZamowieniaOdKlientow manager unavailable");
+
+                var unresolved = new List<string>();
+                var lines = DocumentLineProducts.Resolve(sferaService.GetSfera(), requested, unresolved);
+                if (lines == null) return McpToolHelper.Error(notCreated, string.Join(" ", unresolved));
 
                 using var zamowienie = zamowieniaManager.Utworz();
                 dynamic dane = zamowienie.Dane;
@@ -410,14 +434,11 @@ public class DocumentTools(ISferaService sferaService, ILogger<DocumentTools> lo
                 var customerRefused = AssignCustomer(customerId, customer, () => dane.Podmiot = customer);
                 if (customerRefused != null) return McpToolHelper.Error("Customer order not created", customerRefused);
 
-                if (!string.IsNullOrEmpty(notes))
-                {
-                    try { dane.Uwagi = notes; } catch { }
-                }
+                if (!string.IsNullOrEmpty(notes)) dane.Uwagi = notes;
 
-                AddItems(zamowienie, parsedItems!);
-
-                try { zamowienie.Przelicz(); } catch { }
+                // A line Nexo does not take: nothing is saved
+                var refused = Fill((object)zamowienie, lines, null);
+                if (refused.Count > 0) return McpToolHelper.Error(notCreated, string.Join(" ", refused));
 
                 if ((bool)zamowienie.Zapisz())
                 {
@@ -512,65 +533,59 @@ public class DocumentTools(ISferaService sferaService, ILogger<DocumentTools> lo
         }
     }
 
-    private void SetPaymentMethod(dynamic dane, string paymentMethod)
-    {
-        try
-        {
-            var formyManager = sferaService.GetManager("FormyPlatnosci");
-            if (formyManager == null) return;
+    /// <summary>The payment form a tool call names, as <see cref="RequestedPayment.Resolve"/> found it.</summary>
+    private sealed record Payment(FormaPlatnosci Form, RequestedPaymentRules.Form Facts, RequestedPaymentRules.Request Request);
 
-            var payLower = paymentMethod.ToLowerInvariant();
-            foreach (var f in DynamicPropertyHelper.SafeGetAll((object)formyManager))
-            {
-                var nazwa = (DynamicPropertyHelper.GetString(f, "Nazwa") ?? "").ToLowerInvariant();
-                if (nazwa.Contains(payLower))
-                {
-                    dane.FormaPlatnosci = f;
-                    return;
-                }
-            }
-        }
-        catch { }
+    /// <summary>
+    /// The payment form with exactly that name, before the document is created (<see cref="RequestedPayment.Resolve"/>, as
+    /// the REST FS and PA): the tools used to take the first form whose name contained the text, or none. Both null: the
+    /// call names no form.
+    /// </summary>
+    private (Payment? Payment, string? Refusal) ResolvePayment(string? paymentMethod)
+    {
+        var request = new RequestedPaymentRules.Request(null, paymentMethod, null, null, null);
+        if (!request.Named) return (null, null);
+
+        var (form, facts, refusal) = RequestedPayment.Resolve(sferaService.GetSfera(), request, DateTime.Today);
+        return form != null && facts != null && refusal == null
+            ? (new Payment(form, facts, request), null)
+            : (null, refusal ?? $"paymentMethod: {paymentMethod} could not be read from Nexo.");
     }
 
-    private void AddItems(dynamic document, List<ItemInput> itemsList)
-    {
-        var asortymentyManager = sferaService.GetManager("Asortymenty");
-        if (asortymentyManager == null) return;
-
-        foreach (var item in itemsList)
+    /// <summary>The items of a tool call as the document lines <see cref="DocumentLineProducts"/> checks and matches.</summary>
+    private static List<CreateDocumentItemRequest> Requested(List<ItemInput> items) =>
+        items.Select(item => item == null ? null! : new CreateDocumentItemRequest
         {
-            dynamic? asortyment = null;
-            foreach (var a in DynamicPropertyHelper.SafeGetAll((object)asortymentyManager))
-            {
-                if (DynamicPropertyHelper.GetString(a, "Symbol") == item.ProductSymbol)
-                {
-                    asortyment = a;
-                    break;
-                }
-            }
+            ProductSymbol = item.ProductSymbol,
+            Quantity = item.Quantity,
+            PriceNet = item.PriceNet,
+        }).ToList();
 
-            if (asortyment == null)
-            {
-                logger.LogWarning("MCP: Product not found: {Symbol}", item.ProductSymbol);
-                continue;
-            }
+    /// <summary>
+    /// Adds the lines (<see cref="DocumentLineProducts.Add"/>), recalculates and adds the requested payment for the total.
+    /// Returns why the document may not be saved; empty when it holds everything the call asked for. A price used to go to
+    /// <c>PozycjaDokumentu.Dane</c>, which does not exist: the line stayed on the document with the card's price.
+    /// </summary>
+    private List<string> Fill(object document, List<DocumentLineProducts.Line> lines, Payment? payment)
+    {
+        var refused = DocumentLineProducts.Add(document, lines);
+        if (refused.Count > 0) return refused;
 
-            try
-            {
-                var jednostka = DynamicPropertyHelper.GetProperty(asortyment, "JednostkaSprzedazy");
-                var pozycja = document.Pozycje.Dodaj(asortyment, item.Quantity, jednostka);
-
-                if (item.PriceNet.HasValue && pozycja != null)
-                {
-                    pozycja.Dane.CenaNetto = item.PriceNet.Value;
-                }
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(ex, "MCP: Failed to add item {Symbol}", item.ProductSymbol);
-            }
+        try
+        {
+            ((dynamic)document).Przelicz();
         }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "MCP: Przelicz() failed");
+        }
+
+        if (payment == null) return refused;
+
+        var (added, refusal) = RequestedPayment.Add(document, payment.Form, payment.Facts, payment.Request, logger, "MCP");
+        return refusal != null
+            ? new List<string> { refusal }
+            : RequestedPayment.CheckBeforeSave(((IDokumentSprzedazy)document).Dane, added, payment.Facts, payment.Request);
     }
 
     /// <summary>
@@ -596,6 +611,8 @@ public class DocumentTools(ISferaService sferaService, ILogger<DocumentTools> lo
         return errors;
     }
 
+    /// <summary>One item of a tool call. Any other field (a unit, a discount) refuses the call: it would be left out.</summary>
+    [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     private record ItemInput
     {
         public string ProductSymbol { get; init; } = "";

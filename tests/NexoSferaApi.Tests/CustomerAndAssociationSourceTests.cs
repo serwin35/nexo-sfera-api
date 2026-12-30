@@ -45,13 +45,13 @@ public sealed class CustomerAndAssociationSourceTests
         var reader = Code("Helpers/CustomerReader.cs");
         Assert.Contains("CustomerNipRules.IdNipMismatchMessage(nipField, byId.Id, byId.NIP, nip)", reader);
 
-        // The endpoints that resolve the id their own way check the pair first.
-        Assert.Contains("CustomerReader.IdNipMismatch(_sferaService.GetSfera(), request.SupplierId, request.SupplierNIP, \"supplierNIP\")",
-            Code("Controllers/OrdersController.cs"));
-        Assert.Contains("CustomerReader.IdNipMismatch(_sferaService.GetSfera(), request.CustomerId, request.CustomerNIP, \"customerNIP\")",
-            Code("Controllers/OrdersController.cs"));
-        Assert.Equal(2, Occurrences(Code("Controllers/WarehouseDocumentsController.cs"),
-            "CustomerReader.IdNipMismatch(_sferaService.GetSfera(), contractorId, contractorNIP, \"contractorNIP\")"));
+        // Every endpoint that creates a document for a contractor resolves the card with it.
+        var orders = Code("Controllers/OrdersController.cs");
+        Assert.Contains("CustomerReader.ContractorByIdOrNip(sfera, request.SupplierId, request.SupplierNIP, \"supplierId\", \"supplierNIP\"", orders);
+        Assert.Contains("CustomerReader.ContractorByIdOrNip(sfera, request.CustomerId, request.CustomerNIP, \"customerId\", \"customerNIP\"", orders);
+        Assert.Contains("CustomerReader.ContractorByIdOrNip(sfera, request.CustomerId", Code("Controllers/OffersController.cs"));
+        Assert.Contains("CustomerReader.ContractorByIdNipOrSymbol(_sferaService.GetSfera(), contractorId, contractorNIP, contractorSymbol,",
+            Code("Controllers/WarehouseDocumentsController.cs"));
         Assert.Contains("CustomerReader.ContractorByIdOrNip(sfera, request.CustomerId, request.CustomerNIP",
             Code("Helpers/CustomerOrderCreator.cs"));
     }
@@ -65,17 +65,6 @@ public sealed class CustomerAndAssociationSourceTests
         var end = code.IndexOf("\n    }\n", start, StringComparison.Ordinal);
         Assert.True(end > start, $"the end of {signature} not found in {file}");
         return code[start..end];
-    }
-
-    private static int Occurrences(string code, string text)
-    {
-        var count = 0;
-        for (var at = code.IndexOf(text, StringComparison.Ordinal); at >= 0; at = code.IndexOf(text, at + text.Length, StringComparison.Ordinal))
-        {
-            count++;
-        }
-
-        return count;
     }
 
     private static string Code(string file) =>

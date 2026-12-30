@@ -188,8 +188,9 @@ public static class CustomerOrderCreator
     /// <summary>
     /// Sets the price before discount in the calculation mode of the document (<c>WyliczenieVAT</c>): a price of the
     /// other kind is converted with the VAT rate of the line, rounded to 0.01. Without a price the Nexo price list price stays.
+    /// Also used by <see cref="DocumentLineProducts.Add"/> (ZD, offers, MCP tools).
     /// </summary>
-    private static void ApplyPrice(PozycjaDokumentu line, CreateCustomerOrderItemRequest item, bool fromNet, int index, List<string> errors)
+    internal static void ApplyPrice(PozycjaDokumentu line, CreateCustomerOrderItemRequest item, bool fromNet, int index, List<string> errors)
     {
         if (item.PriceNet.HasValue || item.PriceGross.HasValue)
         {
@@ -201,7 +202,7 @@ public static class CustomerOrderCreator
                 if (rate == null)
                 {
                     errors.Add($"items[{index}]: the line has no VAT rate, so the {(givenNet ? "net" : "gross")} price cannot be converted; " +
-                               $"send {(fromNet ? "priceNet" : "priceGross")} (this order is calculated from {(fromNet ? "net" : "gross")}).");
+                               $"send {(fromNet ? "priceNet" : "priceGross")} (this document is calculated from {(fromNet ? "net" : "gross")}).");
                     return;
                 }
 
@@ -227,20 +228,37 @@ public static class CustomerOrderCreator
 
     private static Magazyn? ResolveWarehouse(Uchwyt sfera, CreateCustomerOrderRequest request, List<string> errors)
     {
-        var magazyny = sfera.Magazyny().Dane.Wszystkie();
         if (request.WarehouseId is int warehouseId)
         {
-            var byId = magazyny.FirstOrDefault(m => m.Id == warehouseId);
+            var byId = sfera.Magazyny().Dane.Wszystkie().FirstOrDefault(m => m.Id == warehouseId);
             if (byId == null) errors.Add($"warehouseId: warehouse {warehouseId} not found.");
             return byId;
         }
 
-        if (string.IsNullOrWhiteSpace(request.WarehouseSymbol)) return null;
+        return ResolveWarehouse(sfera, request.WarehouseSymbol, errors);
+    }
 
-        var symbol = request.WarehouseSymbol.Trim();
-        var bySymbol = magazyny.FirstOrDefault(m => m.Symbol == symbol);
-        if (bySymbol == null) errors.Add($"warehouseSymbol: warehouse {symbol} not found.");
-        return bySymbol;
+    /// <summary>
+    /// The warehouse a document request names by symbol, for every endpoint that creates a document: null without an error
+    /// when it names none (the endpoint keeps its default), null with an error that starts with <paramref name="field"/>
+    /// when Nexo has no such warehouse. The caller refuses the request then, before anything is created: an unknown symbol
+    /// used to be logged and the document went to the default warehouse. Must run on the SDK thread.
+    /// </summary>
+    public static Magazyn? ResolveWarehouse(Uchwyt sfera, string? warehouseSymbol, List<string> errors, string field = "warehouseSymbol") =>
+        FindWarehouse(sfera.Magazyny().Dane.Wszystkie(), warehouseSymbol, errors, field);
+
+    /// <summary>
+    /// The lookup of <c>ResolveWarehouse</c> among <paramref name="warehouses"/> (one SQL query, so the database compares the
+    /// letter case).
+    /// </summary>
+    public static Magazyn? FindWarehouse(IQueryable<Magazyn> warehouses, string? warehouseSymbol, List<string> errors, string field)
+    {
+        if (string.IsNullOrWhiteSpace(warehouseSymbol)) return null;
+
+        var symbol = warehouseSymbol.Trim();
+        var warehouse = warehouses.FirstOrDefault(m => m.Symbol == symbol);
+        if (warehouse == null) errors.Add($"{field}: warehouse {symbol} not found.");
+        return warehouse;
     }
 
     /// <summary>Products of the lines by item index (one SQL query for ids, one for symbols). Lines without a product are absent.</summary>

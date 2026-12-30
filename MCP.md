@@ -110,9 +110,15 @@ Wpisz URL: `http://localhost:5000/mcp` - zobaczysz listę 18 dostępnych narzęd
   {"productSymbol": "MYSZ-USB",  "quantity": 5}
 ]
 ```
-- `productSymbol` - symbol produktu w Nexo (wymagany)
-- `quantity` - ilość (domyślnie 1)
+- `productSymbol` - symbol produktu w Nexo (wymagany, porównywany dokładnie, z wielkością liter)
+- `quantity` - ilość (domyślnie 1, większa od 0), w jednostce sprzedaży produktu
 - `priceNet` - cena netto (opcjonalnie, jeśli pominięte - użyje ceny z cennika)
+
+**Wszystko albo nic** (`CreateSalesInvoice`, `CreateReceipt`, `CreateCustomerOrder`): pozycja bez symbolu, nieznany produkt,
+pole pozycji spoza tej listy (np. `unit`, `discountPercent`), cena albo pozycja, której nexo nie przyjęło, i nieznana forma
+płatności (`paymentMethod` to dokładna nazwa formy, wielkość liter bez znaczenia) → `success: false` z powodem w `detail`,
+nic nie jest zapisane. Wcześniej nieznany produkt był pomijany, cena z `priceNet` nie trafiała na dokument, a forma płatności
+była dobierana po fragmencie nazwy albo pomijana, i narzędzie odpowiadało `success: true`.
 
 ### Magazyn (2 tools)
 

@@ -5,9 +5,10 @@ using NexoSferaApi.Models.Requests;
 namespace NexoSferaApi.Helpers;
 
 /// <summary>
-/// The lines of <c>POST /api/documents/purchase-invoice</c> (FZ) and <c>POST /api/documents/customer-order</c> (ZK),
-/// checked and matched to product cards before the document is created, so a line that cannot be written refuses the whole
-/// request (400, nothing created) instead of being skipped.
+/// The lines of every <c>/api/documents</c> endpoint that creates a document (FS, PA, FZ, ZK, advance and VAT margin
+/// invoice), of <c>POST /api/orders/supplier</c>, <c>POST /api/orders/offers</c>, <c>POST /api/offers</c> and of the MCP
+/// document tools, checked and matched to product cards before the document is created, so a line that cannot be written
+/// refuses the whole request (400, nothing created) instead of being skipped.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -22,129 +23,26 @@ namespace NexoSferaApi.Helpers;
 /// with the quantity unchanged), both <c>priceNet</c> and <c>priceGross</c> (only the net one was written), and the fields
 /// these endpoints never applied: <c>discountPercent</c> (written to <c>PozycjaDokumentu.RabatProcent</c>, which does not
 /// exist; the discount is <c>Cena.RabatProcent</c>), <c>vatRate</c>, <c>name</c>, <c>description</c> and
-/// <c>warehouseSymbol</c>.
+/// <c>warehouseSymbol</c>. The sales invoice, the receipt and the offers write some of them (<see cref="Applied"/>).
 /// </para>
 /// </remarks>
-public static class DocumentLineProducts
+public static partial class DocumentLineProducts
 {
-    /// <summary>
-    /// Checks of the lines that need no SDK, one message per problem. Empty when the lines may be matched to cards.
-    /// </summary>
-    public static List<string> CheckRequest(IReadOnlyList<CreateDocumentItemRequest>? items, string endpoint)
-    {
-        var errors = new List<string>();
-        if (items == null)
-        {
-            return errors;
-        }
-
-        for (var i = 0; i < items.Count; i++)
-        {
-            var item = items[i];
-            var name = $"items[{i}]";
-            if (item == null)
-            {
-                errors.Add($"{name}: empty line.");
-                continue;
-            }
-
-            if (item.ProductId == null && string.IsNullOrWhiteSpace(item.ProductSymbol))
-            {
-                errors.Add($"{name}: productId or productSymbol is required (productEan is not looked up by {endpoint}).");
-            }
-
-            if (item.ProductId is <= 0)
-            {
-                errors.Add($"{name}.productId: must be greater than 0.");
-            }
-
-            if (item.PriceNet.HasValue && item.PriceGross.HasValue)
-            {
-                errors.Add($"{name}: send priceNet or priceGross, not both.");
-            }
-
-            if (item.DiscountPercent is decimal discount && discount != 0m)
-            {
-                errors.Add($"{name}.discountPercent: not applied by {endpoint}; send the price after the discount.");
-            }
-
-            NotApplied(errors, name, "vatRate", item.VatRate, endpoint, "the card's VAT rate is used");
-            NotApplied(errors, name, "name", item.Name, endpoint, "the card's name is used");
-            NotApplied(errors, name, "description", item.Description, endpoint, null);
-            NotApplied(errors, name, "warehouseSymbol", item.WarehouseSymbol, endpoint, "lines take the document's warehouse");
-        }
-
-        return errors;
-    }
-
-    /// <summary>A product card as the matching needs it.</summary>
-    public sealed record Card(int Id, string? Symbol);
+    /// <summary>A line matched to its card, with the card's unit and the line's warehouse when they were asked for.</summary>
+    public sealed record Line(CreateDocumentItemRequest Item, Asortyment Product, object? Unit, Magazyn? Warehouse = null);
 
     /// <summary>
-    /// The card id of every line, by index, from the cards found by id (<paramref name="byId"/>) and by symbol
-    /// (<paramref name="bySymbol"/>, any letter case: the database ignores it). A line with only a symbol takes the card
-    /// whose symbol is exactly that, letter case included, as the endpoints did. A line with an id takes that card, and a
-    /// symbol sent with it must name the same card as the database would (letter case ignored, as its collation does).
-    /// Every line without a card adds an error.
+    /// Every line matched to its card, unit and warehouse, in request order; null when any line cannot be, or when
+    /// <paramref name="errors"/> already held one (a warehouse the document names, for example). Two SQL queries, and one
+    /// per line that names a warehouse. <paramref name="anyLetterCase"/>: see <see cref="Match"/>. Must run on the SDK
+    /// thread.
     /// </summary>
-    public static Dictionary<int, int> Match(
-        IReadOnlyList<CreateDocumentItemRequest> items, IReadOnlyCollection<Card> byId, IReadOnlyCollection<Card> bySymbol,
-        List<string> errors)
-    {
-        var result = new Dictionary<int, int>();
-        for (var i = 0; i < items.Count; i++)
-        {
-            var item = items[i];
-            var symbol = string.IsNullOrWhiteSpace(item.ProductSymbol) ? null : item.ProductSymbol.Trim();
-            if (item.ProductId is int productId)
-            {
-                var card = byId.FirstOrDefault(c => c.Id == productId);
-                if (card == null)
-                {
-                    errors.Add($"items[{i}].productId: product {productId} not found.");
-                }
-                else if (symbol != null && !string.Equals(card.Symbol, symbol, StringComparison.OrdinalIgnoreCase))
-                {
-                    errors.Add($"items[{i}]: productId {productId} is product {card.Symbol}, not productSymbol {symbol}.");
-                }
-                else
-                {
-                    result[i] = card.Id;
-                }
-            }
-            else if (symbol != null)
-            {
-                var found = bySymbol.Where(c => string.Equals(c.Symbol, symbol, StringComparison.Ordinal)).ToList();
-                if (found.Count == 0)
-                {
-                    errors.Add($"items[{i}].productSymbol: product {symbol} not found (the symbol is compared exactly, letter case included).");
-                }
-                else if (found.Count > 1)
-                {
-                    errors.Add($"items[{i}].productSymbol: {symbol} belongs to several products ({string.Join(", ", found.Select(c => c.Id))}).");
-                }
-                else
-                {
-                    result[i] = found[0].Id;
-                }
-            }
-        }
-
-        return result;
-    }
-
-    /// <summary>A line matched to its card, with the card's unit when one was asked for.</summary>
-    public sealed record Line(CreateDocumentItemRequest Item, Asortyment Product, object? Unit);
-
-    /// <summary>
-    /// Every line matched to its card and unit, in request order; null with <paramref name="errors"/> filled when any line
-    /// cannot be. Two SQL queries. Must run on the SDK thread.
-    /// </summary>
-    public static List<Line>? Resolve(Uchwyt sfera, IReadOnlyList<CreateDocumentItemRequest>? items, List<string> errors)
+    public static List<Line>? Resolve(Uchwyt sfera, IReadOnlyList<CreateDocumentItemRequest>? items, List<string> errors,
+        bool anyLetterCase = false)
     {
         if (items == null || items.Count == 0)
         {
-            return new List<Line>();
+            return errors.Count == 0 ? new List<Line>() : null;
         }
 
         var ids = items.Where(i => i.ProductId.HasValue).Select(i => i.ProductId!.Value).Distinct().ToList();
@@ -169,7 +67,7 @@ public static class DocumentLineProducts
         }
 
         var byId = cards.Values.Where(c => ids.Contains(c.Id)).Select(c => new Card(c.Id, c.Symbol)).ToList();
-        var matched = Match(items, byId, bySymbol, errors);
+        var matched = Match(items, byId, bySymbol, errors, anyLetterCase);
 
         var lines = new List<Line>();
         for (var i = 0; i < items.Count; i++)
@@ -192,17 +90,49 @@ public static class DocumentLineProducts
                 }
             }
 
-            lines.Add(new Line(item, product, unit));
+            var warehouse = CustomerOrderCreator.ResolveWarehouse(sfera, item.WarehouseSymbol, errors, $"items[{i}].warehouseSymbol");
+            lines.Add(new Line(item, product, unit, warehouse));
         }
 
         return errors.Count == 0 ? lines : null;
     }
 
-    private static void NotApplied(List<string> errors, string name, string field, string? value, string endpoint, string? why)
+    /// <summary>
+    /// Adds the lines to a new ZD, offer or MCP document (<paramref name="document"/> is its business object) with
+    /// <c>IPozycjeDokumentu.Dodaj(Asortyment, decimal, JednostkaMiaryAsortymentu)</c> and sets each price and discount on
+    /// <c>PozycjaDokumentu.Cena</c> as <c>POST /api/customer-orders</c> does (<see cref="CustomerOrderCreator.ApplyPrice"/>).
+    /// A line without a unit takes the card's sale unit, or its purchase unit for <paramref name="purchase"/>. Returns one
+    /// error per line Nexo did not take; the caller then saves nothing. Call it after the contractor is set, which may bring
+    /// its own calculation. Must run on the SDK thread.
+    /// </summary>
+    public static List<string> Add(object document, IReadOnlyList<Line> lines, bool purchase = false)
     {
-        if (!string.IsNullOrWhiteSpace(value))
+        dynamic target = document;
+        var errors = new List<string>();
+        var fromNet = !SalesCalculation.KeptGross((object)target.Dane);
+        for (var i = 0; i < lines.Count; i++)
         {
-            errors.Add($"{name}.{field}: not applied by {endpoint}" + (why == null ? "." : $" ({why})."));
+            var item = lines[i].Item;
+            var product = lines[i].Product;
+            var unit = lines[i].Unit is { } requested
+                ? (JednostkaMiaryAsortymentu)requested
+                : (purchase ? product.JednostkaZakupu : null) ?? product.JednostkaSprzedazy ?? product.PodstawowaJednostkaMiaryAsortymentu;
+
+            PozycjaDokumentu? position = target.Pozycje.Dodaj(product, item.Quantity, unit);
+            if (position == null)
+            {
+                errors.Add($"items[{i}]: Nexo did not add a line for product {product.Symbol} (Pozycje.Dodaj returned null).");
+                continue;
+            }
+
+            CustomerOrderCreator.ApplyPrice(position, new CreateCustomerOrderItemRequest
+            {
+                PriceNet = item.PriceNet,
+                PriceGross = item.PriceGross,
+                DiscountPercent = item.DiscountPercent,
+            }, fromNet, i, errors);
         }
+
+        return errors;
     }
 }

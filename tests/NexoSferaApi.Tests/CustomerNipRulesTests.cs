@@ -205,6 +205,25 @@ public class CustomerNipRulesTests
             CustomerNipRules.AmbiguousMessage("contractorNIP", "5890010583", new[] { Card(102480), Card(110914) }, "contractorId"));
     }
 
+    [Theory]
+    [InlineData(7, new[] { 7 })]
+    [InlineData(7, new[] { 6, 7 })] // the id tells the cards with one symbol apart
+    [InlineData(null, new[] { 7 })]
+    public void ASymbolThatMeansOneCardIsTaken(int? contractorId, int[] owners)
+    {
+        Assert.Null(CustomerNipRules.SymbolRefusal("contractorSymbol", "contractorId", "K-7", owners, contractorId));
+    }
+
+    [Theory]
+    [InlineData(null, new int[0], "contractorSymbol: no contractor with symbol K-7.")]
+    [InlineData(null, new[] { 6, 7 }, "contractorSymbol: K-7 is the symbol of several contractors (6, 7); send contractorId.")]
+    [InlineData(5, new[] { 7 }, "contractorSymbol: K-7 is not the symbol of contractor 5; send the id, the NIP or the symbol of " +
+                                "one card. Nothing was saved.")]
+    public void ASymbolThatDoesNotMeanOneCardIsRefused(int? contractorId, int[] owners, string refusal)
+    {
+        Assert.Equal(refusal, CustomerNipRules.SymbolRefusal("contractorSymbol", "contractorId", "K-7", owners, contractorId));
+    }
+
     [Fact]
     public void NexosRefusalOfAResolvedContractorIsPassedOnNotOverridden()
     {

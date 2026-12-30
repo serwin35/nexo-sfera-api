@@ -1234,6 +1234,16 @@ public class DocumentsController : ControllerBase
                 return BadRequest(ApiResponse<DocumentDto>.Error("Invalid payment; nothing was saved", paymentErrors));
             }
 
+            // The currency and every line, before anything is created: a field the invoice does not write refuses it.
+            const string endpoint = "POST /api/documents/sales-invoice";
+            var refusedFields = UnappliedFields.Check(endpoint, request.Currency);
+            refusedFields.AddRange(DocumentLineProducts.CheckRequest(request.Items, endpoint,
+                new DocumentLineProducts.Applied(VatRate: true, Warehouse: true, GrossOfBothPrices: request.CalculatePricesFromGross)));
+            if (refusedFields.Count > 0)
+            {
+                return BadRequest(ApiResponse<DocumentDto>.Error("Sales invoice not created; nothing was saved", refusedFields));
+            }
+
             // Validate stock availability for outgoing sales document
             if (request.Items != null && request.Items.Any() && !string.IsNullOrEmpty(request.WarehouseSymbol))
             {
@@ -1285,6 +1295,15 @@ public class DocumentsController : ControllerBase
 
                     paymentForm = resolved.Form;
                     paymentFacts = resolved.Facts;
+                }
+
+                // The lines and every named warehouse are matched before the invoice is created; any miss refuses it.
+                var lineErrors = new List<string>();
+                var warehouse = CustomerOrderCreator.ResolveWarehouse(_sferaService.GetSfera(), request.WarehouseSymbol, lineErrors);
+                var lines = DocumentLineProducts.Resolve(_sferaService.GetSfera(), request.Items, lineErrors, anyLetterCase: true);
+                if (lines == null)
+                {
+                    return (false, null, "Sales invoice not created: not everything it names is in Nexo; nothing was saved", lineErrors);
                 }
 
                 // NEW: List all creation methods to find alternatives
@@ -1442,8 +1461,9 @@ public class DocumentsController : ControllerBase
                     }
                 }
 
-                // Set warehouse (use from request or default "MG")
-                string warehouseSymbol = !string.IsNullOrEmpty(request.WarehouseSymbol) ? request.WarehouseSymbol : "MG";
+                // The warehouse from the request (checked above); without one "MG", or Nexo's default when there is no MG.
+                warehouse ??= CustomerOrderCreator.ResolveWarehouse(_sferaService.GetSfera(), "MG", new List<string>());
+                string warehouseSymbol = warehouse?.Symbol ?? "MG";
 
                 // With a branch (named or the API key's) the invoice is created in it outright (Utworz with
                 // ParametryTworzeniaDokumentu): UtworzFaktureSprzedazy() put an IT key's invoice in the default branch.
@@ -1451,7 +1471,7 @@ public class DocumentsController : ControllerBase
                 dynamic createdInvoice;
                 if (!string.IsNullOrEmpty(invoiceBranch))
                 {
-                    var inBranch = TenantBranch.CreateSalesInvoice(_sferaService.GetSfera(), invoiceBranch, warehouseSymbol);
+                    var inBranch = TenantBranch.CreateSalesInvoice(_sferaService.GetSfera(), invoiceBranch, warehouse?.Symbol);
                     if (inBranch.Refusal != null)
                     {
                         _logger.LogWarning("[FS-v2] {Refusal}", inBranch.Refusal);
@@ -1469,8 +1489,11 @@ public class DocumentsController : ControllerBase
 
                 using (var faktura = createdInvoice)
                 {
-                    // Disposed before the invoice: gives a stated number back when the invoice is not saved.
+                    // Disposed before the invoice: gives a stated number back when the invoice is not saved; the reservation does
+                    // the same for reserveNumber.
                     using var explicitNumber = new ExplicitDocumentNumber(_logger, "FS-v2");
+                    using var reservation = new NumberReservation(() => ReleaseReservedNumber((object)faktura, "FS"));
+                    string? heldNumber = null;
 
                     dynamic dane = faktura.Dane;
 
@@ -1532,29 +1555,15 @@ public class DocumentsController : ControllerBase
                     }
 
                     // Set warehouse on dane.Magazyn (SDK pattern per examples)
-                    var magazyny = _sferaService.GetManager("Magazyny");
-
-                    if (magazyny != null)
+                    if (warehouse != null)
                     {
-                        dynamic? magazyn = null;
-                        foreach (var m in DynamicPropertyHelper.SafeGetAll((object)magazyny))
-                        {
-                            if (DynamicPropertyHelper.GetString(m, "Symbol") == warehouseSymbol)
-                            {
-                                magazyn = m;
-                                break;
-                            }
-                        }
-                        if (magazyn != null)
-                        {
-                            // SDK pattern: use dane.Magazyn (not faktura.Dokument.Magazyn)
-                            dane.Magazyn = magazyn;
-                            _logger.LogInformation("[FS-v3] Set dane.Magazyn = {Symbol}", warehouseSymbol);
-                        }
-                        else
-                        {
-                            _logger.LogWarning("[FS-v2] Warehouse not found: {Symbol}", warehouseSymbol);
-                        }
+                        // SDK pattern: use dane.Magazyn (not faktura.Dokument.Magazyn)
+                        dane.Magazyn = warehouse;
+                        _logger.LogInformation("[FS-v3] Set dane.Magazyn = {Symbol}", warehouseSymbol);
+                    }
+                    else
+                    {
+                        _logger.LogWarning("[FS-v2] No warehouse named and no {Symbol} in Nexo: its default warehouse stays", warehouseSymbol);
                     }
 
                     // Calculation from gross (ILUO SposobLiczeniaCen = brutto). After the buyer, who may bring a default.
@@ -1791,9 +1800,11 @@ public class DocumentsController : ControllerBase
                         }
                     }
 
-                    if (request.SaleDate.HasValue)
+                    if (request.SaleDate.HasValue
+                        && !DynamicPropertyHelper.TrySetProperty((object)dane, "DataSprzedazy", request.SaleDate.Value))
                     {
-                        DynamicPropertyHelper.TrySetProperty(dane, "DataSprzedazy", request.SaleDate.Value);
+                        return (false, null, "Sales invoice not created; nothing was saved",
+                            new List<string> { "saleDate: Nexo did not take the sale date on the invoice." });
                     }
 
                     // Log all date-related properties before reserving number
@@ -1837,7 +1848,9 @@ public class DocumentsController : ControllerBase
                     else if (request.ReserveNumber)
                     {
                         faktura.ZarezerwujNumer();
-                        _logger.LogInformation("[FS-v2] Reserved sales invoice number: {Number}", (string?)faktura.PodajPodgladNumeru()?.ToString() ?? "");
+                        reservation.Reserved();
+                        heldNumber = SdkMember.Text(() => faktura.PodajPodgladNumeru()?.ToString());
+                        _logger.LogInformation("[FS-v2] Reserved sales invoice number: {Number}", heldNumber ?? "");
                     }
                     else
                     {
@@ -1885,7 +1898,15 @@ public class DocumentsController : ControllerBase
                         _logger.LogDebug("[FS-v2] Could not get Pozycje type info: {Msg}", typeEx.Message);
                     }
 
-                    AddSalesInvoiceItems(faktura, request.Items);
+                    // The matched lines, each in its own warehouse or the invoice's; one Nexo does not take aborts the
+                    // invoice unsaved (it used to be logged and the invoice saved with the lines that were left).
+                    var addErrors = AddItemsToDocumentById(faktura, lines, request.CalculatePricesFromGross,
+                        ((object)dane as InsERT.Moria.ModelDanych.Dokument)?.Magazyn);
+                    if (addErrors.Count > 0)
+                    {
+                        return (false, null, "Sales invoice not created: not every line could be added; nothing was saved", addErrors);
+                    }
+
                     _logger.LogInformation("[FS-v2] Items added to FS, validating and saving...");
 
                     // Try to recalculate the document before saving
@@ -2679,10 +2700,11 @@ public class DocumentsController : ControllerBase
 
                     _logger.LogInformation("[FS-v2] Calling Zapisz()...");
 
-                    // Wrap Zapisz in try-catch to capture any exception. From here a stated number is kept unless
+                    // Wrap Zapisz in try-catch to capture any exception. From here the number is kept unless
                     // Zapisz() returns false: a throw leaves the outcome unknown.
                     object? saveResult = null;
                     Exception? saveException = null;
+                    reservation.SaveAttempted();
                     explicitNumber.MarkSaveAttempted();
                     try
                     {
@@ -2790,12 +2812,14 @@ public class DocumentsController : ControllerBase
                     // saved past its validation (wrong number, buyer, totals) is worse than none.
                     if (!isSaved && saveException == null)
                     {
+                        reservation.NotSaved();
                         explicitNumber.MarkNotSaved();
                         _logger.LogWarning("[FS-v2] Zapisz() returned false; reporting the validation errors, no alternative saves");
                     }
 
                     if (isSaved)
                     {
+                        reservation.Saved();
                         explicitNumber.MarkSaved();
                         string docNumber = faktura.PodajPodgladNumeru()?.ToString() ?? "";
                         int docId = (int)faktura.Dokument.Id;
@@ -2975,8 +2999,8 @@ public class DocumentsController : ControllerBase
                         if (saveException != null)
                         {
                             // Zapisz() threw (SQL timeout, deadlock, ...), validation messages or not: the commit may have
-                            // happened. The stated number is kept; 500 "outcome unknown", never a 400 refusal.
-                            throw new SaveOutcomeUnknownException("the sales invoice", explicitNumber.NumberBeforeSave,
+                            // happened. The stated or reserved number is kept; 500 "outcome unknown", never a 400 refusal.
+                            throw new SaveOutcomeUnknownException("the sales invoice", explicitNumber.NumberBeforeSave ?? heldNumber,
                                 errors ?? new List<string>(), saveException);
                         }
 
@@ -3051,21 +3075,32 @@ public class DocumentsController : ControllerBase
                 return BadRequest(ApiResponse<DocumentDto>.Error(ExplicitDocumentNumber.Unsupported, new List<string> { ExplicitDocumentNumber.Unsupported }));
             }
 
-            // Every line is checked and matched to its card before anything is created (DocumentLineProducts).
-            var invalidLines = DocumentLineProducts.CheckRequest(request.Items, "POST /api/documents/customer-order");
-            if (invalidLines.Count > 0)
+            // Header fields this endpoint does not write, then every line, checked and matched to its card before anything
+            // is created (DocumentLineProducts).
+            const string endpoint = "POST /api/documents/customer-order";
+            var refused = UnappliedFields.Check(endpoint, request.Currency,
+                ("paymentMethodId", request.PaymentMethodId),
+                ("paymentMethod", request.PaymentMethod),
+                ("isDeferredPayment", request.IsDeferredPayment),
+                ("dueDate", request.DueDate),
+                ("saleDate", request.SaleDate),
+                ("statusId", request.StatusId),
+                ("calculatePricesFromGross", request.CalculatePricesFromGross));
+            refused.AddRange(DocumentLineProducts.CheckRequest(request.Items, endpoint));
+            if (refused.Count > 0)
             {
-                return BadRequest(ApiResponse<DocumentDto>.Error("Customer order not created; nothing was saved", invalidLines));
+                return BadRequest(ApiResponse<DocumentDto>.Error("Customer order not created; nothing was saved", refused));
             }
 
             // Use thread-safe execution - EF6 is NOT thread-safe
             var result = await _sferaService.ExecuteWithLockAsync<(bool Success, DocumentDto? Data, string Message, List<string> Errors)>(() =>
             {
                 var lineErrors = new List<string>();
+                var warehouse = CustomerOrderCreator.ResolveWarehouse(_sferaService.GetSfera(), request.WarehouseSymbol, lineErrors);
                 var lines = DocumentLineProducts.Resolve(_sferaService.GetSfera(), request.Items, lineErrors);
                 if (lines == null)
                 {
-                    return (false, null, "Customer order not created: not every line has a product; nothing was saved", lineErrors);
+                    return (false, null, "Customer order not created: not everything it names is in Nexo; nothing was saved", lineErrors);
                 }
 
                 var zamowieniaManager = _sferaService.GetManager("ZamowieniaOdKlientow");
@@ -3078,7 +3113,7 @@ public class DocumentsController : ControllerBase
                 var konfiguracja = konfiguracje?.DaneDomyslne?.ZamowienieOdKlienta;
 
                 // A named branch: the document is created in it outright (RequestBranch); otherwise as before.
-                var inBranch = RequestBranch.Create(_sferaService.GetSfera(), branch, request.WarehouseSymbol, RequestBranch.Kind.CustomerOrder);
+                var inBranch = RequestBranch.Create(_sferaService.GetSfera(), branch, warehouse?.Symbol, RequestBranch.Kind.CustomerOrder);
                 if (inBranch.Refusal != null)
                 {
                     return (false, null, inBranch.Refusal, new List<string> { inBranch.Refusal });
@@ -3095,25 +3130,9 @@ public class DocumentsController : ControllerBase
                     }
 
                     // CRITICAL: Set warehouse on Dokument (not Dane!) - required for document numbering
-                    if (!string.IsNullOrEmpty(request.WarehouseSymbol))
+                    if (warehouse != null)
                     {
-                        var magazyny = _sferaService.GetManager("Magazyny");
-                        if (magazyny != null)
-                        {
-                            dynamic? magazyn = null;
-                            foreach (var m in DynamicPropertyHelper.SafeGetAll((object)magazyny))
-                            {
-                                if (DynamicPropertyHelper.GetString(m, "Symbol") == request.WarehouseSymbol)
-                                {
-                                    magazyn = m;
-                                    break;
-                                }
-                            }
-                            if (magazyn != null)
-                            {
-                                zamowienie.Dokument.Magazyn = magazyn;
-                            }
-                        }
+                        zamowienie.Dokument.Magazyn = warehouse;
                     }
 
                     // CRITICAL: Set dates BEFORE ZarezerwujNumer so document number includes correct year/month
@@ -3147,14 +3166,10 @@ public class DocumentsController : ControllerBase
                         _logger.LogInformation("Customer order number will be auto-assigned during save (preview: {Number})", (string?)zamowienie.PodajPodgladNumeru()?.ToString() ?? "Auto");
                     }
 
-                    // Set notes (skip for invoices and receipts to avoid "Import ILUO" remarks)
-                    if (!string.IsNullOrEmpty(request.Notes) && !ShouldSkipImportRemarks(request.Type))
+                    // Written whatever type the request states: with an invoice or receipt type they used to be skipped.
+                    if (!string.IsNullOrEmpty(request.Notes))
                     {
                         dane.Uwagi = request.Notes;
-                    }
-                    else if (!string.IsNullOrEmpty(request.Notes))
-                    {
-                        _logger.LogInformation("Skipping notes for {DocumentType}", request.Type);
                     }
 
                     // Add the matched lines; one Nexo does not take aborts the order unsaved
@@ -3266,21 +3281,33 @@ public class DocumentsController : ControllerBase
                 return BadRequest(ApiResponse<DocumentDto>.Error(ExplicitDocumentNumber.Unsupported, new List<string> { ExplicitDocumentNumber.Unsupported }));
             }
 
-            // Every line is checked and matched to its card before anything is created (DocumentLineProducts).
-            var invalidLines = DocumentLineProducts.CheckRequest(request.Items, "POST /api/documents/purchase-invoice");
-            if (invalidLines.Count > 0)
+            // Header fields this endpoint does not write, then every line, checked and matched to its card before anything
+            // is created (DocumentLineProducts). The dates of an FZ go through PUT /api/documents/{id}/dates.
+            const string endpoint = "POST /api/documents/purchase-invoice";
+            var refused = UnappliedFields.Check(endpoint, request.Currency,
+                ("paymentMethodId", request.PaymentMethodId),
+                ("paymentMethod", request.PaymentMethod),
+                ("isDeferredPayment", request.IsDeferredPayment),
+                ("dueDate", request.DueDate),
+                ("saleDate", request.SaleDate),
+                ("statusId", request.StatusId),
+                ("calculatePricesFromGross", request.CalculatePricesFromGross),
+                ("notes", ShouldSkipImportRemarks(request.Type) ? request.Notes : null));
+            refused.AddRange(DocumentLineProducts.CheckRequest(request.Items, endpoint));
+            if (refused.Count > 0)
             {
-                return BadRequest(ApiResponse<DocumentDto>.Error("Purchase invoice not created; nothing was saved", invalidLines));
+                return BadRequest(ApiResponse<DocumentDto>.Error("Purchase invoice not created; nothing was saved", refused));
             }
 
             // Use thread-safe execution - EF6 is NOT thread-safe
             var result = await _sferaService.ExecuteWithLockAsync<(bool Success, DocumentDto? Data, string Message, List<string> Errors)>(() =>
             {
                 var lineErrors = new List<string>();
+                var warehouse = CustomerOrderCreator.ResolveWarehouse(_sferaService.GetSfera(), request.WarehouseSymbol, lineErrors);
                 var lines = DocumentLineProducts.Resolve(_sferaService.GetSfera(), request.Items, lineErrors);
                 if (lines == null)
                 {
-                    return (false, null, "Purchase invoice not created: not every line has a product; nothing was saved", lineErrors);
+                    return (false, null, "Purchase invoice not created: not everything it names is in Nexo; nothing was saved", lineErrors);
                 }
 
                 var dokumentyZakupu = _sferaService.GetManager("DokumentyZakupu");
@@ -3290,7 +3317,7 @@ public class DocumentsController : ControllerBase
                 }
 
                 // A named branch: the document is created in it outright (RequestBranch); otherwise as before.
-                var inBranch = RequestBranch.Create(_sferaService.GetSfera(), branch, request.WarehouseSymbol, RequestBranch.Kind.PurchaseInvoice);
+                var inBranch = RequestBranch.Create(_sferaService.GetSfera(), branch, warehouse?.Symbol, RequestBranch.Kind.PurchaseInvoice);
                 if (inBranch.Refusal != null)
                 {
                     return (false, null, inBranch.Refusal, new List<string> { inBranch.Refusal });
@@ -3307,25 +3334,9 @@ public class DocumentsController : ControllerBase
                     }
 
                     // CRITICAL: Set warehouse on Dokument (not Dane!) - required for document numbering
-                    if (!string.IsNullOrEmpty(request.WarehouseSymbol))
+                    if (warehouse != null)
                     {
-                        var magazyny = _sferaService.GetManager("Magazyny");
-                        if (magazyny != null)
-                        {
-                            dynamic? magazyn = null;
-                            foreach (var m in DynamicPropertyHelper.SafeGetAll((object)magazyny))
-                            {
-                                if (DynamicPropertyHelper.GetString(m, "Symbol") == request.WarehouseSymbol)
-                                {
-                                    magazyn = m;
-                                    break;
-                                }
-                            }
-                            if (magazyn != null)
-                            {
-                                faktura.Dokument.Magazyn = magazyn;
-                            }
-                        }
+                        faktura.Dokument.Magazyn = warehouse;
                     }
 
                     // CRITICAL: Set dates BEFORE reserving number (number format includes year/month)
@@ -3360,14 +3371,10 @@ public class DocumentsController : ControllerBase
                         _logger.LogInformation("Purchase invoice number will be auto-assigned during save (preview: {Number})", (string?)faktura.PodajPodgladNumeru()?.ToString() ?? "Auto");
                     }
 
-                    // Set notes (skip for invoices and receipts to avoid "Import ILUO" remarks)
-                    if (!string.IsNullOrEmpty(request.Notes) && !ShouldSkipImportRemarks(request.Type))
+                    // Notes with a type that keeps them off the invoice ("Import ILUO" remarks) are refused above.
+                    if (!string.IsNullOrEmpty(request.Notes))
                     {
                         dane.Uwagi = request.Notes;
-                    }
-                    else if (!string.IsNullOrEmpty(request.Notes))
-                    {
-                        _logger.LogInformation("Skipping notes for {DocumentType}", request.Type);
                     }
 
                     // Add the matched lines; one Nexo does not take aborts the invoice unsaved
@@ -3823,6 +3830,24 @@ public class DocumentsController : ControllerBase
                 return BadRequest(ApiResponse<DocumentDto>.Error("Invalid payment; nothing was saved", paymentErrors));
             }
 
+            // The currency and every line, before anything is created: a field the receipt does not write refuses it.
+            const string endpoint = "POST /api/documents/receipt";
+            var refused = UnappliedFields.Check(endpoint, request.Currency);
+            if (request.Type != ReceiptType.Named)
+            {
+                // Only a named receipt takes its buyer.
+                refused.AddRange(UnappliedFields.Check($"{endpoint} with type {request.Type}", null,
+                    ("customerId", request.CustomerId),
+                    ("customerNIP", request.CustomerNIP)));
+            }
+
+            refused.AddRange(DocumentLineProducts.CheckRequest(request.Items, endpoint,
+                new DocumentLineProducts.Applied(VatRate: true, GrossOfBothPrices: request.CalculatePricesFromGross)));
+            if (refused.Count > 0)
+            {
+                return BadRequest(ApiResponse<DocumentDto>.Error("Receipt not created; nothing was saved", refused));
+            }
+
             // Validate stock availability for outgoing receipt
             if (request.Items != null && request.Items.Any() && !string.IsNullOrEmpty(request.WarehouseSymbol))
             {
@@ -3873,6 +3898,15 @@ public class DocumentsController : ControllerBase
                     paymentFacts = resolved.Facts;
                 }
 
+                // The lines and the named warehouse are matched before the receipt is created; any miss refuses it.
+                var lineErrors = new List<string>();
+                var warehouse = CustomerOrderCreator.ResolveWarehouse(_sferaService.GetSfera(), request.WarehouseSymbol, lineErrors);
+                var lines = DocumentLineProducts.Resolve(_sferaService.GetSfera(), request.Items, lineErrors);
+                if (lines == null)
+                {
+                    return (false, null, "Receipt not created: not everything it names is in Nexo; nothing was saved", lineErrors);
+                }
+
                 // A named branch: the document is created in it outright (RequestBranch); otherwise as before.
                 var receiptKind = request.Type switch
                 {
@@ -3880,7 +3914,7 @@ public class DocumentsController : ControllerBase
                     ReceiptType.Fiscal => RequestBranch.Kind.FiscalReceipt,
                     _ => RequestBranch.Kind.Receipt
                 };
-                var inBranch = RequestBranch.Create(_sferaService.GetSfera(), branch, request.WarehouseSymbol, receiptKind);
+                var inBranch = RequestBranch.Create(_sferaService.GetSfera(), branch, warehouse?.Symbol, receiptKind);
                 if (inBranch.Refusal != null)
                 {
                     return (false, null, inBranch.Refusal, new List<string> { inBranch.Refusal });
@@ -3895,8 +3929,10 @@ public class DocumentsController : ControllerBase
 
                 dynamic dane = paragon.Dane;
 
-                // Gives a stated number back when the receipt is not saved.
+                // Gives a stated number back when the receipt is not saved; the reservation does the same for reserveNumber.
                 using var explicitNumber = new ExplicitDocumentNumber(_logger, "PA");
+                using var reservation = new NumberReservation(() => ReleaseReservedNumber((object)paragon, "PA"));
+                string? reservedNumber = null;
 
                 // Set customer for named receipts
                 if (request.Type == ReceiptType.Named
@@ -3906,25 +3942,9 @@ public class DocumentsController : ControllerBase
                 }
 
                 // CRITICAL: Set warehouse on Dokument (not Dane!) - required for document numbering
-                if (!string.IsNullOrEmpty(request.WarehouseSymbol))
+                if (warehouse != null)
                 {
-                    var magazyny = _sferaService.GetManager("Magazyny");
-                    if (magazyny != null)
-                    {
-                        dynamic? magazyn = null;
-                        foreach (var m in DynamicPropertyHelper.SafeGetAll((object)magazyny))
-                        {
-                            if (DynamicPropertyHelper.GetString(m, "Symbol") == request.WarehouseSymbol)
-                            {
-                                magazyn = m;
-                                break;
-                            }
-                        }
-                        if (magazyn != null)
-                        {
-                            paragon.Dokument.Magazyn = magazyn;
-                        }
-                    }
+                    paragon.Dokument.Magazyn = warehouse;
                 }
 
                 // CRITICAL: Set dates BEFORE ZarezerwujNumer so document number includes correct year/month
@@ -4030,7 +4050,9 @@ public class DocumentsController : ControllerBase
                 else if (request.ReserveNumber)
                 {
                     paragon.ZarezerwujNumer();
-                    _logger.LogInformation("[PA] Reserved receipt number: {Number}", (string?)paragon.PodajPodgladNumeru()?.ToString() ?? "");
+                    reservation.Reserved();
+                    reservedNumber = SdkMember.Text(() => paragon.PodajPodgladNumeru()?.ToString());
+                    _logger.LogInformation("[PA] Reserved receipt number: {Number}", reservedNumber ?? "");
                 }
                 else
                 {
@@ -4101,8 +4123,12 @@ public class DocumentsController : ControllerBase
                     _logger.LogInformation("[PA] Calculation from gross (OperacjePrzeliczaniaPozycji.Brutto_ID)");
                 }
 
-                // Add items using product ID
-                AddReceiptItemsById(paragon, request.Items, request.CalculatePricesFromGross);
+                // Add the matched lines; one Nexo does not take aborts the receipt unsaved
+                var addErrors = AddItemsToDocumentById(paragon, lines, request.CalculatePricesFromGross);
+                if (addErrors.Count > 0)
+                {
+                    return (false, null, "Receipt not created: not every line could be added; nothing was saved", addErrors);
+                }
 
                 // CRITICAL: Recalculate document totals after adding items (required by SDK)
                 _logger.LogInformation("[PA] Calling Przelicz() to recalculate document totals...");
@@ -4252,7 +4278,8 @@ public class DocumentsController : ControllerBase
                 _logger.LogInformation("[PA] Calling Zapisz()...");
                 bool saveResult = false;
                 Exception? saveException = null;
-                // From here a stated number is kept unless Zapisz() returns false: a throw leaves the outcome unknown.
+                // From here the number is kept unless Zapisz() returns false: a throw leaves the outcome unknown.
+                reservation.SaveAttempted();
                 explicitNumber.MarkSaveAttempted();
                 try
                 {
@@ -4315,6 +4342,7 @@ public class DocumentsController : ControllerBase
                 bool isSaved = saveResult;
                 if (!isSaved && saveException == null)
                 {
+                    reservation.NotSaved();
                     explicitNumber.MarkNotSaved();
                     _logger.LogWarning("[PA] Zapisz() returned false; reporting the validation errors, no alternative saves");
                 }
@@ -4326,12 +4354,13 @@ public class DocumentsController : ControllerBase
                         ? SdkMember.Read(() => SdkErrors.Of(receiptObject), new List<string>())
                         : new List<string>();
                     // Zapisz() threw (SQL timeout, deadlock, ...), validation messages or not: the commit may have
-                    // happened. The stated number is kept; 500 "outcome unknown", never a 400 refusal.
-                    throw new SaveOutcomeUnknownException("the receipt", explicitNumber.NumberBeforeSave, saveErrors, saveException);
+                    // happened. The stated or reserved number is kept; 500 "outcome unknown", never a 400 refusal.
+                    throw new SaveOutcomeUnknownException("the receipt", explicitNumber.NumberBeforeSave ?? reservedNumber, saveErrors, saveException);
                 }
 
                 if (isSaved)
                 {
+                    reservation.Saved();
                     explicitNumber.MarkSaved();
                     string docNumber = paragon.PodajPodgladNumeru()?.ToString() ?? "";
                     int docId = (int)paragon.Dokument.Id;
@@ -4627,6 +4656,20 @@ public class DocumentsController : ControllerBase
                 return BadRequest(ApiResponse<DocumentDto>.Error(branch.Refusal, new List<string> { branch.Refusal }));
             }
 
+            // Header fields this endpoint does not write, then every line, before anything is created.
+            const string endpoint = "POST /api/documents/advance-invoice";
+            var refused = UnappliedFields.Check(endpoint, request.Currency,
+                ("orderId", request.OrderId),
+                ("advanceAmount", request.AdvanceAmount),
+                ("advancePercentage", request.AdvancePercentage),
+                ("paymentMethod", request.PaymentMethod),
+                ("notes", request.Notes));
+            refused.AddRange(DocumentLineProducts.CheckRequest(request.Items, endpoint));
+            if (refused.Count > 0)
+            {
+                return BadRequest(ApiResponse<DocumentDto>.Error("Advance invoice not created; nothing was saved", refused));
+            }
+
             var result = await _sferaService.ExecuteWithLockAsync<(bool Success, DocumentDto? Data, string Message, List<string> Errors)>(() =>
             {
                 var dokumentySprzedazy = _sferaService.GetManager("DokumentySprzedazy");
@@ -4635,8 +4678,17 @@ public class DocumentsController : ControllerBase
                     return (false, null, "Failed to get DokumentySprzedazy manager", new List<string>());
                 }
 
+                // The lines and the named warehouse are matched before the invoice is created; any miss refuses it.
+                var lineErrors = new List<string>();
+                var warehouse = CustomerOrderCreator.ResolveWarehouse(_sferaService.GetSfera(), request.WarehouseSymbol, lineErrors);
+                var lines = DocumentLineProducts.Resolve(_sferaService.GetSfera(), request.Items, lineErrors);
+                if (lines == null)
+                {
+                    return (false, null, "Advance invoice not created: not everything it names is in Nexo; nothing was saved", lineErrors);
+                }
+
                 // A named branch: the document is created in it outright (RequestBranch); otherwise as before.
-                var inBranch = RequestBranch.Create(_sferaService.GetSfera(), branch, request.WarehouseSymbol, RequestBranch.Kind.AdvanceInvoice);
+                var inBranch = RequestBranch.Create(_sferaService.GetSfera(), branch, warehouse?.Symbol, RequestBranch.Kind.AdvanceInvoice);
                 if (inBranch.Refusal != null)
                 {
                     return (false, null, inBranch.Refusal, new List<string> { inBranch.Refusal });
@@ -4651,25 +4703,9 @@ public class DocumentsController : ControllerBase
                         return (false, null, customerRefusal, new List<string> { customerRefusal });
                     }
 
-                    if (!string.IsNullOrEmpty(request.WarehouseSymbol))
+                    if (warehouse != null)
                     {
-                        var magazyny = _sferaService.GetManager("Magazyny");
-                        if (magazyny != null)
-                        {
-                            dynamic? magazyn = null;
-                            foreach (var m in DynamicPropertyHelper.SafeGetAll((object)magazyny))
-                            {
-                                if (DynamicPropertyHelper.GetString(m, "Symbol") == request.WarehouseSymbol)
-                                {
-                                    magazyn = m;
-                                    break;
-                                }
-                            }
-                            if (magazyn != null)
-                            {
-                                dane.Magazyn = magazyn;
-                            }
-                        }
+                        dane.Magazyn = warehouse;
                     }
 
                     if (request.IssueDate.HasValue)
@@ -4685,20 +4721,11 @@ public class DocumentsController : ControllerBase
                         dane.DataSprzedazy = request.SaleDate.Value;
                     }
 
-                    // Set notes (skip for invoices and receipts to avoid "Import ILUO" remarks)
-                    if (!string.IsNullOrEmpty(request.Notes) && !ShouldSkipImportRemarksForContext("AdvanceInvoice"))
+                    // Add the matched lines; one Nexo does not take aborts the invoice unsaved
+                    var addErrors = AddItemsToDocumentById(faktura, lines);
+                    if (addErrors.Count > 0)
                     {
-                        dane.Uwagi = request.Notes;
-                    }
-                    else if (!string.IsNullOrEmpty(request.Notes))
-                    {
-                        _logger.LogInformation("Skipping notes for AdvanceInvoice");
-                    }
-
-                    // Add items
-                    if (request.Items != null)
-                    {
-                        AddItemsToDocument(faktura, request.Items);
+                        return (false, null, "Advance invoice not created: not every line could be added; nothing was saved", addErrors);
                     }
 
                     if (RequestBranch.Check(branch, (object)dane, RequestBranch.Kind.AdvanceInvoice, "before the number and Zapisz()", _logger) is { } saveBranchRefusal)
@@ -4772,6 +4799,22 @@ public class DocumentsController : ControllerBase
                 return BadRequest(ApiResponse<DocumentDto>.Error(ExplicitDocumentNumber.Unsupported, new List<string> { ExplicitDocumentNumber.Unsupported }));
             }
 
+            // Header fields this endpoint does not write, then every line, before anything is created.
+            const string endpoint = "POST /api/documents/vat-margin-invoice";
+            var refused = UnappliedFields.Check(endpoint, request.Currency,
+                ("paymentMethodId", request.PaymentMethodId),
+                ("paymentMethod", request.PaymentMethod),
+                ("isDeferredPayment", request.IsDeferredPayment),
+                ("dueDate", request.DueDate),
+                ("statusId", request.StatusId),
+                ("calculatePricesFromGross", request.CalculatePricesFromGross),
+                ("notes", request.Notes));
+            refused.AddRange(DocumentLineProducts.CheckRequest(request.Items, endpoint));
+            if (refused.Count > 0)
+            {
+                return BadRequest(ApiResponse<DocumentDto>.Error("VAT margin invoice not created; nothing was saved", refused));
+            }
+
             var result = await _sferaService.ExecuteWithLockAsync<(bool Success, DocumentDto? Data, string Message, List<string> Errors)>(() =>
             {
                 var dokumentySprzedazy = _sferaService.GetManager("DokumentySprzedazy");
@@ -4780,8 +4823,17 @@ public class DocumentsController : ControllerBase
                     return (false, null, "Failed to get DokumentySprzedazy manager", new List<string>());
                 }
 
+                // The lines and the named warehouse are matched before the invoice is created; any miss refuses it.
+                var lineErrors = new List<string>();
+                var warehouse = CustomerOrderCreator.ResolveWarehouse(_sferaService.GetSfera(), request.WarehouseSymbol, lineErrors);
+                var lines = DocumentLineProducts.Resolve(_sferaService.GetSfera(), request.Items, lineErrors);
+                if (lines == null)
+                {
+                    return (false, null, "VAT margin invoice not created: not everything it names is in Nexo; nothing was saved", lineErrors);
+                }
+
                 // A named branch: the document is created in it outright (RequestBranch); otherwise as before.
-                var inBranch = RequestBranch.Create(_sferaService.GetSfera(), branch, request.WarehouseSymbol, RequestBranch.Kind.VatMarginInvoice);
+                var inBranch = RequestBranch.Create(_sferaService.GetSfera(), branch, warehouse?.Symbol, RequestBranch.Kind.VatMarginInvoice);
                 if (inBranch.Refusal != null)
                 {
                     return (false, null, inBranch.Refusal, new List<string> { inBranch.Refusal });
@@ -4796,25 +4848,9 @@ public class DocumentsController : ControllerBase
                         return (false, null, customerRefusal, new List<string> { customerRefusal });
                     }
 
-                    if (!string.IsNullOrEmpty(request.WarehouseSymbol))
+                    if (warehouse != null)
                     {
-                        var magazyny = _sferaService.GetManager("Magazyny");
-                        if (magazyny != null)
-                        {
-                            dynamic? magazyn = null;
-                            foreach (var m in DynamicPropertyHelper.SafeGetAll((object)magazyny))
-                            {
-                                if (DynamicPropertyHelper.GetString(m, "Symbol") == request.WarehouseSymbol)
-                                {
-                                    magazyn = m;
-                                    break;
-                                }
-                            }
-                            if (magazyn != null)
-                            {
-                                dane.Magazyn = magazyn;
-                            }
-                        }
+                        dane.Magazyn = warehouse;
                     }
 
                     if (request.IssueDate.HasValue)
@@ -4830,18 +4866,12 @@ public class DocumentsController : ControllerBase
                         dane.DataSprzedazy = request.SaleDate.Value;
                     }
 
-                    // Set notes (skip for invoices and receipts to avoid "Import ILUO" remarks)
-                    if (!string.IsNullOrEmpty(request.Notes) && !ShouldSkipImportRemarksForContext("VatMarginInvoice"))
+                    // Add the matched lines; one Nexo does not take aborts the invoice unsaved
+                    var addErrors = AddItemsToDocumentById(faktura, lines);
+                    if (addErrors.Count > 0)
                     {
-                        dane.Uwagi = request.Notes;
+                        return (false, null, "VAT margin invoice not created: not every line could be added; nothing was saved", addErrors);
                     }
-                    else if (!string.IsNullOrEmpty(request.Notes))
-                    {
-                        _logger.LogInformation("Skipping notes for VatMarginInvoice");
-                    }
-
-                    // Add items
-                    AddItemsToDocument(faktura, request.Items);
 
                     if (RequestBranch.Check(branch, (object)dane, RequestBranch.Kind.VatMarginInvoice, "before the number and Zapisz()", _logger) is { } saveBranchRefusal)
                     {
@@ -4920,6 +4950,14 @@ public class DocumentsController : ControllerBase
 
             var result = await _sferaService.ExecuteWithLockAsync<(bool Success, DocumentDto? Data, string Message, List<string> Errors)>(() =>
             {
+                // A named warehouse Nexo lacks is refused, never replaced by the default one.
+                var warehouseErrors = new List<string>();
+                var warehouse = CustomerOrderCreator.ResolveWarehouse(_sferaService.GetSfera(), request.WarehouseSymbol, warehouseErrors);
+                if (warehouseErrors.Count > 0)
+                {
+                    return (false, null, "Orders not realized: unknown warehouse; nothing was saved", warehouseErrors);
+                }
+
                 // Get managers
                 var zamowieniaManager = _sferaService.GetManager("ZamowieniaOdKlientow");
                 if (zamowieniaManager == null)
@@ -4995,20 +5033,9 @@ public class DocumentsController : ControllerBase
                     dynamic dane = dokument.Dane;
 
                     // Set warehouse if specified
-                    if (!string.IsNullOrEmpty(request.WarehouseSymbol))
+                    if (warehouse != null)
                     {
-                        var magazyny = _sferaService.GetManager("Magazyny");
-                        if (magazyny != null)
-                        {
-                            foreach (var m in DynamicPropertyHelper.SafeGetAll((object)magazyny))
-                            {
-                                if (DynamicPropertyHelper.GetString(m, "Symbol") == request.WarehouseSymbol)
-                                {
-                                    dokument.Dokument.Magazyn = m;
-                                    break;
-                                }
-                            }
-                        }
+                        dokument.Dokument.Magazyn = warehouse;
                     }
 
                     // Set dates if specified
@@ -5026,11 +5053,14 @@ public class DocumentsController : ControllerBase
                     }
 
                     // Reserve number if requested
+                    // Given back on every way out that surely saved nothing; kept when Zapisz() threw (NumberReservation).
+                    using var reservation = new NumberReservation(() => ReleaseReservedNumber((object)dokument, documentTypeName));
                     if (request.ReserveNumber)
                     {
                         try
                         {
                             dokument.ZarezerwujNumer();
+                            reservation.Reserved();
                             _logger.LogInformation("Reserved document number: {Number}", (string?)dokument.PodajPodgladNumeru()?.ToString() ?? "");
                         }
                         catch (Exception ex)
@@ -5175,9 +5205,11 @@ public class DocumentsController : ControllerBase
                     }
 
                     // Save the document
+                    reservation.SaveAttempted();
                     bool saved = (bool)dokument.Zapisz();
                     if (saved)
                     {
+                        reservation.Saved();
                         string? fullNumber = DynamicPropertyHelper.GetString(dane, "NumerWewnetrzny", "PelnaSygnatura");
                         _logger.LogInformation("Created {DocumentType} {Number} from {OrderCount} orders",
                             documentTypeName, fullNumber, orders.Count);
@@ -5186,6 +5218,7 @@ public class DocumentsController : ControllerBase
                     }
                     else
                     {
+                        reservation.NotSaved();
                         var errors = GetBusinessObjectErrors(dokument);
                         _logger.LogWarning("Failed to save realized document. Errors: {Errors}", (object)string.Join("; ", errors));
                         return (false, null, $"Failed to create {documentTypeName}", errors);
@@ -5239,131 +5272,16 @@ public class DocumentsController : ControllerBase
         return null;
     }
 
-    private void AddItemsToDocument(dynamic dokument, List<CreateDocumentItemRequest> items, bool usePurchaseUnit = false)
-    {
-        if (items == null || !items.Any()) return;
-
-        var asortymentyManager = _sferaService.GetManager("Asortymenty");
-        if (asortymentyManager == null) return;
-
-        foreach (var item in items)
-        {
-            dynamic? asortyment = null;
-
-            if (item.ProductId.HasValue)
-            {
-                foreach (var a in DynamicPropertyHelper.SafeGetAll((object)asortymentyManager))
-                {
-                    if (DynamicPropertyHelper.GetId(a) == item.ProductId.Value)
-                    {
-                        asortyment = a;
-                        break;
-                    }
-                }
-            }
-            else if (!string.IsNullOrEmpty(item.ProductSymbol))
-            {
-                foreach (var a in DynamicPropertyHelper.SafeGetAll((object)asortymentyManager))
-                {
-                    if (DynamicPropertyHelper.GetString(a, "Symbol") == item.ProductSymbol)
-                    {
-                        asortyment = a;
-                        break;
-                    }
-                }
-            }
-
-            if (asortyment != null)
-            {
-                // Requested unit (item.Unit) wins; otherwise the product's default purchase/sale unit
-                var jednostka = DynamicPropertyHelper.FindProductUnit(asortyment, item.Unit)
-                    ?? (usePurchaseUnit
-                        ? (DynamicPropertyHelper.GetProperty(asortyment, "JednostkaZakupu") ??
-                           DynamicPropertyHelper.GetProperty(asortyment, "JednostkaSprzedazy"))
-                        : DynamicPropertyHelper.GetProperty(asortyment, "JednostkaSprzedazy"));
-
-                var pozycja = dokument.Pozycje.Dodaj(asortyment, item.Quantity, jednostka);
-
-                if (item.PriceNet.HasValue && pozycja != null)
-                {
-                    pozycja.Dane.CenaNetto = item.PriceNet.Value;
-                }
-
-                if (item.DiscountPercent.HasValue && pozycja != null)
-                {
-                    pozycja.Dane.RabatProcent = item.DiscountPercent.Value;
-                }
-            }
-            else if (!string.IsNullOrEmpty(item.Name))
-            {
-                _logger.LogWarning("Product not found for item: {Name}", item.Name);
-            }
-        }
-    }
-
-    private void AddReceiptItems(dynamic paragon, List<CreateDocumentItemRequest> items)
-    {
-        if (items == null || !items.Any()) return;
-
-        var asortymentyManager = _sferaService.GetManager("Asortymenty");
-        if (asortymentyManager == null) return;
-
-        foreach (var item in items)
-        {
-            dynamic? asortyment = null;
-
-            if (item.ProductId.HasValue)
-            {
-                foreach (var a in DynamicPropertyHelper.SafeGetAll((object)asortymentyManager))
-                {
-                    if (DynamicPropertyHelper.GetId(a) == item.ProductId.Value)
-                    {
-                        asortyment = a;
-                        break;
-                    }
-                }
-            }
-            else if (!string.IsNullOrEmpty(item.ProductSymbol))
-            {
-                foreach (var a in DynamicPropertyHelper.SafeGetAll((object)asortymentyManager))
-                {
-                    if (DynamicPropertyHelper.GetString(a, "Symbol") == item.ProductSymbol)
-                    {
-                        asortyment = a;
-                        break;
-                    }
-                }
-            }
-
-            if (asortyment != null)
-            {
-                var jednostka = DynamicPropertyHelper.FindProductUnit(asortyment, item.Unit)
-                             ?? DynamicPropertyHelper.GetProperty(asortyment, "JednostkaSprzedazy");
-                var pozycja = paragon.Pozycje.Dodaj(asortyment, item.Quantity, jednostka);
-
-                if (item.PriceNet.HasValue && pozycja != null)
-                {
-                    pozycja.Dane.CenaNetto = item.PriceNet.Value;
-                }
-                else if (item.PriceGross.HasValue && pozycja != null)
-                {
-                    pozycja.Dane.CenaBrutto = item.PriceGross.Value;
-                }
-
-                if (item.DiscountPercent.HasValue && pozycja != null)
-                {
-                    pozycja.Dane.RabatProcent = item.DiscountPercent.Value;
-                }
-            }
-        }
-    }
-
     /// <summary>
-    /// Adds the lines of an FZ or ZK, matched to their cards beforehand (<see cref="DocumentLineProducts.Resolve"/>), with
-    /// <c>Pozycje.Dodaj</c> (EF6-safe on the SDK thread). Returns one error per line Nexo did not add or whose requested
-    /// price could not be set; the caller then saves nothing. No line is skipped.
+    /// Adds the lines of a document (FS, PA, FZ, ZK, advance or VAT margin invoice), matched to their cards beforehand
+    /// (<see cref="DocumentLineProducts.Resolve"/>), with <c>Pozycje.Dodaj</c> (EF6-safe on the SDK thread). Returns one
+    /// error per line Nexo did not add or whose requested price, VAT rate or warehouse could not be set; the caller then
+    /// saves nothing. No line is skipped.
     /// </summary>
-    private List<string> AddItemsToDocumentById(dynamic dokument, List<DocumentLineProducts.Line> lines)
+    /// <param name="preferGross">The document calculates from gross: a line with both prices takes its gross price.</param>
+    /// <param name="documentWarehouse">Set on every line that names no warehouse of its own (FS); null leaves it to Nexo.</param>
+    private List<string> AddItemsToDocumentById(dynamic dokument, List<DocumentLineProducts.Line> lines, bool preferGross = false,
+        InsERT.Moria.ModelDanych.Magazyn? documentWarehouse = null)
     {
         var errors = new List<string>();
         for (var i = 0; i < lines.Count; i++)
@@ -5384,8 +5302,21 @@ public class DocumentsController : ControllerBase
 
             pozycja.Ilosc = item.Quantity;
 
+            // Before the price: a price from gross is split with this rate.
+            if (!ApplyLineVat((object)pozycja, item.VatRate))
+            {
+                errors.Add($"items[{i}].vatRate: VAT rate {item.VatRate} could not be set on the line of product {product.Symbol}.");
+            }
+
+            if ((line.Warehouse ?? documentWarehouse) is { } warehouse
+                && !TrySetLineWarehouse((object)pozycja, warehouse)
+                && line.Warehouse != null)
+            {
+                errors.Add($"items[{i}].warehouseSymbol: warehouse {warehouse.Symbol} could not be set on the line of product {product.Symbol}.");
+            }
+
             // The price member varies by document type: the line's Cena first, then the line itself.
-            if (item.PriceNet is decimal net
+            if (item.PriceNet is decimal net && !(preferGross && item.PriceGross.HasValue)
                 && !TrySetLinePrice(pozycja, net, new[] { "NettoPrzedRabatem", "Netto" }, new[] { "CenaJednostkowa", "CenaNetto", "CenaNettoPoRabacie" }))
             {
                 errors.Add($"items[{i}].priceNet: the net price of product {product.Symbol} could not be set on the line.");
@@ -5397,26 +5328,12 @@ public class DocumentsController : ControllerBase
             }
         }
 
-        _logger.LogInformation("AddItemsToDocumentById: {Added} of {Total} lines added", lines.Count - errors.Count, lines.Count);
+        _logger.LogInformation("AddItemsToDocumentById: {Total} lines, {Errors} errors", lines.Count, errors.Count);
         return errors;
     }
 
     /// <summary>Gives back a number reserved for a document that is not saved (<c>IObiektNumerowany.ZwolnijNumer</c>).</summary>
-    private void ReleaseReservedNumber(object document, string kind)
-    {
-        try
-        {
-            if (document is InsERT.Moria.Numeracja.IObiektNumerowany numbered)
-            {
-                numbered.ZwolnijNumer();
-            }
-        }
-        catch (Exception ex)
-        {
-            // A reservation that stays can block the number; the log is the only trace of it.
-            _logger.LogError(ex, "Releasing the reserved {Kind} number failed", kind);
-        }
-    }
+    private void ReleaseReservedNumber(object document, string kind) => ReservedNumberRelease.Release(document, kind, _logger);
 
     /// <summary>Sets a line price on the first member that takes it: <paramref name="onPrice"/> on <c>Cena</c>, then <paramref name="onLine"/>.</summary>
     private static bool TrySetLinePrice(dynamic pozycja, decimal value, string[] onPrice, string[] onLine)
@@ -5446,528 +5363,37 @@ public class DocumentsController : ControllerBase
     }
 
     /// <summary>
-    /// Add items to sales invoice (FS) using full asortyment object pattern
-    /// This method provides better compatibility with DokumentSprzedazyBO
+    /// Sets the line's warehouse (<c>PozycjaDokumentu.Magazyn</c>); false when Nexo does not take it. Assigned directly, not
+    /// through <c>TrySetProperty</c>, which refuses an entity whose EF6 proxy type differs from the member's type.
     /// </summary>
-    private void AddSalesInvoiceItems(dynamic faktura, List<CreateDocumentItemRequest>? items)
+    private bool TrySetLineWarehouse(object pozycja, InsERT.Moria.ModelDanych.Magazyn warehouse)
     {
-        if (items == null || !items.Any())
-        {
-            _logger.LogWarning("[FS-v2] AddSalesInvoiceItems: No items to add");
-            return;
-        }
-
-        var asortymentyManager = _sferaService.GetManager("Asortymenty");
-        if (asortymentyManager == null)
-        {
-            _logger.LogError("[FS-v2] AddSalesInvoiceItems: Asortymenty manager is null!");
-            return;
-        }
-
-        // Get default warehouse from document for positions without explicit warehouse
-        dynamic? defaultMagazyn = null;
-        string? defaultMagazynSymbol = null;
         try
         {
-            defaultMagazyn = faktura.Dokument.Magazyn;
-            if (defaultMagazyn != null)
-            {
-                defaultMagazynSymbol = DynamicPropertyHelper.GetString(defaultMagazyn, "Symbol");
-                _logger.LogInformation("[FS-v2] Default warehouse for positions: {Symbol}", (object)(defaultMagazynSymbol ?? "(unknown)"));
-            }
+            ((dynamic)pozycja).Magazyn = warehouse;
+            return true;
         }
-        catch (Exception magEx)
+        catch (Exception ex)
         {
-            _logger.LogDebug("[FS-v2] Could not get document warehouse: {Msg}", magEx.Message);
-        }
-
-        // Get Magazyny manager for looking up warehouses by symbol
-        var magazynyManager = _sferaService.GetManager("Magazyny");
-        Dictionary<string, dynamic> warehouseCache = new Dictionary<string, dynamic>(StringComparer.OrdinalIgnoreCase);
-
-        // Cache the default warehouse
-        if (defaultMagazyn != null && !string.IsNullOrEmpty(defaultMagazynSymbol))
-        {
-            warehouseCache[defaultMagazynSymbol] = defaultMagazyn;
-        }
-
-        int addedCount = 0;
-        int skippedCount = 0;
-
-        foreach (var item in items)
-        {
-            string searchKey = item.ProductSymbol ?? item.ProductId?.ToString() ?? "unknown";
-
-            _logger.LogInformation("[FS-v2] Adding item: Symbol={Symbol}, ProductId={Id}, Qty={Qty}",
-                (object)(item.ProductSymbol ?? "(null)"), (object)(item.ProductId?.ToString() ?? "(null)"), item.Quantity);
-
-            try
-            {
-                // Try different Dodaj patterns
-                dynamic? pozycja = null;
-
-                // Pattern 0 (SDK Pattern): Dodaj(symbol) - simplest SDK pattern from examples
-                // This is the recommended approach according to SDK documentation
-                if (!string.IsNullOrEmpty(item.ProductSymbol))
-                {
-                    try
-                    {
-                        pozycja = faktura.Pozycje.Dodaj(item.ProductSymbol);
-                        if (pozycja != null)
-                        {
-                            pozycja.Ilosc = item.Quantity;
-                            _logger.LogDebug("[FS-v2] Dodaj(symbol) + Ilosc succeeded for {Symbol}", (object)item.ProductSymbol);
-                        }
-                    }
-                    catch (Exception ex0)
-                    {
-                        _logger.LogDebug("[FS-v2] Dodaj(symbol) failed: {Msg}", ex0.Message);
-                    }
-                }
-
-                // If Pattern 0 failed, look up asortyment and try other patterns
-                dynamic? asortyment = null;
-                int towarId = 0;
-                string towarSymbol = searchKey;
-                dynamic? jednostka = null;
-
-                if (pozycja == null)
-                {
-                    // Find product by ID or Symbol
-                    if (item.ProductId.HasValue)
-                    {
-                        foreach (var a in DynamicPropertyHelper.SafeGetAll((object)asortymentyManager))
-                        {
-                            if (DynamicPropertyHelper.GetId(a) == item.ProductId.Value)
-                            {
-                                asortyment = a;
-                                break;
-                            }
-                        }
-                    }
-                    else if (!string.IsNullOrEmpty(item.ProductSymbol))
-                    {
-                        foreach (var a in DynamicPropertyHelper.SafeGetAll((object)asortymentyManager))
-                        {
-                            if (DynamicPropertyHelper.GetString(a, "Symbol") == item.ProductSymbol)
-                            {
-                                asortyment = a;
-                                break;
-                            }
-                        }
-                    }
-
-                    if (asortyment == null)
-                    {
-                        _logger.LogWarning("[FS-v2] AddSalesInvoiceItems: Product not found: {SearchKey}", searchKey);
-                        skippedCount++;
-                        continue;
-                    }
-
-                    // Get product info for logging and other patterns
-                    towarId = DynamicPropertyHelper.GetId(asortyment);
-                    towarSymbol = DynamicPropertyHelper.GetString(asortyment, "Symbol") ?? towarId.ToString();
-                    jednostka = DynamicPropertyHelper.FindProductUnit(asortyment, item.Unit)
-                             ?? DynamicPropertyHelper.GetProperty(asortyment, "JednostkaSprzedazy");
-
-                    _logger.LogDebug("[FS-v2] Found product: Id={Id}, Symbol={Symbol}, Unit={Unit}",
-                        towarId, (object)towarSymbol, (object)(jednostka?.ToString() ?? "(null)"));
-
-                    // Pattern 1: Dodaj(asortyment, ilosc, jednostka) - full pattern like warehouse documents
-                    try
-                    {
-                        if (jednostka != null)
-                        {
-                            pozycja = faktura.Pozycje.Dodaj(asortyment, item.Quantity, jednostka);
-                            if (pozycja != null)
-                            {
-                                _logger.LogDebug("[FS-v2] Dodaj(asortyment, qty, jednostka) succeeded");
-                            }
-                        }
-                    }
-                    catch (Exception ex1)
-                    {
-                        _logger.LogDebug("[FS-v2] Dodaj(asortyment, qty, jednostka) failed: {Msg}", ex1.Message);
-                    }
-
-                    // Pattern 2: Dodaj(towarId) then set Ilosc
-                    if (pozycja == null)
-                    {
-                        try
-                        {
-                            pozycja = faktura.Pozycje.Dodaj(towarId);
-                            if (pozycja != null)
-                            {
-                                pozycja.Ilosc = item.Quantity;
-                                _logger.LogDebug("[FS-v2] Dodaj(towarId) + Ilosc assignment succeeded");
-                            }
-                        }
-                        catch (Exception ex2)
-                        {
-                            _logger.LogDebug("[FS-v2] Dodaj(towarId) failed: {Msg}", ex2.Message);
-                        }
-                    }
-
-                    // Pattern 3: Dodaj(asortyment) then set Ilosc
-                    if (pozycja == null)
-                    {
-                        try
-                        {
-                            pozycja = faktura.Pozycje.Dodaj(asortyment);
-                            if (pozycja != null)
-                            {
-                                pozycja.Ilosc = item.Quantity;
-                                _logger.LogDebug("[FS-v2] Dodaj(asortyment) + Ilosc assignment succeeded");
-                            }
-                        }
-                        catch (Exception ex3)
-                        {
-                            _logger.LogDebug("[FS-v2] Dodaj(asortyment) failed: {Msg}", ex3.Message);
-                        }
-                    }
-                }
-
-                if (pozycja != null)
-                {
-                    ApplyLineVat(pozycja, item.VatRate, "FS-v2");
-
-                    // Log pozycja properties
-                    try
-                    {
-                        var pozType = ((object)pozycja).GetType();
-                        _logger.LogDebug("[FS-v2] pozycja type: {Type}", pozType.FullName);
-
-                        // Check if Ilosc was set
-                        var ilosc = pozycja.Ilosc;
-                        _logger.LogDebug("[FS-v2] pozycja.Ilosc = {Ilosc}", (object)(ilosc?.ToString() ?? "(null)"));
-                    }
-                    catch (Exception propEx)
-                    {
-                        _logger.LogDebug("[FS-v2] Could not read pozycja properties: {Msg}", propEx.Message);
-                    }
-
-                    // Set warehouse on position (critical for stock management!)
-                    // Use item's warehouse if specified, otherwise use document default
-                    dynamic? pozycjaMagazyn = defaultMagazyn;
-                    string? pozycjaMagazynSymbol = defaultMagazynSymbol;
-
-                    if (!string.IsNullOrEmpty(item.WarehouseSymbol))
-                    {
-                        // Try to get from cache first
-                        if (warehouseCache.TryGetValue(item.WarehouseSymbol, out var cachedMag))
-                        {
-                            pozycjaMagazyn = cachedMag;
-                            pozycjaMagazynSymbol = item.WarehouseSymbol;
-                        }
-                        else if (magazynyManager != null)
-                        {
-                            // Look up warehouse by symbol
-                            foreach (var m in DynamicPropertyHelper.SafeGetAll((object)magazynyManager))
-                            {
-                                if (DynamicPropertyHelper.GetString(m, "Symbol") == item.WarehouseSymbol)
-                                {
-                                    pozycjaMagazyn = m;
-                                    pozycjaMagazynSymbol = item.WarehouseSymbol;
-                                    warehouseCache[item.WarehouseSymbol] = m;
-                                    break;
-                                }
-                            }
-                        }
-
-                        if (pozycjaMagazynSymbol != item.WarehouseSymbol)
-                        {
-                            _logger.LogWarning("[FS-v2] Warehouse '{Symbol}' not found for item, using default", item.WarehouseSymbol);
-                        }
-                    }
-
-                    if (pozycjaMagazyn != null)
-                    {
-                        try
-                        {
-                            // Try direct property
-                            if (DynamicPropertyHelper.TrySetProperty(pozycja, "Magazyn", pozycjaMagazyn))
-                            {
-                                _logger.LogDebug("[FS-v2] Set pozycja.Magazyn = {Symbol}", (object)(pozycjaMagazynSymbol ?? "?"));
-                            }
-                            else
-                            {
-                                // Try Dane.Magazyn
-                                try
-                                {
-                                    pozycja.Dane.Magazyn = pozycjaMagazyn;
-                                    _logger.LogDebug("[FS-v2] Set pozycja.Dane.Magazyn = {Symbol}", (object)(pozycjaMagazynSymbol ?? "?"));
-                                }
-                                catch (Exception daneEx)
-                                {
-                                    _logger.LogDebug("[FS-v2] Could not set Dane.Magazyn: {Msg}", daneEx.Message);
-                                }
-                            }
-                        }
-                        catch (Exception magPozEx)
-                        {
-                            _logger.LogDebug("[FS-v2] Could not set warehouse on position: {Msg}", magPozEx.Message);
-                        }
-                    }
-                    else
-                    {
-                        _logger.LogWarning("[FS-v2] No warehouse available for position - this may cause save failure");
-                    }
-
-                    // Set price if provided - prefer gross price if document is calculated from brutto
-                    if (item.PriceGross.HasValue)
-                    {
-                        bool priceSet = false;
-
-                        // Try nested Cena object for gross price
-                        try
-                        {
-                            var cenaObj = pozycja.Cena;
-                            if (cenaObj != null)
-                            {
-                                if (DynamicPropertyHelper.TrySetProperty(cenaObj, "BruttoPrzedRabatem", item.PriceGross.Value))
-                                {
-                                    priceSet = true;
-                                    _logger.LogDebug("[FS-v2] Set Cena.BruttoPrzedRabatem = {Price}", item.PriceGross.Value);
-                                }
-                                else if (DynamicPropertyHelper.TrySetProperty(cenaObj, "Brutto", item.PriceGross.Value))
-                                {
-                                    priceSet = true;
-                                    _logger.LogDebug("[FS-v2] Set Cena.Brutto = {Price}", item.PriceGross.Value);
-                                }
-                            }
-                        }
-                        catch { }
-
-                        if (!priceSet)
-                        {
-                            if (DynamicPropertyHelper.TrySetProperty(pozycja, "CenaBrutto", item.PriceGross.Value))
-                            {
-                                _logger.LogDebug("[FS-v2] Set CenaBrutto = {Price}", item.PriceGross.Value);
-                            }
-                            else if (DynamicPropertyHelper.TrySetProperty(pozycja, "CenaJednostkowaBrutto", item.PriceGross.Value))
-                            {
-                                _logger.LogDebug("[FS-v2] Set CenaJednostkowaBrutto = {Price}", item.PriceGross.Value);
-                            }
-                        }
-                    }
-                    else if (item.PriceNet.HasValue)
-                    {
-                        bool priceSet = false;
-
-                        // Try nested Cena object for net price
-                        try
-                        {
-                            var cenaObj = pozycja.Cena;
-                            if (cenaObj != null)
-                            {
-                                if (DynamicPropertyHelper.TrySetProperty(cenaObj, "NettoPrzedRabatem", item.PriceNet.Value))
-                                {
-                                    priceSet = true;
-                                    _logger.LogDebug("[FS-v2] Set Cena.NettoPrzedRabatem = {Price}", item.PriceNet.Value);
-                                }
-                                else if (DynamicPropertyHelper.TrySetProperty(cenaObj, "Netto", item.PriceNet.Value))
-                                {
-                                    priceSet = true;
-                                    _logger.LogDebug("[FS-v2] Set Cena.Netto = {Price}", item.PriceNet.Value);
-                                }
-                            }
-                        }
-                        catch { }
-
-                        if (!priceSet)
-                        {
-                            if (DynamicPropertyHelper.TrySetProperty(pozycja, "CenaJednostkowa", item.PriceNet.Value))
-                            {
-                                _logger.LogDebug("[FS-v2] Set CenaJednostkowa = {Price}", item.PriceNet.Value);
-                            }
-                            else if (DynamicPropertyHelper.TrySetProperty(pozycja, "CenaNetto", item.PriceNet.Value))
-                            {
-                                _logger.LogDebug("[FS-v2] Set CenaNetto = {Price}", item.PriceNet.Value);
-                            }
-                        }
-                    }
-
-                    addedCount++;
-                    _logger.LogInformation("[FS-v2] Added item successfully: {Symbol}, Qty={Qty}", (object)towarSymbol, item.Quantity);
-                }
-                else
-                {
-                    _logger.LogWarning("[FS-v2] All Dodaj patterns failed for: {SearchKey}", searchKey);
-                    skippedCount++;
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "[FS-v2] Exception adding item {SearchKey}", searchKey);
-                skippedCount++;
-            }
-        }
-
-        _logger.LogInformation("[FS-v2] AddSalesInvoiceItems completed: {Added} added, {Skipped} skipped out of {Total} items",
-            addedCount, skippedCount, items.Count);
-
-        if (addedCount == 0)
-        {
-            _logger.LogError("[FS-v2] NO ITEMS WERE ADDED! Document will likely fail to save.");
+            _logger.LogWarning(ex, "Setting warehouse {Warehouse} on a line failed", warehouse.Symbol);
+            return false;
         }
     }
 
     /// <summary>
-    /// The line's VAT rate from the request (<see cref="LineVat"/>), set before its price. The rate was checked before the
-    /// document was started, so a miss here means the line had nowhere to take it; logged, the totals check shows it.
+    /// Sets the line's VAT rate from the request (<see cref="LineVat"/>), before its price. True when the request names
+    /// none. The rate was checked before the document was started, so false means the line had nowhere to take it; the
+    /// caller then saves nothing.
     /// </summary>
-    private void ApplyLineVat(dynamic pozycja, string? vatRate, string tag)
+    private bool ApplyLineVat(object pozycja, string? vatRate)
     {
         if (string.IsNullOrWhiteSpace(vatRate))
         {
-            return;
+            return true;
         }
 
         var rate = LineVat.Find(_sferaService.GetSfera(), vatRate);
-        if (rate == null || !LineVat.Apply(pozycja, rate))
-        {
-            _logger.LogWarning("[{Tag}] VAT rate {Rate} not set on the line", tag, vatRate);
-        }
-    }
-
-    /// <summary>
-    /// Add items to receipt using product ID (required for EF6 compatibility)
-    /// CRITICAL: This pattern works correctly with WindowsFormsSynchronizationContext
-    /// </summary>
-    /// <param name="preferGross">The document calculates from gross: a line with both prices takes its gross price.</param>
-    private void AddReceiptItemsById(dynamic paragon, List<CreateDocumentItemRequest> items, bool preferGross = false)
-    {
-        if (items == null || !items.Any())
-        {
-            _logger.LogWarning("[PA] AddReceiptItemsById: No items provided");
-            return;
-        }
-
-        var asortymentyManager = _sferaService.GetManager("Asortymenty");
-        if (asortymentyManager == null)
-        {
-            _logger.LogError("[PA] AddReceiptItemsById: Failed to get Asortymenty manager");
-            return;
-        }
-
-        _logger.LogInformation("[PA] AddReceiptItemsById: Adding {Count} items to receipt", items.Count);
-        int addedCount = 0;
-
-        foreach (var item in items)
-        {
-            dynamic? asortyment = null;
-
-            if (item.ProductId.HasValue)
-            {
-                foreach (var a in DynamicPropertyHelper.SafeGetAll((object)asortymentyManager))
-                {
-                    if (DynamicPropertyHelper.GetId(a) == item.ProductId.Value)
-                    {
-                        asortyment = a;
-                        break;
-                    }
-                }
-                if (asortyment == null)
-                {
-                    _logger.LogWarning("[PA] Product with ID {Id} not found", item.ProductId.Value);
-                }
-            }
-            else if (!string.IsNullOrEmpty(item.ProductSymbol))
-            {
-                foreach (var a in DynamicPropertyHelper.SafeGetAll((object)asortymentyManager))
-                {
-                    if (DynamicPropertyHelper.GetString(a, "Symbol") == item.ProductSymbol)
-                    {
-                        asortyment = a;
-                        break;
-                    }
-                }
-                if (asortyment == null)
-                {
-                    _logger.LogWarning("[PA] Product with Symbol '{Symbol}' not found", item.ProductSymbol);
-                }
-            }
-
-            if (asortyment != null)
-            {
-                int towarId = DynamicPropertyHelper.GetId(asortyment);
-                string? symbol = DynamicPropertyHelper.GetString(asortyment, "Symbol");
-                _logger.LogDebug("[PA] Adding product {Symbol} (ID: {Id}) to receipt", symbol ?? "(unknown)", towarId);
-                
-                // CRITICAL: Use Pozycje.Dodaj(towarId) pattern for EF6 compatibility
-                var requestedUnit = DynamicPropertyHelper.FindProductUnit(asortyment, item.Unit);
-                var pozycja = requestedUnit != null
-                    ? paragon.Pozycje.Dodaj(asortyment, item.Quantity, requestedUnit)
-                    : paragon.Pozycje.Dodaj(towarId);
-
-                if (pozycja != null)
-                {
-                    pozycja.Ilosc = item.Quantity;
-                    ApplyLineVat(pozycja, item.VatRate, "PA");
-                    addedCount++;
-                    _logger.LogInformation("[PA] Added position: Product={Symbol}, Qty={Qty}", symbol ?? "(unknown)", item.Quantity);
-
-                    // Set price - try multiple property names as they vary by document type.
-                    // From gross, a line with both prices takes the gross one (ILUO's line price), as the FS path does.
-                    if (item.PriceNet.HasValue && !(preferGross && item.PriceGross.HasValue))
-                    {
-                        bool priceSet = false;
-                        try
-                        {
-                            var cenaObj = pozycja.Cena;
-                            if (cenaObj != null)
-                            {
-                                if (DynamicPropertyHelper.TrySetProperty(cenaObj, "NettoPrzedRabatem", item.PriceNet.Value))
-                                    priceSet = true;
-                                else if (DynamicPropertyHelper.TrySetProperty(cenaObj, "Netto", item.PriceNet.Value))
-                                    priceSet = true;
-                            }
-                        }
-                        catch { }
-
-                        if (!priceSet)
-                        {
-                            if (!DynamicPropertyHelper.TrySetProperty(pozycja, "CenaJednostkowa", item.PriceNet.Value))
-                                if (!DynamicPropertyHelper.TrySetProperty(pozycja, "CenaNetto", item.PriceNet.Value))
-                                    DynamicPropertyHelper.TrySetProperty(pozycja, "CenaNettoPoRabacie", item.PriceNet.Value);
-                        }
-                    }
-                    else if (item.PriceGross.HasValue)
-                    {
-                        bool priceSet = false;
-                        try
-                        {
-                            var cenaObj = pozycja.Cena;
-                            if (cenaObj != null)
-                            {
-                                if (DynamicPropertyHelper.TrySetProperty(cenaObj, "BruttoPrzedRabatem", item.PriceGross.Value))
-                                    priceSet = true;
-                                else if (DynamicPropertyHelper.TrySetProperty(cenaObj, "Brutto", item.PriceGross.Value))
-                                    priceSet = true;
-                            }
-                        }
-                        catch { }
-
-                        if (!priceSet)
-                        {
-                            if (!DynamicPropertyHelper.TrySetProperty(pozycja, "CenaBrutto", item.PriceGross.Value))
-                                DynamicPropertyHelper.TrySetProperty(pozycja, "CenaBruttoPoRabacie", item.PriceGross.Value);
-                        }
-                    }
-
-                    if (item.DiscountPercent.HasValue)
-                    {
-                        DynamicPropertyHelper.TrySetProperty(pozycja, "RabatProcent", item.DiscountPercent.Value);
-                    }
-                }
-                else
-                {
-                    _logger.LogError("[PA] Pozycje.Dodaj() returned null for product {Symbol} (ID: {Id})", symbol ?? "(unknown)", towarId);
-                }
-            }
-        }
-        
-        _logger.LogInformation("[PA] AddReceiptItemsById: Successfully added {Added} out of {Total} items", addedCount, items.Count);
+        return rate != null && LineVat.Apply(pozycja, rate);
     }
 
     private void AddCorrectionItems(dynamic korekta, List<CreateCorrectionItemRequest> items, bool usePurchaseUnit = false)

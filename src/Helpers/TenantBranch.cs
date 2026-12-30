@@ -40,10 +40,10 @@ public static class TenantBranch
 
     /// <summary>
     /// Creates a sales invoice (default FS configuration, as <c>UtworzFaktureSprzedazy()</c>) in <paramref name="branchSymbol"/>
-    /// with <paramref name="warehouseSymbol"/> when Nexo has that warehouse. Must run on the SDK thread; the caller
-    /// disposes the invoice.
+    /// with <paramref name="warehouseSymbol"/> (null: the operator's default; unknown: the refusal). Must run on the SDK
+    /// thread; the caller disposes the invoice.
     /// </summary>
-    public static Creation CreateSalesInvoice(Uchwyt sfera, string branchSymbol, string warehouseSymbol)
+    public static Creation CreateSalesInvoice(Uchwyt sfera, string branchSymbol, string? warehouseSymbol)
     {
         var (parameters, branchRefusal) = Parameters(sfera, branchSymbol, warehouseSymbol);
         if (parameters == null)
@@ -63,9 +63,9 @@ public static class TenantBranch
 
     /// <summary>
     /// The parameters of <c>Utworz(Konfiguracja, ParametryTworzeniaDokumentu)</c> for a document in
-    /// <paramref name="branchSymbol"/>: the unit (<see cref="FindBranch"/>), <paramref name="warehouseSymbol"/> when Nexo has
-    /// that warehouse (else null: the operator's default) and the unit's main cash register when it has one. Null with the
-    /// refusal when the unit is not found. Must run on the SDK thread.
+    /// <paramref name="branchSymbol"/>: the unit (<see cref="FindBranch"/>), <paramref name="warehouseSymbol"/> (null: the
+    /// operator's default) and the unit's main cash register when it has one. Null with the refusal when the unit or the
+    /// named warehouse is not found: an unknown warehouse used to become the operator's default. Must run on the SDK thread.
     /// </summary>
     /// <remarks>
     /// SDK 62 (<c>BazowyManagerDokumentow.WypelnijDanymi</c>): <c>MiejsceWprowadzenia</c> = <c>Oddzial</c> ??
@@ -80,12 +80,13 @@ public static class TenantBranch
             return (null, branchRefusal);
         }
 
-        Magazyn? warehouse = string.IsNullOrEmpty(warehouseSymbol)
-            ? null
-            : sfera.Magazyny().Dane.Wszystkie()
-                .Where(m => m.Symbol == warehouseSymbol)
-                .AsEnumerable()
-                .FirstOrDefault(m => string.Equals(m.Symbol, warehouseSymbol, StringComparison.Ordinal));
+        var warehouseErrors = new List<string>();
+        var warehouse = CustomerOrderCreator.ResolveWarehouse(sfera, warehouseSymbol, warehouseErrors);
+        if (warehouseErrors.Count > 0)
+        {
+            return (null, warehouseErrors[0]);
+        }
+
         StanowiskoKasowe? cashRegister = SdkMember.Read(() => branch.GlowneStanowiskoKasowe, null);
 
         return (new ParametryTworzeniaDokumentu

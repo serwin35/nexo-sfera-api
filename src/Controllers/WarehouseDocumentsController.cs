@@ -552,6 +552,18 @@ public class WarehouseDocumentsController : ControllerBase
                 return BadRequest(ApiResponse<WarehouseDocumentDto>.Error(branch.Refusal, new List<string> { branch.Refusal }));
             }
 
+            var withoutProduct = LinesWithoutAProduct(request.Items);
+            if (withoutProduct.Count > 0)
+            {
+                return BadRequest(ApiResponse<WarehouseDocumentDto>.Error(LinesNotAdded, withoutProduct));
+            }
+
+            var notApplied = FieldsNotApplied("POST /api/warehouse-documents/wz", request, ("relatedDocumentNumber", request.RelatedDocumentNumber));
+            if (notApplied.Count > 0)
+            {
+                return BadRequest(ApiResponse<WarehouseDocumentDto>.Error(NotApplied, notApplied));
+            }
+
             // Validate stock availability for outgoing document
             if (request.Items != null && request.Items.Any() && !string.IsNullOrEmpty(request.WarehouseSymbol))
             {
@@ -579,8 +591,16 @@ public class WarehouseDocumentsController : ControllerBase
                     return (false, null, "Failed to get WydaniaZewnetrzne manager", new List<string>());
                 }
 
+                // An unknown warehouse refuses the WZ before it is created (it used to go to the default warehouse).
+                var warehouseErrors = new List<string>();
+                var warehouse = CustomerOrderCreator.ResolveWarehouse(_sferaService.GetSfera(), request.WarehouseSymbol, warehouseErrors);
+                if (warehouseErrors.Count > 0)
+                {
+                    return (false, null, UnknownWarehouse, warehouseErrors);
+                }
+
                 // A named branch: the document is created in it outright (RequestBranch); otherwise as before.
-                var inBranch = RequestBranch.Create(_sferaService.GetSfera(), branch, request.WarehouseSymbol, RequestBranch.Kind.ExternalIssue);
+                var inBranch = RequestBranch.Create(_sferaService.GetSfera(), branch, warehouse?.Symbol, RequestBranch.Kind.ExternalIssue);
                 if (inBranch.Refusal != null)
                 {
                     return (false, null, inBranch.Refusal, new List<string> { inBranch.Refusal });
@@ -594,24 +614,10 @@ public class WarehouseDocumentsController : ControllerBase
                         return (false, null, contractorRefusal, new List<string> { contractorRefusal });
                     }
 
-                    // CRITICAL: Set warehouse on Dokument (not Dane!) - required for document numbering
-                    var magazynyManager = _sferaService.GetManager("Magazyny");
-                    if (magazynyManager != null && !string.IsNullOrEmpty(request.WarehouseSymbol))
+                    // CRITICAL: Set warehouse on Dokument (not Dane!) - required for document numbering (e.g., "WZ MG/2026/01/1")
+                    if (warehouse != null)
                     {
-                        dynamic? magazyn = null;
-                        foreach (var m in DynamicPropertyHelper.SafeGetAll((object)magazynyManager))
-                        {
-                            if (DynamicPropertyHelper.GetString(m, "Symbol") == request.WarehouseSymbol)
-                            {
-                                magazyn = m;
-                                break;
-                            }
-                        }
-                        if (magazyn != null)
-                        {
-                            // Set on Dokument for proper numbering (e.g., "WZ MG/2026/01/1")
-                            wz.Dokument.Magazyn = magazyn;
-                        }
+                        wz.Dokument.Magazyn = warehouse;
                     }
 
                     // CRITICAL: Set date BEFORE reserving number (number depends on date!)
@@ -629,9 +635,12 @@ public class WarehouseDocumentsController : ControllerBase
 
                     // Reserve number AFTER setting date (number format includes year/month)
                     // Only if ReserveNumber flag is true - otherwise number is auto-assigned during Zapisz()
+                    // Given back on every way out that surely saved nothing; kept when Zapisz() threw (NumberReservation).
+                    using var reservation = new NumberReservation(() => ReservedNumberRelease.Release((object)wz, "WZ", _logger));
                     if (request.ReserveNumber)
                     {
                         wz.ZarezerwujNumer();
+                        reservation.Reserved();
                         _logger.LogInformation("Reserved WZ number: {Number}", (string?)wz.PodajPodgladNumeru()?.ToString() ?? "");
                     }
                     else
@@ -667,7 +676,12 @@ public class WarehouseDocumentsController : ControllerBase
                     }
 
                     // Add items using SDK pattern (symbol first, then fallback)
-                    AddWarehouseDocumentItemsById(wz, request.Items);
+                    var failures = new List<InterWarehouseTransferRules.ItemFailure>();
+                    AddWarehouseDocumentItemsById((object)wz, request.Items, failures);
+                    if (failures.Count > 0)
+                    {
+                        return (false, null, LinesNotAdded, InterWarehouseTransferRules.ItemErrors(failures));
+                    }
 
                     // SDK Pattern: Przelicz() before Zapisz()
                     wz.Przelicz();
@@ -678,8 +692,10 @@ public class WarehouseDocumentsController : ControllerBase
                         return (false, null, saveBranchRefusal, new List<string> { saveBranchRefusal });
                     }
 
+                    reservation.SaveAttempted();
                     if ((bool)wz.Zapisz())
                     {
+                        reservation.Saved();
                         string docNumber = wz.PodajPodgladNumeru()?.ToString() ?? "";
                         int docId = (int)wz.Dokument.Id;
                         _logger.LogInformation("Created WZ {Number}, Id={Id}", docNumber, docId);
@@ -688,6 +704,7 @@ public class WarehouseDocumentsController : ControllerBase
                     }
                     else
                     {
+                        reservation.NotSaved();
                         var errors = GetBusinessObjectErrors(wz);
                         return (false, null, "Failed to create WZ", errors);
                     }
@@ -743,13 +760,33 @@ public class WarehouseDocumentsController : ControllerBase
                 return BadRequest(ApiResponse<WarehouseDocumentDto>.Error(branch.Refusal, new List<string> { branch.Refusal }));
             }
 
+            var withoutProduct = LinesWithoutAProduct(request.Items);
+            if (withoutProduct.Count > 0)
+            {
+                return BadRequest(ApiResponse<WarehouseDocumentDto>.Error(LinesNotAdded, withoutProduct));
+            }
+
+            var notApplied = FieldsNotApplied("POST /api/warehouse-documents/pz", request);
+            if (notApplied.Count > 0)
+            {
+                return BadRequest(ApiResponse<WarehouseDocumentDto>.Error(NotApplied, notApplied));
+            }
+
             // Use thread-safe execution - EF6 is NOT thread-safe
             var result = await _sferaService.ExecuteWithLockAsync<(bool Success, WarehouseDocumentDto? Data, string Message, List<string> Errors)>(() =>
             {
-                var przyjecia = _sferaService.GetManager("PrzyjeciaZewnetrzne");
+                var przyjecia =_sferaService.GetManager("PrzyjeciaZewnetrzne");
                 if (przyjecia == null)
                 {
                     return (false, null, "Failed to get PrzyjeciaZewnetrzne manager", new List<string>());
+                }
+
+                // An unknown warehouse refuses the PZ before it is created (it used to go to the default warehouse).
+                var warehouseErrors = new List<string>();
+                var warehouse = CustomerOrderCreator.ResolveWarehouse(_sferaService.GetSfera(), request.WarehouseSymbol, warehouseErrors);
+                if (warehouseErrors.Count > 0)
+                {
+                    return (false, null, UnknownWarehouse, warehouseErrors);
                 }
 
                 // WORKAROUND for EF6 TransakcjaVAT materialization error in .NET 8:
@@ -774,7 +811,7 @@ public class WarehouseDocumentsController : ControllerBase
                 }
 
                 // A named branch: the document is created in it outright (RequestBranch); otherwise as before.
-                var inBranch = RequestBranch.Create(_sferaService.GetSfera(), branch, request.WarehouseSymbol, RequestBranch.Kind.ExternalReceipt);
+                var inBranch = RequestBranch.Create(_sferaService.GetSfera(), branch, warehouse?.Symbol, RequestBranch.Kind.ExternalReceipt);
                 if (inBranch.Refusal != null)
                 {
                     return (false, null, inBranch.Refusal, new List<string> { inBranch.Refusal });
@@ -886,24 +923,10 @@ public class WarehouseDocumentsController : ControllerBase
                         return (false, null, contractorRefusal, new List<string> { contractorRefusal });
                     }
 
-                    // CRITICAL: Set warehouse on Dokument (not Dane!) - required for document numbering
-                    var magazynyManager = _sferaService.GetManager("Magazyny");
-                    if (magazynyManager != null && !string.IsNullOrEmpty(request.WarehouseSymbol))
+                    // CRITICAL: Set warehouse on Dokument (not Dane!) - required for document numbering (e.g., "PZ MG/2026/01/1")
+                    if (warehouse != null)
                     {
-                        dynamic? magazyn = null;
-                        foreach (var m in DynamicPropertyHelper.SafeGetAll((object)magazynyManager))
-                        {
-                            if (DynamicPropertyHelper.GetString(m, "Symbol") == request.WarehouseSymbol)
-                            {
-                                magazyn = m;
-                                break;
-                            }
-                        }
-                        if (magazyn != null)
-                        {
-                            // Set on Dokument for proper numbering (e.g., "PZ MG/2026/01/1")
-                            pz.Dokument.Magazyn = magazyn;
-                        }
+                        pz.Dokument.Magazyn = warehouse;
                     }
 
                     // CRITICAL: Set date BEFORE reserving number (number depends on date!)
@@ -921,9 +944,12 @@ public class WarehouseDocumentsController : ControllerBase
 
                     // Reserve number AFTER setting date (number format includes year/month)
                     // Only if ReserveNumber flag is true - otherwise number is auto-assigned during Zapisz()
+                    // Given back on every way out that surely saved nothing; kept when Zapisz() threw (NumberReservation).
+                    using var reservation = new NumberReservation(() => ReservedNumberRelease.Release((object)pz, "PZ", _logger));
                     if (request.ReserveNumber)
                     {
                         pz.ZarezerwujNumer();
+                        reservation.Reserved();
                         _logger.LogInformation("Reserved PZ number: {Number}", (string?)pz.PodajPodgladNumeru()?.ToString() ?? "");
                     }
                     else
@@ -941,13 +967,16 @@ public class WarehouseDocumentsController : ControllerBase
                         }
                         catch (Exception ex)
                         {
-                            _logger.LogWarning("Could not set NumerZewnetrzny: {Error}", ex.Message);
+                            _logger.LogWarning(ex, "Could not set NumerZewnetrzny");
+                            const string numberRefusal = "relatedDocumentNumber: Nexo did not take the number; nothing was saved.";
+                            return (false, null, numberRefusal, new List<string> { numberRefusal });
                         }
                     }
 
                     // CRITICAL for VAT: Set external document date (DataDokumentuZewnetrznego)
-                    // This date is used for VAT settlement period and is required for PZ with financial aspect
-                    var externalDocDate = request.ExternalDocumentDate ?? request.IssueDate ?? DateTime.Now;
+                    // This date is used for VAT settlement period and is required for PZ with financial aspect.
+                    // A requested externalDocumentDate is refused above (FieldsNotApplied): no member is known to hold it.
+                    var externalDocDate = request.IssueDate ?? DateTime.Now;
                     try
                     {
                         // Try setting DataDokumentuZewnetrznego (primary property name)
@@ -1006,7 +1035,12 @@ public class WarehouseDocumentsController : ControllerBase
 
                     // Add items using SDK pattern (symbol first, then fallback)
                     var priced = new List<PricedLine>();
-                    AddWarehouseDocumentItemsById((object)pz, request.Items, priced: priced);
+                    var failures = new List<InterWarehouseTransferRules.ItemFailure>();
+                    AddWarehouseDocumentItemsById((object)pz, request.Items, failures, priced);
+                    if (failures.Count > 0)
+                    {
+                        return (false, null, LinesNotAdded, InterWarehouseTransferRules.ItemErrors(failures));
+                    }
 
                     // SDK Pattern: Przelicz() before Zapisz()
                     pz.Przelicz();
@@ -1024,8 +1058,10 @@ public class WarehouseDocumentsController : ControllerBase
                         return (false, null, saveBranchRefusal, new List<string> { saveBranchRefusal });
                     }
 
+                    reservation.SaveAttempted();
                     if ((bool)pz.Zapisz())
                     {
+                        reservation.Saved();
                         string docNumber = pz.PodajPodgladNumeru()?.ToString() ?? "";
                         int docId = (int)pz.Dokument.Id;
                         _logger.LogInformation("Created PZ {Number}, Id={Id}", docNumber, docId);
@@ -1034,6 +1070,7 @@ public class WarehouseDocumentsController : ControllerBase
                     }
                     else
                     {
+                        reservation.NotSaved();
                         var errors = GetBusinessObjectErrors(pz);
                         return (false, null, "Failed to create PZ", errors);
                     }
@@ -1084,6 +1121,18 @@ public class WarehouseDocumentsController : ControllerBase
                 return BadRequest(ApiResponse<WarehouseDocumentDto>.Error(branch.Refusal, new List<string> { branch.Refusal }));
             }
 
+            var withoutProduct = LinesWithoutAProduct(request.Items);
+            if (withoutProduct.Count > 0)
+            {
+                return BadRequest(ApiResponse<WarehouseDocumentDto>.Error(LinesNotAdded, withoutProduct));
+            }
+
+            var notApplied = FieldsNotApplied("POST /api/warehouse-documents/rw", request, FieldsOfExternalDocuments(request));
+            if (notApplied.Count > 0)
+            {
+                return BadRequest(ApiResponse<WarehouseDocumentDto>.Error(NotApplied, notApplied));
+            }
+
             // Validate stock availability for outgoing document
             // NOTE: Stock validation only works for current-date documents.
             // For historical documents, the SDK validates during Zapisz() using historical stock levels.
@@ -1119,12 +1168,20 @@ public class WarehouseDocumentsController : ControllerBase
                     return (false, null, "Failed to get RozchodyWewnetrzne manager", new List<string>());
                 }
 
+                // An unknown warehouse refuses the RW before it is created (it used to go to the default warehouse).
+                var warehouseErrors = new List<string>();
+                var warehouse = CustomerOrderCreator.ResolveWarehouse(_sferaService.GetSfera(), request.WarehouseSymbol, warehouseErrors);
+                if (warehouseErrors.Count > 0)
+                {
+                    return (false, null, UnknownWarehouse, warehouseErrors);
+                }
+
                 // Get default configuration
                 var konfiguracje = _sferaService.GetManager("Konfiguracje");
                 dynamic? konfig = konfiguracje?.DaneDomyslne?.RozchodWewnetrzny;
 
                 // A named branch: the document is created in it outright (RequestBranch); otherwise as before.
-                var inBranch = RequestBranch.Create(_sferaService.GetSfera(), branch, request.WarehouseSymbol, RequestBranch.Kind.InternalIssue);
+                var inBranch = RequestBranch.Create(_sferaService.GetSfera(), branch, warehouse?.Symbol, RequestBranch.Kind.InternalIssue);
                 if (inBranch.Refusal != null)
                 {
                     return (false, null, inBranch.Refusal, new List<string> { inBranch.Refusal });
@@ -1132,24 +1189,10 @@ public class WarehouseDocumentsController : ControllerBase
 
                 using (var rw = inBranch.Document ?? (konfig != null ? rozchody.Utworz(konfig) : rozchody.Utworz()))
                 {
-                    // CRITICAL: Set warehouse on Dokument (not Dane!) - required for document numbering
-                    var magazynyManager = _sferaService.GetManager("Magazyny");
-                    if (magazynyManager != null && !string.IsNullOrEmpty(request.WarehouseSymbol))
+                    // CRITICAL: Set warehouse on Dokument (not Dane!) - required for document numbering (e.g., "RW MG/2026/01/1")
+                    if (warehouse != null)
                     {
-                        dynamic? magazyn = null;
-                        foreach (var m in DynamicPropertyHelper.SafeGetAll((object)magazynyManager))
-                        {
-                            if (DynamicPropertyHelper.GetString(m, "Symbol") == request.WarehouseSymbol)
-                            {
-                                magazyn = m;
-                                break;
-                            }
-                        }
-                        if (magazyn != null)
-                        {
-                            // Set on Dokument for proper numbering (e.g., "RW MG/2026/01/1")
-                            rw.Dokument.Magazyn = magazyn;
-                        }
+                        rw.Dokument.Magazyn = warehouse;
                     }
 
                     // CRITICAL: Set date BEFORE reserving number (number depends on date!)
@@ -1215,9 +1258,12 @@ public class WarehouseDocumentsController : ControllerBase
 
                     // Reserve number AFTER setting date (number format includes year/month)
                     // Only if ReserveNumber flag is true - otherwise number is auto-assigned during Zapisz()
+                    // Given back on every way out that surely saved nothing; kept when Zapisz() threw (NumberReservation).
+                    using var reservation = new NumberReservation(() => ReservedNumberRelease.Release((object)rw, "RW", _logger));
                     if (request.ReserveNumber)
                     {
                         rw.ZarezerwujNumer();
+                        reservation.Reserved();
                         _logger.LogInformation("Reserved RW number: {Number}", (string?)rw.PodajPodgladNumeru()?.ToString() ?? "");
                     }
                     else
@@ -1265,7 +1311,12 @@ public class WarehouseDocumentsController : ControllerBase
                         : null;
 
                     // Add items using product ID (all validated to exist)
-                    AddWarehouseDocumentItemsById(rw, request.Items);
+                    var failures = new List<InterWarehouseTransferRules.ItemFailure>();
+                    AddWarehouseDocumentItemsById((object)rw, request.Items, failures);
+                    if (failures.Count > 0)
+                    {
+                        return (false, null, LinesNotAdded, InterWarehouseTransferRules.ItemErrors(failures));
+                    }
 
                     if (reservationBlockLifted)
                     {
@@ -1298,6 +1349,7 @@ public class WarehouseDocumentsController : ControllerBase
                         return (false, null, saveBranchRefusal, new List<string> { saveBranchRefusal });
                     }
 
+                    reservation.SaveAttempted();
                     try
                     {
                         bool saveResult = (bool)rw.Zapisz();
@@ -1305,6 +1357,7 @@ public class WarehouseDocumentsController : ControllerBase
 
                         if (saveResult)
                         {
+                            reservation.Saved();
                             string docNumber = rw.PodajPodgladNumeru()?.ToString() ?? "";
                             int docId = (int)rw.Dokument.Id;
                             _logger.LogInformation("Created RW {Number}, Id={Id}", docNumber, docId);
@@ -1313,6 +1366,7 @@ public class WarehouseDocumentsController : ControllerBase
                         }
                         else
                         {
+                            reservation.NotSaved();
                             List<string> errors = GetBusinessObjectErrors(rw);
                             _logger.LogWarning("RW Zapisz() failed. InvalidData errors: {Errors}", (object)string.Join("; ", errors));
 
@@ -1408,6 +1462,17 @@ public class WarehouseDocumentsController : ControllerBase
                     return ("notFound", null, $"Customer order with ID {request.OrderId} not found", new List<string>());
                 }
 
+                // The requested warehouse, else the order's; an unknown requested one refuses the RW before it is created.
+                var warehouseErrors = new List<string>();
+                var warehouse = CustomerOrderCreator.ResolveWarehouse(_sferaService.GetSfera(), request.WarehouseSymbol, warehouseErrors);
+                if (warehouseErrors.Count > 0)
+                {
+                    return ("badRequest", null, UnknownWarehouse, warehouseErrors);
+                }
+
+                warehouse ??= CustomerOrderCreator.ResolveWarehouse(
+                    _sferaService.GetSfera(), (string?)DynamicPropertyHelper.GetString(order, "Magazyn", "Symbol"), new List<string>());
+
                 // Selected order lines (typed PozycjaDokumentu[] so the SDK overload IEnumerable<PozycjaDokumentu> binds)
                 var selected = new List<object>();
                 foreach (var pozycja in order.Pozycje)
@@ -1457,22 +1522,10 @@ public class WarehouseDocumentsController : ControllerBase
                 dynamic? konfig = konfiguracje?.DaneDomyslne?.RozchodWewnetrzny;
                 using (var rw = konfig != null ? rozchody.Utworz(konfig) : rozchody.Utworz())
                 {
-                    // Warehouse: explicit request > order's warehouse
-                    string? warehouseSymbol = request.WarehouseSymbol ?? DynamicPropertyHelper.GetString(order, "Magazyn", "Symbol");
-                    if (!string.IsNullOrEmpty(warehouseSymbol))
+                    // Warehouse: explicit request (checked above) > order's warehouse
+                    if (warehouse != null)
                     {
-                        var magazynyManager = _sferaService.GetManager("Magazyny");
-                        if (magazynyManager != null)
-                        {
-                            foreach (var m in DynamicPropertyHelper.SafeGetAll((object)magazynyManager))
-                            {
-                                if (string.Equals(DynamicPropertyHelper.GetString(m, "Symbol"), warehouseSymbol, StringComparison.OrdinalIgnoreCase))
-                                {
-                                    rw.Dokument.Magazyn = m;
-                                    break;
-                                }
-                            }
-                        }
+                        rw.Dokument.Magazyn = warehouse;
                     }
 
                     if (request.IssueDate.HasValue)
@@ -1506,9 +1559,12 @@ public class WarehouseDocumentsController : ControllerBase
                     {
                         DynamicPropertyHelper.TrySetProperty(rw.Dane, "Uwagi", request.Notes);
                     }
+                    // Given back on every way out that surely saved nothing; kept when Zapisz() threw (NumberReservation).
+                    using var reservation = new NumberReservation(() => ReservedNumberRelease.Release((object)rw, "RW", _logger));
                     if (request.ReserveNumber)
                     {
                         rw.ZarezerwujNumer();
+                        reservation.Reserved();
                     }
 
                     try
@@ -1521,6 +1577,7 @@ public class WarehouseDocumentsController : ControllerBase
                     }
 
                     bool saved;
+                    reservation.SaveAttempted();
                     try
                     {
                         saved = (bool)rw.Zapisz();
@@ -1543,11 +1600,13 @@ public class WarehouseDocumentsController : ControllerBase
 
                     if (saved)
                     {
+                        reservation.Saved();
                         _logger.LogInformation("Created RW {Number} from customer order {OrderId} ({Lines} lines)",
                             (string?)rw.PodajPodgladNumeru()?.ToString() ?? "", request.OrderId, selected.Count);
                         return ("ok", MapRWToDto(rw), "RW created from customer order", new List<string>());
                     }
 
+                    reservation.NotSaved();
                     List<string> errors = GetBusinessObjectErrors(rw);
                     return ("badRequest", null, "Failed to create RW from customer order", errors);
                 }
@@ -1604,13 +1663,33 @@ public class WarehouseDocumentsController : ControllerBase
                 return BadRequest(ApiResponse<WarehouseDocumentDto>.Error(branch.Refusal, new List<string> { branch.Refusal }));
             }
 
+            var withoutProduct = LinesWithoutAProduct(request.Items);
+            if (withoutProduct.Count > 0)
+            {
+                return BadRequest(ApiResponse<WarehouseDocumentDto>.Error(LinesNotAdded, withoutProduct));
+            }
+
+            var notApplied = FieldsNotApplied("POST /api/warehouse-documents/pw", request, FieldsOfExternalDocuments(request));
+            if (notApplied.Count > 0)
+            {
+                return BadRequest(ApiResponse<WarehouseDocumentDto>.Error(NotApplied, notApplied));
+            }
+
             // Use thread-safe execution - EF6 is NOT thread-safe
             var result = await _sferaService.ExecuteWithLockAsync<(bool Success, WarehouseDocumentDto? Data, string Message, List<string> Errors)>(() =>
             {
-                var przychody = _sferaService.GetManager("PrzychodyWewnetrzne");
+                var przychody =_sferaService.GetManager("PrzychodyWewnetrzne");
                 if (przychody == null)
                 {
                     return (false, null, "Failed to get PrzychodyWewnetrzne manager", new List<string>());
+                }
+
+                // An unknown warehouse refuses the PW before it is created (it used to go to the default warehouse).
+                var warehouseErrors = new List<string>();
+                var warehouse = CustomerOrderCreator.ResolveWarehouse(_sferaService.GetSfera(), request.WarehouseSymbol, warehouseErrors);
+                if (warehouseErrors.Count > 0)
+                {
+                    return (false, null, UnknownWarehouse, warehouseErrors);
                 }
 
                 // Get default configuration
@@ -1618,7 +1697,7 @@ public class WarehouseDocumentsController : ControllerBase
                 dynamic? konfig = konfiguracje?.DaneDomyslne?.PrzychodWewnetrzny;
 
                 // A named branch: the document is created in it outright (RequestBranch); otherwise as before.
-                var inBranch = RequestBranch.Create(_sferaService.GetSfera(), branch, request.WarehouseSymbol, RequestBranch.Kind.InternalReceipt);
+                var inBranch = RequestBranch.Create(_sferaService.GetSfera(), branch, warehouse?.Symbol, RequestBranch.Kind.InternalReceipt);
                 if (inBranch.Refusal != null)
                 {
                     return (false, null, inBranch.Refusal, new List<string> { inBranch.Refusal });
@@ -1626,24 +1705,10 @@ public class WarehouseDocumentsController : ControllerBase
 
                 using (var pw = inBranch.Document ?? (konfig != null ? przychody.Utworz(konfig) : przychody.Utworz()))
                 {
-                    // CRITICAL: Set warehouse on Dokument (not Dane!) - required for document numbering
-                    var magazynyManager = _sferaService.GetManager("Magazyny");
-                    if (magazynyManager != null && !string.IsNullOrEmpty(request.WarehouseSymbol))
+                    // CRITICAL: Set warehouse on Dokument (not Dane!) - required for document numbering (e.g., "PW MG/2026/01/1")
+                    if (warehouse != null)
                     {
-                        dynamic? magazyn = null;
-                        foreach (var m in DynamicPropertyHelper.SafeGetAll((object)magazynyManager))
-                        {
-                            if (DynamicPropertyHelper.GetString(m, "Symbol") == request.WarehouseSymbol)
-                            {
-                                magazyn = m;
-                                break;
-                            }
-                        }
-                        if (magazyn != null)
-                        {
-                            // Set on Dokument for proper numbering (e.g., "PW MG/2026/01/1")
-                            pw.Dokument.Magazyn = magazyn;
-                        }
+                        pw.Dokument.Magazyn = warehouse;
                     }
 
                     // CRITICAL: Set date BEFORE reserving number (number depends on date!)
@@ -1709,9 +1774,12 @@ public class WarehouseDocumentsController : ControllerBase
 
                     // Reserve number AFTER setting date (number format includes year/month)
                     // Only if ReserveNumber flag is true - otherwise number is auto-assigned during Zapisz()
+                    // Given back on every way out that surely saved nothing; kept when Zapisz() threw (NumberReservation).
+                    using var reservation = new NumberReservation(() => ReservedNumberRelease.Release((object)pw, "PW", _logger));
                     if (request.ReserveNumber)
                     {
                         pw.ZarezerwujNumer();
+                        reservation.Reserved();
                         _logger.LogInformation("Reserved PW number: {Number}", (string?)pw.PodajPodgladNumeru()?.ToString() ?? "");
                     }
                     else
@@ -1749,7 +1817,12 @@ public class WarehouseDocumentsController : ControllerBase
 
                     // Add items using product ID (all validated to exist)
                     var priced = new List<PricedLine>();
-                    AddWarehouseDocumentItemsById((object)pw, request.Items, priced: priced);
+                    var failures = new List<InterWarehouseTransferRules.ItemFailure>();
+                    AddWarehouseDocumentItemsById((object)pw, request.Items, failures, priced);
+                    if (failures.Count > 0)
+                    {
+                        return (false, null, LinesNotAdded, InterWarehouseTransferRules.ItemErrors(failures));
+                    }
 
                     if (priced.Count > 0)
                     {
@@ -1768,8 +1841,10 @@ public class WarehouseDocumentsController : ControllerBase
                         return (false, null, saveBranchRefusal, new List<string> { saveBranchRefusal });
                     }
 
+                    reservation.SaveAttempted();
                     if ((bool)pw.Zapisz())
                     {
+                        reservation.Saved();
                         string docNumber = pw.PodajPodgladNumeru()?.ToString() ?? "";
                         int docId = (int)pw.Dokument.Id;
                         _logger.LogInformation("Created PW {Number}, Id={Id}", docNumber, docId);
@@ -1778,6 +1853,7 @@ public class WarehouseDocumentsController : ControllerBase
                     }
                     else
                     {
+                        reservation.NotSaved();
                         var errors = GetBusinessObjectErrors(pw);
                         return (false, null, "Failed to create PW", errors);
                     }
@@ -2015,237 +2091,71 @@ public class WarehouseDocumentsController : ControllerBase
     }
 
     /// <summary>
-    /// SDK Pattern: Set WZ contractor (Odbiorca) using PodmiotyDokumentu.UstawOdbiorceWedlugSymbolu, or by id after the
-    /// bridge resolved the NIP. Returns the refusal of a NIP with no card or several, or of an id and a NIP of two
-    /// different cards; null otherwise.
+    /// Sets the WZ contractor (Odbiorca) with <c>PodmiotyDokumentu.UstawOdbiorceWedlugId</c>, the card resolved by the bridge
+    /// (<see cref="ResolveContractor"/>). Returns the refusal of a card that cannot be resolved or that Nexo refuses (e.g.
+    /// <c>NieUdaloSieUstawicPodmiotuException</c> for an inactive or blocked card); null when it is set or none is named.
+    /// The bridge does not assign the contractor on the header past Nexo's refusal, and no failure is only logged: the WZ
+    /// used to be saved without a contractor then.
     /// </summary>
     private string? SetWZContractor(dynamic wz, string? contractorSymbol, string? contractorNIP, int? contractorId)
     {
-        // contractorId and contractorNIP of two different cards: refused (the id used to win silently over the NIP).
-        if (CustomerReader.IdNipMismatch(_sferaService.GetSfera(), contractorId, contractorNIP, "contractorNIP") is { } mismatch)
+        var (contractor, field, refusal) = ResolveContractor("WZ", contractorSymbol, contractorNIP, contractorId);
+        if (contractor == null) return refusal;
+
+        try
         {
-            _logger.LogWarning("[WZ] {Refusal}", mismatch);
-            return mismatch;
+            wz.PodmiotyDokumentu.UstawOdbiorceWedlugId(contractor.Id);
+            _logger.LogInformation("[WZ] Set contractor via PodmiotyDokumentu.UstawOdbiorceWedlugId({Id})", contractor.Id);
+            return null;
         }
-
-        bool success = false;
-
-        // Pattern 1: UstawOdbiorceWedlugSymbolu (SDK preferred)
-        if (!string.IsNullOrEmpty(contractorSymbol))
+        catch (Exception ex)
         {
-            try
-            {
-                wz.PodmiotyDokumentu.UstawOdbiorceWedlugSymbolu(contractorSymbol);
-                _logger.LogInformation("[WZ] Set contractor via PodmiotyDokumentu.UstawOdbiorceWedlugSymbolu({Symbol})", contractorSymbol);
-                success = true;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogDebug("[WZ] UstawOdbiorceWedlugSymbolu failed: {Msg}", ex.Message);
-            }
+            var refused = CustomerNipRules.RefusedOnDocumentMessage(field, contractor.Id,
+                SdkRejection.Text(ex, _logger, $"[WZ] Setting contractor {contractor.Id}"));
+            _logger.LogWarning(ex, "[WZ] {Refusal}", refused);
+            return refused;
         }
+    }
 
-        // Pattern 2: by NIP when no id is sent, resolved by the bridge (CustomerReader.ContractorByNip: compared normalised;
-        // the only card, or the only active one of several), then set by id. Nexo's UstawOdbiorceWedlugNIP takes the NIP as
-        // stored (with or without separators) but refuses every NIP held by several cards, even when only one is active,
-        // and does not see a card stored with a "PL" prefix. No card or several: refused (it used to be logged).
-        if (!success && !string.IsNullOrEmpty(contractorNIP) && !contractorId.HasValue)
+    /// <summary>As <see cref="SetWZContractor"/>, for the PZ contractor (Dostawca): <c>PodmiotyDokumentu.UstawDostawceWedlugId</c>.</summary>
+    private string? SetPZContractor(dynamic pz, string? contractorSymbol, string? contractorNIP, int? contractorId)
+    {
+        var (contractor, field, refusal) = ResolveContractor("PZ", contractorSymbol, contractorNIP, contractorId);
+        if (contractor == null) return refusal;
+
+        try
         {
-            var nipErrors = new List<string>();
-            var contractor = CustomerReader.ContractorByNip(_sferaService.GetSfera(), contractorNIP, "contractorNIP", "contractorId", nipErrors);
-            if (contractor == null)
-            {
-                var refusal = nipErrors.FirstOrDefault() ?? $"contractorNIP: no contractor with NIP {contractorNIP.Trim()}.";
-                _logger.LogWarning("[WZ] {Refusal}", refusal);
-                return refusal;
-            }
-
-            try
-            {
-                wz.PodmiotyDokumentu.UstawOdbiorceWedlugId(contractor.Id);
-                _logger.LogInformation("[WZ] Set contractor via PodmiotyDokumentu.UstawOdbiorceWedlugId({Id}) for NIP {NIP}", contractor.Id, contractorNIP);
-                success = true;
-            }
-            catch (Exception ex)
-            {
-                // Nexo's refusal (e.g. NieUdaloSieUstawicPodmiotuException for an inactive or blocked card) refuses the
-                // document; the bridge no longer assigns Dane.Podmiot past it.
-                var refused = CustomerNipRules.RefusedOnDocumentMessage("contractorNIP", contractor.Id,
-                    SdkRejection.Text(ex, _logger, $"[WZ] Setting contractor {contractor.Id}"));
-                _logger.LogWarning(ex, "[WZ] {Refusal}", refused);
-                return refused;
-            }
+            pz.PodmiotyDokumentu.UstawDostawceWedlugId(contractor.Id);
+            _logger.LogInformation("[PZ] Set contractor via PodmiotyDokumentu.UstawDostawceWedlugId({Id})", contractor.Id);
+            return null;
         }
-
-        // Pattern 3: Lookup by ID, get symbol, then use UstawOdbiorceWedlugSymbolu
-        if (!success && contractorId.HasValue)
+        catch (Exception ex)
         {
-            var podmiotyManager = _sferaService.GetManager("Podmioty");
-            if (podmiotyManager != null)
-            {
-                foreach (var p in DynamicPropertyHelper.SafeGetAll((object)podmiotyManager))
-                {
-                    if (DynamicPropertyHelper.GetId(p) == contractorId.Value)
-                    {
-                        string? symbol = DynamicPropertyHelper.GetString(p, "Symbol")
-                                      ?? DynamicPropertyHelper.GetString(p, "Sygnatura.PelnaSygnatura");
-                        if (!string.IsNullOrEmpty(symbol))
-                        {
-                            try
-                            {
-                                wz.PodmiotyDokumentu.UstawOdbiorceWedlugSymbolu(symbol);
-                                _logger.LogInformation("[WZ] Set contractor via lookup+UstawOdbiorceWedlugSymbolu({Symbol})", symbol);
-                                success = true;
-                            }
-                            catch (Exception ex)
-                            {
-                                _logger.LogDebug("[WZ] UstawOdbiorceWedlugSymbolu (from ID) failed: {Msg}", ex.Message);
-                            }
-                        }
-
-                        // Fallback to direct Dane.Podmiot assignment
-                        if (!success)
-                        {
-                            try
-                            {
-                                wz.Dane.Podmiot = p;
-                                _logger.LogInformation("[WZ] Set contractor via direct Dane.Podmiot (fallback)");
-                                success = true;
-                            }
-                            catch (Exception ex2)
-                            {
-                                _logger.LogWarning("[WZ] Direct Dane.Podmiot assignment also failed: {Msg}", ex2.Message);
-                            }
-                        }
-                        break;
-                    }
-                }
-            }
+            var refused = CustomerNipRules.RefusedOnDocumentMessage(field, contractor.Id,
+                SdkRejection.Text(ex, _logger, $"[PZ] Setting contractor {contractor.Id}"));
+            _logger.LogWarning(ex, "[PZ] {Refusal}", refused);
+            return refused;
         }
-
-        if (!success && (contractorId.HasValue || !string.IsNullOrEmpty(contractorNIP) || !string.IsNullOrEmpty(contractorSymbol)))
-        {
-            _logger.LogWarning("[WZ] Failed to set contractor - all patterns failed");
-        }
-
-        return null;
     }
 
     /// <summary>
-    /// SDK Pattern: Set PZ contractor (Dostawca) using PodmiotyDokumentu.UstawDostawceWedlugSymbolu, or by id after the
-    /// bridge resolved the NIP. Returns the refusal of a NIP with no card or several, or of an id and a NIP of two
-    /// different cards; null otherwise.
+    /// The card a WZ or PZ request names by <c>contractorId</c>, <c>contractorNIP</c> or <c>contractorSymbol</c>
+    /// (<see cref="CustomerReader.ContractorByIdNipOrSymbol"/>) and the field that names it; no card with the refusal when
+    /// there is none, several or the fields name different cards; no card and no refusal when none is named.
     /// </summary>
-    private string? SetPZContractor(dynamic pz, string? contractorSymbol, string? contractorNIP, int? contractorId)
+    private (Model.Podmiot? Contractor, string Field, string? Refusal) ResolveContractor(
+        string kind, string? contractorSymbol, string? contractorNIP, int? contractorId)
     {
-        // contractorId and contractorNIP of two different cards: refused (the id used to win silently over the NIP).
-        if (CustomerReader.IdNipMismatch(_sferaService.GetSfera(), contractorId, contractorNIP, "contractorNIP") is { } mismatch)
+        var errors = new List<string>();
+        var contractor = CustomerReader.ContractorByIdNipOrSymbol(_sferaService.GetSfera(), contractorId, contractorNIP, contractorSymbol,
+            "contractorId", "contractorNIP", "contractorSymbol", errors);
+        if (errors.Count > 0)
         {
-            _logger.LogWarning("[PZ] {Refusal}", mismatch);
-            return mismatch;
+            _logger.LogWarning("[{Kind}] {Refusal}", kind, errors[0]);
         }
 
-        bool success = false;
-
-        // Pattern 1: UstawDostawceWedlugSymbolu (SDK preferred)
-        if (!string.IsNullOrEmpty(contractorSymbol))
-        {
-            try
-            {
-                pz.PodmiotyDokumentu.UstawDostawceWedlugSymbolu(contractorSymbol);
-                _logger.LogInformation("[PZ] Set contractor via PodmiotyDokumentu.UstawDostawceWedlugSymbolu({Symbol})", contractorSymbol);
-                success = true;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogDebug("[PZ] UstawDostawceWedlugSymbolu failed: {Msg}", ex.Message);
-            }
-        }
-
-        // Pattern 2: by NIP when no id is sent, resolved by the bridge (CustomerReader.ContractorByNip: compared normalised;
-        // the only card, or the only active one of several), then set by id. Nexo's UstawDostawceWedlugNIP takes the NIP as
-        // stored (with or without separators) but refuses every NIP held by several cards, even when only one is active,
-        // and does not see a card stored with a "PL" prefix. No card or several: refused (it used to be logged).
-        if (!success && !string.IsNullOrEmpty(contractorNIP) && !contractorId.HasValue)
-        {
-            var nipErrors = new List<string>();
-            var contractor = CustomerReader.ContractorByNip(_sferaService.GetSfera(), contractorNIP, "contractorNIP", "contractorId", nipErrors);
-            if (contractor == null)
-            {
-                var refusal = nipErrors.FirstOrDefault() ?? $"contractorNIP: no contractor with NIP {contractorNIP.Trim()}.";
-                _logger.LogWarning("[PZ] {Refusal}", refusal);
-                return refusal;
-            }
-
-            try
-            {
-                pz.PodmiotyDokumentu.UstawDostawceWedlugId(contractor.Id);
-                _logger.LogInformation("[PZ] Set contractor via PodmiotyDokumentu.UstawDostawceWedlugId({Id}) for NIP {NIP}", contractor.Id, contractorNIP);
-                success = true;
-            }
-            catch (Exception ex)
-            {
-                // Nexo's refusal (e.g. NieUdaloSieUstawicPodmiotuException for an inactive or blocked card) refuses the
-                // document; the bridge no longer assigns Dane.Podmiot past it.
-                var refused = CustomerNipRules.RefusedOnDocumentMessage("contractorNIP", contractor.Id,
-                    SdkRejection.Text(ex, _logger, $"[PZ] Setting contractor {contractor.Id}"));
-                _logger.LogWarning(ex, "[PZ] {Refusal}", refused);
-                return refused;
-            }
-        }
-
-        // Pattern 3: Lookup by ID, get symbol, then use UstawDostawceWedlugSymbolu
-        if (!success && contractorId.HasValue)
-        {
-            var podmiotyManager = _sferaService.GetManager("Podmioty");
-            if (podmiotyManager != null)
-            {
-                foreach (var p in DynamicPropertyHelper.SafeGetAll((object)podmiotyManager))
-                {
-                    if (DynamicPropertyHelper.GetId(p) == contractorId.Value)
-                    {
-                        string? symbol = DynamicPropertyHelper.GetString(p, "Symbol")
-                                      ?? DynamicPropertyHelper.GetString(p, "Sygnatura.PelnaSygnatura");
-                        if (!string.IsNullOrEmpty(symbol))
-                        {
-                            try
-                            {
-                                pz.PodmiotyDokumentu.UstawDostawceWedlugSymbolu(symbol);
-                                _logger.LogInformation("[PZ] Set contractor via lookup+UstawDostawceWedlugSymbolu({Symbol})", symbol);
-                                success = true;
-                            }
-                            catch (Exception ex)
-                            {
-                                _logger.LogDebug("[PZ] UstawDostawceWedlugSymbolu (from ID) failed: {Msg}", ex.Message);
-                            }
-                        }
-
-                        // Fallback to direct Dane.Podmiot assignment
-                        if (!success)
-                        {
-                            try
-                            {
-                                pz.Dane.Podmiot = p;
-                                _logger.LogInformation("[PZ] Set contractor via direct Dane.Podmiot (fallback)");
-                                success = true;
-                            }
-                            catch (Exception ex2)
-                            {
-                                _logger.LogWarning("[PZ] Direct Dane.Podmiot assignment also failed: {Msg}", ex2.Message);
-                            }
-                        }
-                        break;
-                    }
-                }
-            }
-        }
-
-        if (!success && (contractorId.HasValue || !string.IsNullOrEmpty(contractorNIP) || !string.IsNullOrEmpty(contractorSymbol)))
-        {
-            _logger.LogWarning("[PZ] Failed to set contractor - all patterns failed");
-        }
-
-        return null;
+        var field = contractorId.HasValue ? "contractorId" : string.IsNullOrWhiteSpace(contractorNIP) ? "contractorSymbol" : "contractorNIP";
+        return (contractor, field, errors.FirstOrDefault());
     }
 
     private void AddWarehouseDocumentItems(dynamic dokument, List<CreateWarehouseDocumentItemRequest> items)
@@ -2366,21 +2276,88 @@ public class WarehouseDocumentsController : ControllerBase
             return missingProducts;
         }
 
-        foreach (var item in items)
+        for (var i = 0; i < items.Count; i++)
         {
+            var item = items[i];
             var asortyment = FindAsortyment(asortymentyManager, item.ProductId, item.ProductSymbol, item.ProductEan);
 
             if (asortyment == null)
             {
-                string searchInfo = item.ProductSymbol ?? item.ProductId?.ToString() ?? item.ProductEan ?? "unknown";
-                missingProducts.Add(searchInfo);
+                // The field FindAsortyment looked the product up by.
+                missingProducts.Add(item.ProductId.HasValue ? $"items[{i}].productId {item.ProductId}"
+                    : !string.IsNullOrEmpty(item.ProductSymbol) ? $"items[{i}].productSymbol {item.ProductSymbol}"
+                    : $"items[{i}].productEan {item.ProductEan}");
+                continue;
+            }
+
+            // The card is found by productId and the line is added by productSymbol: they must name the same product.
+            string? cardSymbol = DynamicPropertyHelper.GetString(asortyment, "Symbol");
+            if (item.ProductId.HasValue && !string.IsNullOrWhiteSpace(item.ProductSymbol)
+                && !string.Equals(cardSymbol, item.ProductSymbol.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                missingProducts.Add($"items[{i}].productSymbol {item.ProductSymbol} (productId {item.ProductId} is product {cardSymbol})");
             }
         }
 
         return missingProducts;
     }
 
-    private const string PriceNotKept = "Nexo does not keep the requested priceNet - document not created";
+    /// <summary>The lines of a WZ, PZ, RW or PW that name no product, one refusal each, before anything reaches Nexo.</summary>
+    private static List<string> LinesWithoutAProduct(List<CreateWarehouseDocumentItemRequest>? items)
+    {
+        var errors = new List<string>();
+        for (var i = 0; i < (items?.Count ?? 0); i++)
+        {
+            var item = items![i];
+            if (item == null || (!item.ProductId.HasValue && string.IsNullOrWhiteSpace(item.ProductSymbol) && string.IsNullOrWhiteSpace(item.ProductEan)))
+            {
+                errors.Add($"items[{i}]: productId, productSymbol or productEan is required.");
+            }
+        }
+
+        return errors;
+    }
+
+    /// <summary>
+    /// The fields of a WZ, PZ, RW or PW request that its endpoint does not write to Nexo, one refusal each, before anything
+    /// reaches Nexo: the document used to be saved without them. <paramref name="fields"/>: those of this endpoint only.
+    /// </summary>
+    private static List<string> FieldsNotApplied(
+        string endpoint, CreateWarehouseDocumentRequest request, params (string Name, object? Value)[] fields)
+    {
+        var errors = UnappliedFields.Check(endpoint, null, fields);
+        errors.AddRange(UnappliedFields.Check(endpoint, null,
+            ("targetWarehouseSymbol", request.TargetWarehouseSymbol),
+            ("operationDate", request.OperationDate)));
+        if (request.ExternalDocumentDate.HasValue) errors.Add(DocumentHeaderRules.ExternalDocumentDateRefused);
+
+        for (var i = 0; i < request.Items.Count; i++)
+        {
+            var item = request.Items[i];
+            errors.AddRange(UnappliedFields.Check(endpoint, null,
+                ($"items[{i}].batchNumber", item.BatchNumber),
+                ($"items[{i}].serialNumber", item.SerialNumber),
+                ($"items[{i}].expirationDate", item.ExpirationDate),
+                ($"items[{i}].productionDate", item.ProductionDate),
+                ($"items[{i}].sourceLocation", item.SourceLocation),
+                ($"items[{i}].targetLocation", item.TargetLocation)));
+        }
+
+        return errors;
+    }
+
+    /// <summary>The fields only a document with a contractor (WZ, PZ) can hold; an RW and a PW have none.</summary>
+    private static (string Name, object? Value)[] FieldsOfExternalDocuments(CreateWarehouseDocumentRequest request) => new (string, object?)[]
+    {
+        ("contractorId", request.ContractorId),
+        ("contractorNIP", request.ContractorNIP),
+        ("contractorSymbol", request.ContractorSymbol),
+        ("relatedDocumentNumber", request.RelatedDocumentNumber),
+    };
+
+    private const string NotApplied = "Fields this endpoint does not apply - document not created";
+
+    private const string PriceNotKept ="Nexo does not keep the requested priceNet - document not created";
 
     /// <summary>A PZ or PW line added with a <c>priceNet</c>: its index in <c>items</c>, the product as requested, the price.</summary>
     private sealed record PricedLine(int Index, string Product, decimal PriceNet, Model.PozycjaDokumentu? Line);
@@ -2396,10 +2373,13 @@ public class WarehouseDocumentsController : ControllerBase
     private static string CreatedMessage(string message, List<RequestedReceiptPriceRules.Line> prices) =>
         string.Join("; ", RequestedReceiptPriceRules.RoundingNotes(prices).Prepend(message));
 
+    private const string UnknownWarehouse = "Unknown warehouse - document not created";
+
+    private const string LinesNotAdded = "Not every line could be added - document not created";
+
     /// <param name="failures">
-    /// MM only (<see cref="CreateMM"/>): every line Nexo did not add is recorded here, with its index, instead of being
-    /// skipped or stopping at the first, so the caller refuses the whole document. Without it (WZ, PZ, RW, PW) the lines
-    /// are handled as before.
+    /// Every line Nexo did not add as requested is recorded here, with its index, and the caller refuses the whole document
+    /// before <c>Zapisz()</c>. WZ, PZ, RW and PW used to skip such a line and save the document with the others.
     /// </param>
     /// <param name="priced">
     /// PZ and PW only, where the caller's price is meant to hold: the automatic discount is taken off a line that has a
@@ -2407,7 +2387,7 @@ public class WarehouseDocumentsController : ControllerBase
     /// it (WZ, RW, MM) Nexo values the document itself and the lines are handled as before.
     /// </param>
     private void AddWarehouseDocumentItemsById(dynamic dokument, List<CreateWarehouseDocumentItemRequest>? items,
-        List<InterWarehouseTransferRules.ItemFailure>? failures = null, List<PricedLine>? priced = null)
+        List<InterWarehouseTransferRules.ItemFailure> failures, List<PricedLine>? priced = null)
     {
         if (items == null || !items.Any())
         {
@@ -2419,11 +2399,13 @@ public class WarehouseDocumentsController : ControllerBase
         if (asortymentyManager == null)
         {
             _logger.LogError("Asortymenty manager is null - cannot add items!");
+            failures.AddRange(items.Select((item, i) => new InterWarehouseTransferRules.ItemFailure(
+                i, item.ProductSymbol ?? item.ProductId?.ToString() ?? item.ProductEan ?? "unknown", "the product catalogue is not available")));
             return;
         }
 
+        const string QuantityNotTaken = "Nexo did not take the quantity of the line; the bridge log has its message";
         int addedCount = 0;
-        int skippedCount = 0;
 
         int index = -1;
         foreach (var item in items)
@@ -2443,12 +2425,8 @@ public class WarehouseDocumentsController : ControllerBase
                 if (asortymentForUnit == null || requestedUnit == null)
                 {
                     // ValidateRequestedUnits() should have rejected this earlier - never silently fall back to the base unit
-                    if (failures != null)
-                    {
-                        failures.Add(new InterWarehouseTransferRules.ItemFailure(index, searchKey, $"the product has no unit of measure '{item.Unit}'"));
-                        continue;
-                    }
-                    throw new InvalidOperationException($"Product {searchKey} has no unit of measure '{item.Unit}'");
+                    failures.Add(new InterWarehouseTransferRules.ItemFailure(index, searchKey, $"the product has no unit of measure '{item.Unit}'"));
+                    continue;
                 }
                 try
                 {
@@ -2458,13 +2436,14 @@ public class WarehouseDocumentsController : ControllerBase
                 catch (Exception exU)
                 {
                     _logger.LogWarning("[WH-SDK] Dodaj(asortyment, qty, unit) failed for {Key}: {Msg}", (object)searchKey, (object)exU.Message);
-                    if (failures != null)
-                    {
-                        failures.Add(new InterWarehouseTransferRules.ItemFailure(index, searchKey,
-                            $"Nexo did not add the line in unit '{item.Unit}'; the bridge log has its message"));
-                        continue;
-                    }
-                    throw new InvalidOperationException($"Cannot add {searchKey} in unit '{item.Unit}'", exU);
+                }
+
+                if (pozycja == null)
+                {
+                    // The patterns below add the line in the product's default unit, so they are no fallback for this one.
+                    failures.Add(new InterWarehouseTransferRules.ItemFailure(index, searchKey,
+                        $"Nexo did not add the line in unit '{item.Unit}'; the bridge log has its message"));
+                    continue;
                 }
             }
             // Pattern 0 (SDK Pattern): Dodaj(symbol) - simplest SDK pattern from examples
@@ -2482,6 +2461,11 @@ public class WarehouseDocumentsController : ControllerBase
                 catch (Exception ex0)
                 {
                     _logger.LogDebug("[WH-SDK] Dodaj(symbol) failed: {Msg}", ex0.Message);
+                    if (pozycja != null)
+                    {
+                        failures.Add(new InterWarehouseTransferRules.ItemFailure(index, searchKey, QuantityNotTaken));
+                        continue;
+                    }
                 }
             }
 
@@ -2493,8 +2477,7 @@ public class WarehouseDocumentsController : ControllerBase
                 if (asortyment == null)
                 {
                     _logger.LogError("[WH-SDK] Product NOT FOUND: {Search} - this should have been caught by validation!", (object)searchKey);
-                    failures?.Add(new InterWarehouseTransferRules.ItemFailure(index, searchKey, "product not found"));
-                    skippedCount++;
+                    failures.Add(new InterWarehouseTransferRules.ItemFailure(index, searchKey, "product not found"));
                     continue;
                 }
 
@@ -2515,14 +2498,18 @@ public class WarehouseDocumentsController : ControllerBase
                 catch (Exception ex1)
                 {
                     _logger.LogDebug("[WH-SDK] Dodaj(towarId) failed: {Msg}", ex1.Message);
+                    if (pozycja != null)
+                    {
+                        failures.Add(new InterWarehouseTransferRules.ItemFailure(index, searchKey, QuantityNotTaken));
+                        continue;
+                    }
                 }
             }
 
             if (pozycja == null)
             {
                 _logger.LogWarning("[WH-SDK] All Dodaj patterns failed for: {SearchKey}", searchKey);
-                failures?.Add(new InterWarehouseTransferRules.ItemFailure(index, searchKey, "Nexo did not add the line; the bridge log has its message"));
-                skippedCount++;
+                failures.Add(new InterWarehouseTransferRules.ItemFailure(index, searchKey, "Nexo did not add the line; the bridge log has its message"));
                 continue;
             }
 
@@ -2636,8 +2623,8 @@ public class WarehouseDocumentsController : ControllerBase
             _logger.LogInformation("[WH-SDK] Added item successfully: {SearchKey}, Qty={Qty}", (object)searchKey, item.Quantity);
         }
 
-        _logger.LogInformation("[WH-SDK] AddWarehouseDocumentItemsById completed: {Added} added, {Skipped} skipped out of {Total} items",
-            addedCount, skippedCount, items.Count);
+        _logger.LogInformation("[WH-SDK] AddWarehouseDocumentItemsById completed: {Added} added, {Refused} refused out of {Total} items",
+            addedCount, failures.Count, items.Count);
     }
 
     private static dynamic? FindAsortyment(dynamic asortymentyManager, int? productId, string? productSymbol, string? productEan)

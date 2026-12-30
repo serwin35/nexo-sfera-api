@@ -112,7 +112,10 @@ public class CreateOfferRequest
     public int CustomerId { get; set; }
     public DateTime? ValidFrom { get; set; }
     public DateTime? ValidTo { get; set; }
+
+    /// <summary>Refused (400): the bridge does not write it.</summary>
     public int? SalesRepId { get; set; }
+
     public int? DaysToRealization { get; set; }
     public string? Description { get; set; }
     public List<CreateOfferItemRequest> Items { get; set; } = new();

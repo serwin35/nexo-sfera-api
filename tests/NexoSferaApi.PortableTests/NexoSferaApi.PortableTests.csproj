@@ -48,6 +48,23 @@
     <Compile Include="../../src/Helpers/AssemblyProductionRules.cs" Link="Linked/AssemblyProductionRules.cs" />
     <Compile Include="../../src/Models/Dto/AssemblyProductionDto.cs" Link="Linked/AssemblyProductionDto.cs" />
     <Compile Include="../../src/Models/Requests/AssemblyProductionRequest.cs" Link="Linked/AssemblyProductionRequest.cs" />
+    <Compile Include="../../src/Helpers/UnappliedFields.cs" Link="Linked/UnappliedFields.cs" />
+    <!-- The requests of the clients (ClientPayloadTests), with the DTOs their models name. -->
+    <Compile Include="../../src/Helpers/DocumentLineProducts.Rules.cs" Link="Linked/DocumentLineProducts.Rules.cs" />
+    <Compile Include="../../src/Helpers/RequestedPaymentRules.cs" Link="Linked/RequestedPaymentRules.cs" />
+    <Compile Include="../../src/Models/Requests/CreateDocumentRequest.cs" Link="Linked/CreateDocumentRequest.cs" />
+    <Compile Include="../../src/Models/Requests/CreateCorrectionRequest.cs" Link="Linked/CreateCorrectionRequest.cs" />
+    <Compile Include="../../src/Models/Requests/CreateWarehouseDocumentRequest.cs" Link="Linked/CreateWarehouseDocumentRequest.cs" />
+    <Compile Include="../../src/Models/Requests/CustomerOrderRequest.cs" Link="Linked/CustomerOrderRequest.cs" />
+    <Compile Include="../../src/Models/Requests/ShopSaleRequest.cs" Link="Linked/ShopSaleRequest.cs" />
+    <Compile Include="../../src/Models/Dto/DocumentDto.cs" Link="Linked/DocumentDto.cs" />
+    <Compile Include="../../src/Models/Dto/CustomerDto.cs" Link="Linked/CustomerDto.cs" />
+    <Compile Include="../../src/Models/Dto/ReceiptInvoicingDto.cs" Link="Linked/ReceiptInvoicingDto.cs" />
+  </ItemGroup>
+
+  <!-- What NumberReservation does with a number needs no SDK either; the tests of it run in both projects. -->
+  <ItemGroup>
+    <Compile Include="../NexoSferaApi.Tests/NumberReservationTests.cs" Link="Linked/NumberReservationTests.cs" />
   </ItemGroup>
 
 </Project>

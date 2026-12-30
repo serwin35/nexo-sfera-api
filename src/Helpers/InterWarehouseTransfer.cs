@@ -155,9 +155,12 @@ public static class InterWarehouseTransfer
             SetDates(issue, issueDate);
         }
 
+        // Given back on every way out that surely saved nothing; kept when Zapisz() threw (NumberReservation).
+        using var reservation = new NumberReservation(() => ReservedNumberRelease.Release(receipt, "MM", logger));
         if (request.ReserveNumber)
         {
             receipt.ZarezerwujNumer();
+            reservation.Reserved();
         }
 
         if (!string.IsNullOrEmpty(request.Notes))
@@ -204,8 +207,10 @@ public static class InterWarehouseTransfer
         }
 
         var nexoMessages = SdkErrors.Notes(receipt);
+        reservation.SaveAttempted();
         if (!receipt.Zapisz())
         {
+            reservation.NotSaved();
             var errors = SdkErrors.Of(receipt);
             logger.LogWarning("MM refused by Nexo: {Errors}", string.Join("; ", errors));
             return Refused($"Nexo refused the MM; {NothingSaved}", errors.Count > 0
@@ -213,6 +218,7 @@ public static class InterWarehouseTransfer
                 : new List<string> { "Nexo says the MM cannot be saved without naming a reason." });
         }
 
+        reservation.Saved();
         int receiptId = header.Id;
         int? issueId = SdkMember.Read<int?>(() => header.DokumentMMW.Id, null);
         logger.LogInformation("Saved MM: MMP {ReceiptId}, MMW {IssueId}", receiptId, issueId);

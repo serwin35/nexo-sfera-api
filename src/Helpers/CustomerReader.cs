@@ -167,20 +167,25 @@ public static class CustomerReader
     }
 
     /// <summary>
-    /// The refusal of a request that sends a contractor id and a NIP that do not name the same card
-    /// (<see cref="CustomerNipRules.IdNipMismatchMessage"/>), for the endpoints that resolve the id their own way. Null
-    /// when only one of them is sent, they agree, or no card has the id (the caller reports a missing id as before).
-    /// One SQL query of the card's NIP.
+    /// <see cref="ContractorByIdOrNip"/> for a request that may also name the contractor by its symbol
+    /// (<c>Sygnatura.PelnaSygnatura</c>), alone or together with the id or the NIP of the same card. An unknown symbol, a
+    /// symbol of several cards or of another card adds one message (<see cref="CustomerNipRules.SymbolRefusal"/>).
     /// </summary>
-    public static string? IdNipMismatch(Uchwyt sfera, int? id, string? nip, string nipField)
+    public static Podmiot? ContractorByIdNipOrSymbol(Uchwyt sfera, int? id, string? nip, string? symbol,
+        string idField, string nipField, string symbolField, List<string> errors)
     {
-        if (id is not int contractorId || CustomerNipRules.Normalize(nip) == null) return null;
+        var contractor = ContractorByIdOrNip(sfera, id, nip, idField, nipField, errors);
+        if (errors.Count > 0 || string.IsNullOrWhiteSpace(symbol)) return contractor;
 
-        var card = sfera.Podmioty().Dane.Wszystkie()
-            .Where(p => p.Id == contractorId)
-            .Select(p => new { p.Id, p.NIP })
-            .FirstOrDefault();
-        return card == null ? null : CustomerNipRules.IdNipMismatchMessage(nipField, card.Id, card.NIP, nip);
+        var requested = symbol.Trim();
+        var owners = sfera.Podmioty().Dane.Wszystkie().Where(p => p.Sygnatura.PelnaSygnatura == requested).ToList();
+        if (CustomerNipRules.SymbolRefusal(symbolField, idField, requested, owners.Select(p => p.Id).ToList(), contractor?.Id) is { } refusal)
+        {
+            errors.Add(refusal);
+            return null;
+        }
+
+        return contractor ?? owners[0];
     }
 
     /// <summary>

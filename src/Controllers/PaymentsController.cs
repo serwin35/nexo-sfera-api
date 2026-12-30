@@ -176,9 +176,12 @@ public class PaymentsController : ControllerBase
     }
 
     /// <summary>
-    /// Create KP (cash receipt - wpłata gotówkowa)
+    /// Create KP (cash receipt - wpłata gotówkowa): not supported, always 400
     /// </summary>
-    /// <remarks>documentIdsToSettle is not supported and is rejected with 400 (nothing is created).</remarks>
+    /// <remarks>
+    /// The bridge cannot write the amount of a cash operation, so every request is refused and nothing is created. Enter the
+    /// KP in Subiekt.
+    /// </remarks>
     [HttpPost("cash/kp")]
     [ProducesResponseType(typeof(ApiResponse<PaymentDto>), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ApiResponse<PaymentDto>), StatusCodes.Status400BadRequest)]
@@ -188,9 +191,9 @@ public class PaymentsController : ControllerBase
     }
 
     /// <summary>
-    /// Create KW (cash disbursement - wypłata gotówkowa)
+    /// Create KW (cash disbursement - wypłata gotówkowa): not supported, always 400
     /// </summary>
-    /// <remarks>documentIdsToSettle is not supported and is rejected with 400 (nothing is created).</remarks>
+    /// <remarks>As <c>cash/kp</c>: every request is refused and nothing is created.</remarks>
     [HttpPost("cash/kw")]
     [ProducesResponseType(typeof(ApiResponse<PaymentDto>), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ApiResponse<PaymentDto>), StatusCodes.Status400BadRequest)]
@@ -201,6 +204,8 @@ public class PaymentsController : ControllerBase
 
     /// <remarks>
     /// IMPORTANT: This method uses ExecuteWithLockAsync for thread safety with EF6.
+    /// Not reached today: <see cref="BankSettlementRules.CheckCashRequest"/> refuses every request, because the code below
+    /// never sets the amount and <c>OperacjaKasowa</c> has no <c>DataUtworzenia</c>.
     /// </remarks>
     private async Task<ActionResult<ApiResponse<PaymentDto>>> CreateCashOperationAsync(CreatePaymentRequest request, TypOperacjiKasowejEnum typ)
     {
@@ -329,8 +334,8 @@ public class PaymentsController : ControllerBase
     #endregion
 
     /// <summary>
-    /// KP and KW do not settle documents and take no reference or dry run: refuse those fields before anything is created.
-    /// documentIdsToSettle used to be accepted and ignored, so a KP/KW never settled the invoices the caller named.
+    /// The refusal of a KP or KW (<see cref="BankSettlementRules.CheckCashRequest"/>), before anything is created. The amount
+    /// used to be accepted and left out of the cash operation, which was then answered with 201.
     /// </summary>
     private ActionResult<ApiResponse<PaymentDto>>? RejectSettlement(CreatePaymentRequest request)
     {
