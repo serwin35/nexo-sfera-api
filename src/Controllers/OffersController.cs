@@ -405,9 +405,12 @@ public class OffersController : ControllerBase
 
                     // Reserve number - only if ReserveNumber flag is true
                     // Otherwise number is auto-assigned during Zapisz()
+                    // Given back on every way out that surely saved nothing; kept when Zapisz() threw (NumberReservation).
+                    using var reservation = new NumberReservation(() => ReservedNumberRelease.Release((object)oferta, "OE", _logger));
                     if (request.ReserveNumber)
                     {
                         oferta.ZarezerwujNumer();
+                        reservation.Reserved();
                         _logger.LogInformation("Reserved offer number: {Number}", (string?)oferta.PodajPodgladNumeru()?.ToString() ?? "");
                     }
                     else
@@ -442,17 +445,13 @@ public class OffersController : ControllerBase
                     var lineErrors = DocumentLineProducts.Add((object)oferta, lines);
                     if (lineErrors.Count > 0)
                     {
-                        // Nothing will be saved, so a number reserved above is given back.
-                        if (request.ReserveNumber && (object)oferta is InsERT.Moria.Numeracja.IObiektNumerowany numbered)
-                        {
-                            numbered.ZwolnijNumer();
-                        }
-
                         return (false, null, notCreated, lineErrors);
                     }
 
+                    reservation.SaveAttempted();
                     if (oferta.Zapisz())
                     {
+                        reservation.Saved();
                         string docNumber = oferta.PodajPodgladNumeru()?.ToString() ?? "";
                         int docId = (int)oferta.Dane.Id;
                         _logger.LogInformation("Created offer {Number}, Id={Id}", docNumber, docId);
@@ -462,6 +461,7 @@ public class OffersController : ControllerBase
                     }
                     else
                     {
+                        reservation.NotSaved();
                         var errors = GetBusinessObjectErrors(oferta);
                         return (false, null, "Failed to create offer", errors);
                     }

@@ -635,9 +635,12 @@ public class WarehouseDocumentsController : ControllerBase
 
                     // Reserve number AFTER setting date (number format includes year/month)
                     // Only if ReserveNumber flag is true - otherwise number is auto-assigned during Zapisz()
+                    // Given back on every way out that surely saved nothing; kept when Zapisz() threw (NumberReservation).
+                    using var reservation = new NumberReservation(() => ReservedNumberRelease.Release((object)wz, "WZ", _logger));
                     if (request.ReserveNumber)
                     {
                         wz.ZarezerwujNumer();
+                        reservation.Reserved();
                         _logger.LogInformation("Reserved WZ number: {Number}", (string?)wz.PodajPodgladNumeru()?.ToString() ?? "");
                     }
                     else
@@ -689,8 +692,10 @@ public class WarehouseDocumentsController : ControllerBase
                         return (false, null, saveBranchRefusal, new List<string> { saveBranchRefusal });
                     }
 
+                    reservation.SaveAttempted();
                     if ((bool)wz.Zapisz())
                     {
+                        reservation.Saved();
                         string docNumber = wz.PodajPodgladNumeru()?.ToString() ?? "";
                         int docId = (int)wz.Dokument.Id;
                         _logger.LogInformation("Created WZ {Number}, Id={Id}", docNumber, docId);
@@ -699,6 +704,7 @@ public class WarehouseDocumentsController : ControllerBase
                     }
                     else
                     {
+                        reservation.NotSaved();
                         var errors = GetBusinessObjectErrors(wz);
                         return (false, null, "Failed to create WZ", errors);
                     }
@@ -938,9 +944,12 @@ public class WarehouseDocumentsController : ControllerBase
 
                     // Reserve number AFTER setting date (number format includes year/month)
                     // Only if ReserveNumber flag is true - otherwise number is auto-assigned during Zapisz()
+                    // Given back on every way out that surely saved nothing; kept when Zapisz() threw (NumberReservation).
+                    using var reservation = new NumberReservation(() => ReservedNumberRelease.Release((object)pz, "PZ", _logger));
                     if (request.ReserveNumber)
                     {
                         pz.ZarezerwujNumer();
+                        reservation.Reserved();
                         _logger.LogInformation("Reserved PZ number: {Number}", (string?)pz.PodajPodgladNumeru()?.ToString() ?? "");
                     }
                     else
@@ -1049,8 +1058,10 @@ public class WarehouseDocumentsController : ControllerBase
                         return (false, null, saveBranchRefusal, new List<string> { saveBranchRefusal });
                     }
 
+                    reservation.SaveAttempted();
                     if ((bool)pz.Zapisz())
                     {
+                        reservation.Saved();
                         string docNumber = pz.PodajPodgladNumeru()?.ToString() ?? "";
                         int docId = (int)pz.Dokument.Id;
                         _logger.LogInformation("Created PZ {Number}, Id={Id}", docNumber, docId);
@@ -1059,6 +1070,7 @@ public class WarehouseDocumentsController : ControllerBase
                     }
                     else
                     {
+                        reservation.NotSaved();
                         var errors = GetBusinessObjectErrors(pz);
                         return (false, null, "Failed to create PZ", errors);
                     }
@@ -1246,9 +1258,12 @@ public class WarehouseDocumentsController : ControllerBase
 
                     // Reserve number AFTER setting date (number format includes year/month)
                     // Only if ReserveNumber flag is true - otherwise number is auto-assigned during Zapisz()
+                    // Given back on every way out that surely saved nothing; kept when Zapisz() threw (NumberReservation).
+                    using var reservation = new NumberReservation(() => ReservedNumberRelease.Release((object)rw, "RW", _logger));
                     if (request.ReserveNumber)
                     {
                         rw.ZarezerwujNumer();
+                        reservation.Reserved();
                         _logger.LogInformation("Reserved RW number: {Number}", (string?)rw.PodajPodgladNumeru()?.ToString() ?? "");
                     }
                     else
@@ -1334,6 +1349,7 @@ public class WarehouseDocumentsController : ControllerBase
                         return (false, null, saveBranchRefusal, new List<string> { saveBranchRefusal });
                     }
 
+                    reservation.SaveAttempted();
                     try
                     {
                         bool saveResult = (bool)rw.Zapisz();
@@ -1341,6 +1357,7 @@ public class WarehouseDocumentsController : ControllerBase
 
                         if (saveResult)
                         {
+                            reservation.Saved();
                             string docNumber = rw.PodajPodgladNumeru()?.ToString() ?? "";
                             int docId = (int)rw.Dokument.Id;
                             _logger.LogInformation("Created RW {Number}, Id={Id}", docNumber, docId);
@@ -1349,6 +1366,7 @@ public class WarehouseDocumentsController : ControllerBase
                         }
                         else
                         {
+                            reservation.NotSaved();
                             List<string> errors = GetBusinessObjectErrors(rw);
                             _logger.LogWarning("RW Zapisz() failed. InvalidData errors: {Errors}", (object)string.Join("; ", errors));
 
@@ -1541,9 +1559,12 @@ public class WarehouseDocumentsController : ControllerBase
                     {
                         DynamicPropertyHelper.TrySetProperty(rw.Dane, "Uwagi", request.Notes);
                     }
+                    // Given back on every way out that surely saved nothing; kept when Zapisz() threw (NumberReservation).
+                    using var reservation = new NumberReservation(() => ReservedNumberRelease.Release((object)rw, "RW", _logger));
                     if (request.ReserveNumber)
                     {
                         rw.ZarezerwujNumer();
+                        reservation.Reserved();
                     }
 
                     try
@@ -1556,6 +1577,7 @@ public class WarehouseDocumentsController : ControllerBase
                     }
 
                     bool saved;
+                    reservation.SaveAttempted();
                     try
                     {
                         saved = (bool)rw.Zapisz();
@@ -1578,11 +1600,13 @@ public class WarehouseDocumentsController : ControllerBase
 
                     if (saved)
                     {
+                        reservation.Saved();
                         _logger.LogInformation("Created RW {Number} from customer order {OrderId} ({Lines} lines)",
                             (string?)rw.PodajPodgladNumeru()?.ToString() ?? "", request.OrderId, selected.Count);
                         return ("ok", MapRWToDto(rw), "RW created from customer order", new List<string>());
                     }
 
+                    reservation.NotSaved();
                     List<string> errors = GetBusinessObjectErrors(rw);
                     return ("badRequest", null, "Failed to create RW from customer order", errors);
                 }
@@ -1750,9 +1774,12 @@ public class WarehouseDocumentsController : ControllerBase
 
                     // Reserve number AFTER setting date (number format includes year/month)
                     // Only if ReserveNumber flag is true - otherwise number is auto-assigned during Zapisz()
+                    // Given back on every way out that surely saved nothing; kept when Zapisz() threw (NumberReservation).
+                    using var reservation = new NumberReservation(() => ReservedNumberRelease.Release((object)pw, "PW", _logger));
                     if (request.ReserveNumber)
                     {
                         pw.ZarezerwujNumer();
+                        reservation.Reserved();
                         _logger.LogInformation("Reserved PW number: {Number}", (string?)pw.PodajPodgladNumeru()?.ToString() ?? "");
                     }
                     else
@@ -1814,8 +1841,10 @@ public class WarehouseDocumentsController : ControllerBase
                         return (false, null, saveBranchRefusal, new List<string> { saveBranchRefusal });
                     }
 
+                    reservation.SaveAttempted();
                     if ((bool)pw.Zapisz())
                     {
+                        reservation.Saved();
                         string docNumber = pw.PodajPodgladNumeru()?.ToString() ?? "";
                         int docId = (int)pw.Dokument.Id;
                         _logger.LogInformation("Created PW {Number}, Id={Id}", docNumber, docId);
@@ -1824,6 +1853,7 @@ public class WarehouseDocumentsController : ControllerBase
                     }
                     else
                     {
+                        reservation.NotSaved();
                         var errors = GetBusinessObjectErrors(pw);
                         return (false, null, "Failed to create PW", errors);
                     }

@@ -12,6 +12,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 now answer 400 with the field in `errors`, before `Zapisz()`; nothing is saved. A field left out, blank or `false` still
 means the default. `FS`, `PA`, `ZK`, `FZ`, advance and VAT margin are `POST /api/documents/sales-invoice`, `receipt`,
 `customer-order`, `purchase-invoice`, `advance-invoice` and `vat-margin-invoice`; ZD is `POST /api/orders/supplier`.
+
+**Before this bridge is deployed, the ILUO migration client must be ready.** Deploy the client first (the bridge running now
+accepts the corrected requests too); the other way round its import stops with 400.
+1. FS and PA with `calculatePricesFromGross: false`: one price per line, `priceNet`. It sent `priceNet` and `priceGross`,
+   and an FS then took the gross price, a PA the net one; compare the totals of a few net invoices with ILUO. From gross
+   nothing changes.
+2. PA with `type: 0`: no `customerNIP`. The bridge used to drop it silently. `type: 1` creates a named receipt instead,
+   which is a separate decision.
+
+The requests of WolfFire (`POST /api/customer-orders`, `shop-sale`, `realize-orders`) need no change.
+
+What is refused:
 - **Lines** (FS, PA, advance, VAT margin, ZD, `POST /api/orders/offers`, `POST /api/offers`; FZ and ZK did so already): a
   line without `productId` or `productSymbol` (a `productEan` alone is not looked up), an unknown product, a symbol of
   several cards, a unit the card does not have, `priceNet` with `priceGross`, `discountPercent`, `name`, `description`,
@@ -40,6 +52,16 @@ means the default. `FS`, `PA`, `ZK`, `FZ`, advance and VAT margin are `POST /api
 - **MCP `CreateSalesInvoice`, `CreateReceipt`, `CreateCustomerOrder`**: all or nothing. An unknown product was skipped and
   `priceNet` never reached the line (`PozycjaDokumentu` has no `Dane`), with `success: true`. Another item field and a
   `paymentMethod` that is not the exact name of a payment form are refused too.
+
+### Fixed (2026-12-30) - a refused document gives its reserved number back
+- With `reserveNumber: true` a document refused after the reservation (a line, the contractor, a date, `Zapisz()` returning
+  false) kept its number and left a gap in the series. FS, PA, `POST /api/documents/realize-orders`, WZ, PZ, RW,
+  `rw/from-order`, PW, MM, `POST /api/offers` and the assembly orders (`/api/assembly`) now release it
+  (`IObiektNumerowany.ZwolnijNumer`), as ZK and FZ did. Not tried on a live Nexo yet.
+- The number of a saved document is never released. When `Zapisz()` throws, the document may be saved, so the number stays
+  reserved. Answers and status codes are unchanged.
+- FS takes a `productSymbol` in another letter case again when exactly one card differs only in that; several such cards
+  refuse the invoice. With `warehouseSymbol` the stock check before it still needs the exact symbol.
 
 ### Fixed (2026-12-30) - dates, prices and notes of orders and offers
 - ZD and `POST /api/orders/offers` with a date, and ZD and both offers with a line price or discount, no longer end with

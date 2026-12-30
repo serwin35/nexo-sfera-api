@@ -170,6 +170,9 @@ robocopy dist <folder-usługi> /E /XF appsettings.Secrets.json
 nssm start <usługa>
 ```
 
+**Najpierw klient migracji ILUO, potem most.** Od 30.12.2026 most odmawia dwóch rzeczy, które ten klient wysyłał; lista zmian
+w kliencie: „Przed wdrożeniem: zmiany w kliencie migracji ILUO” w „Odmowa zamiast cichej zmiany”.
+
 **Jednorazowo, przy pierwszym wdrożeniu tej wersji** (dotąd most działał jako `Development` z ręcznie edytowanymi
 `appsettings.json` + `appsettings.Development.json`). Kolejność ma znaczenie: sekrety najpierw, deploy na końcu. Sekrety
 przenosi `migrate-config.ps1` z paczki (w repo `scripts\`): liczy skuteczną konfigurację usługi tak jak most (oba pliki,
@@ -699,6 +702,25 @@ odpowiadał `201`. Pole pominięte, puste albo `false` znaczy to, co dotąd: war
 `POST /api/documents/…` (w tabelach `/api/documents/…` znaczy tylko te ścieżki), `wz`, `pz`, `rw`, `pw` to
 `POST /api/warehouse-documents/…`.
 
+#### Przed wdrożeniem: zmiany w kliencie migracji ILUO
+
+Najpierw wdróż poprawionego klienta migracji ILUO, dopiero potem ten most. Dotychczasowy most przyjmuje poprawione żądania,
+więc odstęp między wdrożeniami nie szkodzi. W odwrotnej kolejności import staje na `400` przy każdym takim dokumencie.
+
+1. **Jedna cena na pozycji dokumentu liczonego od netto** (`sales-invoice`, `receipt`). Z `calculatePricesFromGross: false`
+   klient wysyła samo `priceNet`; `priceNet` razem z `priceGross` → `400`
+   `items[0]: send priceNet or priceGross, not both.` Dotąd `sales-invoice` brał wtedy brutto, a `receipt` netto, więc na
+   kilku fakturach od netto porównaj grosze z ILUO. Od brutto (`calculatePricesFromGross: true`) nic się nie zmienia: samo
+   `priceGross` albo obie ceny, liczy się brutto.
+2. **Bez NIP-u na paragonie z `type: 0`** (`receipt`). `customerNIP` → `400` `customerNIP: not applied by POST
+   /api/documents/receipt with type Regular; leave it out.` Dotąd most pomijał NIP bez słowa. Klient ma nie wysyłać pola albo
+   wysłać `type: 1`: powstaje wtedy paragon imienny na tego kontrahenta, a to osobna decyzja.
+
+Żądania WolfFire (`/api/customer-orders`, `shop-sale`, `realize-orders`) nie wymagają zmian. Żądań obu klientów pilnują
+testy `ClientPayloadTests` i `ClientPayloadContractTests`: zmień je razem z klientem.
+
+#### Czego most odmawia
+
 **Magazyn, waluta, pozycje i kontrahent**
 
 | Co wysłano | Gdzie | `errors` |
@@ -730,6 +752,9 @@ odpowiadał `201`. Pole pominięte, puste albo `false` znaczy to, co dotąd: war
 `POST /api/customer-orders/{id}/close` (wcześniej `200` bez zamknięcia zamówienia; zamknij je w Subiekcie).
 
 - `sales-invoice`: `saleDate`, której nexo nie przyjmie → `400`; wcześniej faktura powstawała z inną datą.
+- `/api/documents/…`, `/api/orders/…` i `/api/offers` porównują `productSymbol` dokładnie, z wielkością liter. Wyjątek to
+  `sales-invoice`: gdy żadna karta nie ma dokładnie takiego symbolu, bierze jedyną, która różni się tylko wielkością liter; kilka takich kart → `400`. Z
+  `warehouseSymbol` symbol musi być dokładny także tam, bo tak szuka go kontrola stanu przed fakturą.
 - `pz`: `relatedDocumentNumber`, którego nexo nie przyjmie → `400`.
 - Klucz API z `DefaultWarehouse`, którego nie ma w nexo, nie utworzy dokumentu z podanym `branchSymbol` (`400`).
 - `POST /api/customer-orders` działa jak dotąd, także z `currency`.
@@ -769,13 +794,18 @@ Gdy rejestr numeracji nie pozwala rozszerzać numerów (`MoznaRozszerzycNr`), Ne
 rozszerzenia, kończy się to 400 i nic nie jest zapisane; numer nigdy nie jest brany bez rozszerzenia. Inne endpointy, także
 `POST /api/documents/receipt`, odmawiają pola (400). `GET /api/documents/{id}` podaje rozszerzenie w `numberExtension`.
 
-**Numer, gdy `Zapisz()` rzuci wyjątek** - `POST /api/documents/sales-invoice` i `receipt` (`documentNumber`),
-`customer-order` i `purchase-invoice` (`reserveNumber`). Numer zarezerwowany wraca do serii (`ZwolnijNumer`) tylko wtedy,
-gdy dokument na pewno nie został zapisany: odmowa przed `Zapisz()` albo `Zapisz()` zwróciło `false` (`400`). Gdy `Zapisz()`
-rzuci wyjątek (np. timeout SQL po zatwierdzeniu transakcji), wynik jest nieznany: numer zostaje zarezerwowany, a odpowiedź
-to `500` bez `saved`, z komunikatem „the outcome is unknown” i numerem w `errors` (`number: FS 2024/06/24 (kept)`).
-Przed ponowieniem sprawdź `GET /api/documents/by-number/{numer}` (`/` jako `%2F`); bez zarezerwowanego numeru — listę
-dokumentów. Wcześniej FS i PA z komunikatami walidacji po wyjątku dostawały `400`; teraz każdy wyjątek z `Zapisz()` to `500`.
+**Zarezerwowany numer po odmowie** - `documentNumber` (`sales-invoice`, `receipt`) i `reserveNumber` wszędzie, gdzie most go
+stosuje: `sales-invoice`, `receipt`, `customer-order`, `purchase-invoice`, `realize-orders`, WZ, PZ, RW, `rw/from-order`, PW,
+MM, `POST /api/offers` oraz zlecenia montażu i demontażu (`/api/assembly`). Numer wraca do serii (`ZwolnijNumer`) tylko wtedy,
+gdy dokument na pewno nie został zapisany: odmowa po rezerwacji (pozycja, kontrahent, data) albo `Zapisz()` zwróciło `false`.
+Numer zapisanego dokumentu nigdy nie wraca.
+
+**Numer, gdy `Zapisz()` rzuci wyjątek** (np. timeout SQL po zatwierdzeniu transakcji) - wynik jest nieznany, więc numer
+zostaje zarezerwowany. `sales-invoice`, `receipt`, `customer-order` i `purchase-invoice` odpowiadają wtedy `500` bez `saved`,
+z komunikatem „the outcome is unknown” i numerem w `errors` (`number: FS 2024/06/24 (kept)`); odpowiedzi pozostałych
+endpointów się nie zmieniły i numeru nie podają. Przed ponowieniem sprawdź `GET /api/documents/by-number/{numer}` (`/` jako
+`%2F`); bez numeru — listę dokumentów. Wcześniej FS i PA z komunikatami walidacji po wyjątku dostawały `400`; teraz każdy
+wyjątek z `Zapisz()` to na tych czterech endpointach `500`.
 
 ### Utworzenie paragonu
 

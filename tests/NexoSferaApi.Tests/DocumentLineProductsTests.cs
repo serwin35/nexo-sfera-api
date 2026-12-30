@@ -109,7 +109,7 @@ public sealed class DocumentLineProductsTests
         // Without lines nothing is read from Nexo, so no SDK handle is needed. By reflection: this project does not
         // reference the assembly of its type.
         var resolve = typeof(DocumentLineProducts).GetMethod(nameof(DocumentLineProducts.Resolve))!;
-        object? Lines(params string[] errors) => resolve.Invoke(null, new object?[] { null, null, errors.ToList() });
+        object? Lines(params string[] errors) => resolve.Invoke(null, new object?[] { null, null, errors.ToList(), false });
 
         Assert.Empty(Assert.IsType<List<DocumentLineProducts.Line>>(Lines()));
         Assert.Null(Lines("warehouseSymbol: warehouse MAG9 not found."));

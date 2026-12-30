@@ -213,9 +213,11 @@ public class AssemblyController : ControllerBase
                             return OperationResult<AssemblyDto>.Fail("componentsFailed", null, replaceErrors);
                     }
 
-                    ApplyHeader(zlecenie, draft.IssueDate, draft.Notes, draft.ReserveNumber, tag);
+                    // Given back on every way out that surely saved nothing; kept when Zapisz() threw (NumberReservation).
+                    using var reservation = new NumberReservation(() => ReservedNumberRelease.Release((object)zlecenie, tag, _logger));
+                    ApplyHeader(zlecenie, draft.IssueDate, draft.Notes, draft.ReserveNumber, tag, reservation);
 
-                    (bool saved, string? exception, List<string> errors) save = SaveBusinessObject(zlecenie, tag);
+                    (bool saved, string? exception, List<string> errors) save = SaveBusinessObject(zlecenie, tag, reservation);
                     if (!save.saved)
                         return OperationResult<AssemblyDto>.Fail(save.exception != null ? "saveException" : "saveFailed", save.exception, save.errors);
 
@@ -324,9 +326,11 @@ public class AssemblyController : ControllerBase
 
                     // Re-apply warehouses: filling from ZK may overwrite them with the ZK warehouse
                     ApplyWarehouses(zlecenie, magazyn, magazynSkladnikow);
-                    ApplyHeader(zlecenie, request.IssueDate, request.Notes, request.ReserveNumber, tag);
+                    // Given back on every way out that surely saved nothing; kept when Zapisz() threw (NumberReservation).
+                    using var reservation = new NumberReservation(() => ReservedNumberRelease.Release((object)zlecenie, tag, _logger));
+                    ApplyHeader(zlecenie, request.IssueDate, request.Notes, request.ReserveNumber, tag, reservation);
 
-                    (bool saved, string? exception, List<string> errors) save = SaveBusinessObject(zlecenie, tag);
+                    (bool saved, string? exception, List<string> errors) save = SaveBusinessObject(zlecenie, tag, reservation);
                     if (!save.saved)
                         return OperationResult<AssemblyDto>.Fail(save.exception != null ? "saveException" : "saveFailed", save.exception, save.errors);
 
@@ -1247,7 +1251,7 @@ public class AssemblyController : ControllerBase
         return errors;
     }
 
-    private void ApplyHeader(dynamic zlecenie, DateTime? issueDate, string? notes, bool reserveNumber, string tag)
+    private void ApplyHeader(dynamic zlecenie, DateTime? issueDate, string? notes, bool reserveNumber, string tag, NumberReservation reservation)
     {
         if (issueDate.HasValue)
         {
@@ -1268,6 +1272,7 @@ public class AssemblyController : ControllerBase
             try
             {
                 zlecenie.ZarezerwujNumer();
+                reservation.Reserved();
                 _logger.LogInformation("[{Tag}] Reserved number: {Number}", (object)tag, (object)(zlecenie.PodajPodgladNumeru()?.ToString() ?? ""));
             }
             catch (Exception ex)
@@ -1277,13 +1282,20 @@ public class AssemblyController : ControllerBase
         }
     }
 
-    private (bool saved, string? exception, List<string> errors) SaveBusinessObject(dynamic zlecenie, string tag)
+    /// <summary>Saves the order and tells <paramref name="reservation"/> what became of its number: kept when <c>Zapisz()</c> threw.</summary>
+    private (bool saved, string? exception, List<string> errors) SaveBusinessObject(dynamic zlecenie, string tag, NumberReservation reservation)
     {
+        reservation.SaveAttempted();
         try
         {
             bool saved = (bool)zlecenie.Zapisz();
-            if (saved) return (true, null, new List<string>());
+            if (saved)
+            {
+                reservation.Saved();
+                return (true, null, new List<string>());
+            }
 
+            reservation.NotSaved();
             List<string> errors = GetBusinessObjectErrors(zlecenie);
             _logger.LogWarning("[{Tag}] Zapisz() returned false: {Errors}", (object)tag, (object)string.Join("; ", errors));
             return (false, null, errors);

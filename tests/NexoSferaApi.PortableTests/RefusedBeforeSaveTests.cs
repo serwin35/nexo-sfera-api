@@ -144,7 +144,7 @@ public sealed class RefusedBeforeSaveTests
 
         // Either the errors are read at once, or the lines are matched with the same list: Resolve gives null when it holds any.
         var refusal = new Regex(
-            $@"(?:\bif \({errors}\.Count > 0\)|\bDocumentLineProducts\.Resolve\([^;]*,\s*{errors}\);\s*if \((?:\w+ == null \|\| )?lines == null\))\s*"
+            $@"(?:\bif \({errors}\.Count > 0\)|\bDocumentLineProducts\.Resolve\([^;]*,\s*{errors}(?:,\s*anyLetterCase: true)?\);\s*if \((?:\w+ == null \|\| )?lines == null\))\s*"
             + @"\{(?:[^{}]|\{[^{}]*\})*\breturn\b",
             RegexOptions.CultureInvariant).Match(source.Code, call.Index);
         Assert.True(refusal.Success && source.MethodAt(refusal.Index) == method,
