@@ -803,9 +803,11 @@ Numer zapisanego dokumentu nigdy nie wraca.
 **Numer, gdy `Zapisz()` rzuci wyjątek** (np. timeout SQL po zatwierdzeniu transakcji) - wynik jest nieznany, więc numer
 zostaje zarezerwowany. `sales-invoice`, `receipt`, `customer-order` i `purchase-invoice` odpowiadają wtedy `500` bez `saved`,
 z komunikatem „the outcome is unknown” i numerem w `errors` (`number: FS 2024/06/24 (kept)`); odpowiedzi pozostałych
-endpointów się nie zmieniły i numeru nie podają. Przed ponowieniem sprawdź `GET /api/documents/by-number/{numer}` (`/` jako
+endpointów poza montażem się nie zmieniły i numeru nie podają. Przed ponowieniem sprawdź `GET /api/documents/by-number/{numer}` (`/` jako
 `%2F`); bez numeru — listę dokumentów. Wcześniej FS i PA z komunikatami walidacji po wyjątku dostawały `400`; teraz każdy
-wyjątek z `Zapisz()` to na tych czterech endpointach `500`.
+wyjątek z `Zapisz()` to na tych czterech endpointach `500`. Montaż i demontaż (`/api/assembly/assemble`, `disassemble`,
+`from-order-line`) dają po wyjątku `400` tylko z komunikatami walidacji nexo, tak jak RW; bez nich `500` z „the outcome is
+unknown” i identyfikatorem błędu, ale bez numeru. Przed ponowieniem poszukaj zlecenia w `GET /api/assembly?dateFrom=&dateTo=`.
 
 ### Utworzenie paragonu
 

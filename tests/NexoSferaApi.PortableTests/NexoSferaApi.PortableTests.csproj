@@ -54,6 +54,7 @@
     <Compile Include="../../src/Helpers/RequestedPaymentRules.cs" Link="Linked/RequestedPaymentRules.cs" />
     <Compile Include="../../src/Models/Requests/CreateDocumentRequest.cs" Link="Linked/CreateDocumentRequest.cs" />
     <Compile Include="../../src/Models/Requests/CreateCorrectionRequest.cs" Link="Linked/CreateCorrectionRequest.cs" />
+    <Compile Include="../../src/Models/Requests/CreateWarehouseDocumentRequest.cs" Link="Linked/CreateWarehouseDocumentRequest.cs" />
     <Compile Include="../../src/Models/Requests/CustomerOrderRequest.cs" Link="Linked/CustomerOrderRequest.cs" />
     <Compile Include="../../src/Models/Requests/ShopSaleRequest.cs" Link="Linked/ShopSaleRequest.cs" />
     <Compile Include="../../src/Models/Dto/DocumentDto.cs" Link="Linked/DocumentDto.cs" />

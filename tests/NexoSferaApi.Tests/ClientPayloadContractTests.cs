@@ -56,6 +56,12 @@ public sealed class ClientPayloadContractTests : IClassFixture<NexoApiFactory>, 
         await AssertReachesNexo(Receipt, ClientPayloads.Receipt(fromGross, prices), calls: 2);
     }
 
+    [Theory]
+    [InlineData("/api/warehouse-documents/rw", 2)]
+    [InlineData("/api/warehouse-documents/pw", 3)]
+    public Task TheRwAndThePwOfTheMigrationClientReachNexo(string path, int type) =>
+        AssertReachesNexo(path, ClientPayloads.WarehouseDocument(type), calls: 1);
+
     /// <summary>What the migration client has to change before this bridge is deployed (README).</summary>
     [Fact]
     public async Task BothPricesFromNetAndANipOnAPlainReceiptAreRefusedBeforeNexo()

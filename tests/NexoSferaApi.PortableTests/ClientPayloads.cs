@@ -1,12 +1,15 @@
 namespace NexoSferaApi.PortableTests;
 
 /// <summary>
-/// The document requests of the two clients of the bridge, with invented figures: the ILUO migration client (sales invoice
-/// and receipt) and WolfFire (customer order, shop sale, realization of orders). Field by field from the review of both
+/// The document requests of the two clients of the bridge, with invented figures: the ILUO migration client (sales invoice,
+/// receipt, RW and PW) and WolfFire (customer order, shop sale, realization of orders). Field by field from the review of both
 /// clients and from <c>README.md</c> and <c>docs/shop-sale.md</c>. A request the bridge starts to refuse stops the client, so
 /// a change here means a change in the client first. Also compiled into <c>NexoSferaApi.Tests</c>, which posts them.
 /// </summary>
-/// <remarks>Without <c>warehouseSymbol</c> on the invoice and the receipt: its stock check reads Nexo before the lock.</remarks>
+/// <remarks>
+/// Without <c>warehouseSymbol</c> on the invoice and the receipt: its stock check reads Nexo before the lock. The one of an
+/// RW is only for the last 7 days, so the historical RW here goes without it.
+/// </remarks>
 internal static class ClientPayloads
 {
     public const string GrossPrice = "\"priceGross\": 123.00";
@@ -30,17 +33,32 @@ internal static class ClientPayloads
         + "\"notes\": \"Zamówienie 1234\", "
         + Lines(fromGross, prices) + "}";
 
-    /// <summary><c>POST /api/customer-orders</c> of WolfFire: PLN, no warehouse, a product and a one-off service.</summary>
+    /// <summary>
+    /// <c>POST /api/warehouse-documents/rw</c> (<paramref name="type"/> 2) and <c>/pw</c> (3) of the migration client. It
+    /// sends no <c>unit</c>, and leaves out a field without a value: here the EAN and the price of the second line, and the
+    /// target warehouse, the NIP and the related document number, which an RW and a PW refuse.
+    /// </summary>
+    public static string WarehouseDocument(int type) => "{"
+        + $"\"type\": {type}, \"warehouseSymbol\": \"MG\", \"issueDate\": \"2025-03-07\", \"notes\": \"Zamówienie 1234\", "
+        + "\"items\": [{\"productSymbol\": \"KURTKA-01\", \"productEan\": \"5901234123457\", \"quantity\": 2.0, \"priceNet\": 100.0}, "
+        + "{\"productSymbol\": \"NICI-01\", \"quantity\": 0.5}]}";
+
+    /// <summary><c>POST /api/customer-orders</c> of WolfFire: PLN, net prices, no warehouse, a product and a one-off service.</summary>
     public const string CustomerOrder = """
         {
           "customerId": 77,
           "currency": "PLN",
+          "issueDate": "2026-12-01",
+          "deadlineDate": "2026-12-08",
           "externalNumber": "ABCDEF",
+          "referenceNumber": "ABCDEF",
+          "title": "Zamówienie #1234",
           "deliveryMethodId": 4,
           "notes": "#1234 ABCDEF",
+          "reserveNumber": true,
           "items": [
-            { "productId": 10, "quantity": 2, "priceGross": 12.30 },
-            { "name": "Personalizacja", "quantity": 1, "priceGross": 15.00 }
+            { "productId": 10, "quantity": 2, "priceNet": 10.00 },
+            { "name": "Personalizacja", "quantity": 1, "priceNet": 12.20 }
           ]
         }
         """;
@@ -62,7 +80,7 @@ internal static class ClientPayloads
 
     /// <summary><c>POST /api/documents/realize-orders</c> of WolfFire: always <c>reserveNumber</c>, never a warehouse.</summary>
     public const string RealizeOrders = """
-        { "targetDocumentType": 0, "orderIds": [4567], "reserveNumber": true }
+        { "targetDocumentType": 0, "orderIds": [4567], "positionIds": [9001, 9002], "notes": "#1234 ABCDEF", "reserveNumber": true }
         """;
 
     private static string Lines(bool fromGross, string prices) =>

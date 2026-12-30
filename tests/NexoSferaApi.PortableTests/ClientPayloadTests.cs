@@ -76,6 +76,24 @@ public sealed class ClientPayloadTests
         Assert.Empty(Refusals(request));
     }
 
+    /// <summary>What the two endpoints refuse is in their controller; <c>ClientPayloadContractTests</c> posts these requests.</summary>
+    [Theory]
+    [InlineData(2, WarehouseDocumentType.RW)]
+    [InlineData(3, WarehouseDocumentType.PW)]
+    public void AnInternalDocumentOfTheMigrationClientIsRead(int type, WarehouseDocumentType expected)
+    {
+        var request = Bind<CreateWarehouseDocumentRequest>(ClientPayloads.WarehouseDocument(type), r => r.Items);
+
+        Assert.Equal(expected, request.Type);
+        Assert.Equal("MG", request.WarehouseSymbol);
+        Assert.Equal(new DateTime(2025, 3, 7), request.IssueDate);
+        Assert.Equal("Zamówienie 1234", request.Notes);
+        Assert.Equal(new[] { "KURTKA-01", "NICI-01" }, request.Items.Select(item => item.ProductSymbol));
+        Assert.Equal(new[] { "5901234123457", null }, request.Items.Select(item => item.ProductEan));
+        Assert.Equal(new[] { 2m, 0.5m }, request.Items.Select(item => item.Quantity));
+        Assert.Equal(new decimal?[] { 100m, null }, request.Items.Select(item => item.PriceNet));
+    }
+
     [Fact]
     public void ACustomerOrderOfWolfFireIsRead()
     {
@@ -83,9 +101,14 @@ public sealed class ClientPayloadTests
 
         Assert.Equal(77, request.CustomerId);
         Assert.Equal("PLN", request.Currency);
+        Assert.Equal(new DateTime(2026, 12, 1), request.IssueDate);
+        Assert.Equal(new DateTime(2026, 12, 8), request.DeadlineDate);
+        Assert.Equal("ABCDEF", request.ReferenceNumber);
+        Assert.Equal("Zamówienie #1234", request.Title);
         Assert.Equal(4, request.DeliveryMethodId);
+        Assert.True(request.ReserveNumber);
         Assert.Null(request.WarehouseSymbol);
-        Assert.Equal(new decimal?[] { 12.30m, 15.00m }, request.Items.Select(item => item.PriceGross));
+        Assert.Equal(new decimal?[] { 10.00m, 12.20m }, request.Items.Select(item => item.PriceNet));
         Assert.Equal(10, request.Items[0].ProductId);
         Assert.Equal("Personalizacja", request.Items[1].Name);
     }
@@ -117,6 +140,8 @@ public sealed class ClientPayloadTests
 
         Assert.Equal(RealizeTargetDocumentType.FS, request.TargetDocumentType);
         Assert.Equal(new[] { 4567 }, request.OrderIds);
+        Assert.Equal(new[] { 9001, 9002 }, request.PositionIds);
+        Assert.Equal("#1234 ABCDEF", request.Notes);
         Assert.True(request.ReserveNumber);
         Assert.Null(request.WarehouseSymbol);
     }

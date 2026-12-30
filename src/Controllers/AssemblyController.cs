@@ -460,8 +460,14 @@ public class AssemblyController : ControllerBase
                 return BadRequest(ApiResponse<AssemblyDto>.Error($"Failed to populate {what} from kit definition: {result.Message}"));
             case "componentsFailed":
                 return BadRequest(ApiResponse<AssemblyDto>.Error($"Failed to set {what} components", result.Errors));
+            case "saveException" when result.Errors.Count == 0:
+                // No validation message from Nexo: a SQL timeout or a lost connection, maybe after the commit. A 400 would say
+                // that nothing was saved, and a retry would create a second order.
+                return StatusCode(500, ApiResponse<AssemblyDto>.Error(
+                    $"Saving the {what} order threw: the outcome is unknown, it may be saved. Check GET /api/assembly?dateFrom=&dateTo= before retrying.",
+                    new List<string> { result.Message! }));
             case "saveException":
-                return BadRequest(ApiResponse<AssemblyDto>.Error($"Failed to save {what}: {result.Message}", result.Errors));
+                return BadRequest(ApiResponse<AssemblyDto>.Error($"Failed to save {what}; the bridge log has the details", result.Errors));
             case "saveFailed":
                 _logger.LogWarning("[{Tag}] Zapisz() returned false. Errors: {Errors}", (object)tag, (object)string.Join("; ", result.Errors));
                 return BadRequest(ApiResponse<AssemblyDto>.Error($"Failed to save {what}", result.Errors));
@@ -1282,7 +1288,11 @@ public class AssemblyController : ControllerBase
         }
     }
 
-    /// <summary>Saves the order and tells <paramref name="reservation"/> what became of its number: kept when <c>Zapisz()</c> threw.</summary>
+    /// <summary>
+    /// Saves the order and tells <paramref name="reservation"/> what became of its number: kept when <c>Zapisz()</c> threw.
+    /// Then <c>exception</c> is the text with the error id and <c>errors</c> has only Nexo's validation messages; without
+    /// any the outcome is unknown.
+    /// </summary>
     private (bool saved, string? exception, List<string> errors) SaveBusinessObject(dynamic zlecenie, string tag, NumberReservation reservation)
     {
         reservation.SaveAttempted();
@@ -1302,9 +1312,11 @@ public class AssemblyController : ControllerBase
         }
         catch (Exception ex)
         {
-            _logger.LogWarning("[{Tag}] Zapisz() threw: {Msg}", (object)tag, (object)ex.Message);
-            List<string> errors = GetBusinessObjectErrors(zlecenie);
-            return (false, SdkRejection.Text(ex, _logger, $"[{tag}] Zapisz()"), errors);
+            // As on an RW: only the typed validation messages make it a refusal, and the exception text stays in the log.
+            List<string> errors = ((object)zlecenie) is InsERT.Mox.ObiektyBiznesowe.IObiektBiznesowy order
+                ? SdkErrors.Of(order)
+                : new List<string>();
+            return (false, ServerError.Logged(_logger, ex, $"[{tag}] Zapisz()"), errors);
         }
     }
 

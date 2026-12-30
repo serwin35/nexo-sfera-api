@@ -59,7 +59,11 @@ What is refused:
   `rw/from-order`, PW, MM, `POST /api/offers` and the assembly orders (`/api/assembly`) now release it
   (`IObiektNumerowany.ZwolnijNumer`), as ZK and FZ did. Not tried on a live Nexo yet.
 - The number of a saved document is never released. When `Zapisz()` throws, the document may be saved, so the number stays
-  reserved. Answers and status codes are unchanged.
+  reserved. Answers and status codes are unchanged, except on the assembly orders (next point).
+- `POST /api/assembly/assemble`, `disassemble` (`montaz`, `demontaz`) and `from-order-line`: when `Zapisz()` throws without
+  validation messages from Nexo (a SQL timeout, a lost connection), the answer is 500 "the outcome is unknown" with the error
+  id, not 400 "Failed to save", which a client read as "nothing was saved" and sent again. With validation messages it stays
+  400, as on RW; the text of the exception is only in the bridge log. Look in `GET /api/assembly` before a retry.
 - FS takes a `productSymbol` in another letter case again when exactly one card differs only in that; several such cards
   refuse the invoice. With `warehouseSymbol` the stock check before it still needs the exact symbol.
 

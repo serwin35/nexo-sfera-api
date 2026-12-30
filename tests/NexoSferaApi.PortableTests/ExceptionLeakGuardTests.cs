@@ -21,7 +21,7 @@ public sealed class ExceptionLeakGuardTests
         ("Controllers/AssemblyController.cs", new[]
         {
             "CreateProductionOrderAsync", "CreateAssemblyFromOrderLine", "GetAssemblies", "GetMaxQuantity", "GetMaxQuantity",
-            "DeleteAssembly", "ReplaceComponents", "ReplaceComponents", "SaveBusinessObject",
+            "DeleteAssembly", "ReplaceComponents", "ReplaceComponents",
         }),
         ("Controllers/ContractorGroupsController.cs", new[] { "BulkAddContractorsToGroup" }),
         ("Controllers/DocumentsController.cs", new[] { "CreateSalesInvoice", "RealizeOrders", "RealizeOrders" }),

@@ -77,6 +77,26 @@ public sealed class ReservedNumberTests
         AssertTheSaveDecides(source, "SaveBusinessObject");
     }
 
+    /// <summary>
+    /// FS and PA catch what <c>Zapisz()</c> throws and go on, so <c>false</c> alone does not tell a refusal from an unknown
+    /// outcome there: without <c>saveException == null</c> the number of an invoice that may be saved goes back to the series.
+    /// </summary>
+    [Theory]
+    [InlineData("CreateSalesInvoice")]
+    [InlineData("CreateReceipt")]
+    public void AnInvoiceOrAReceiptWhoseSaveThrewKeepsItsNumber(string method)
+    {
+        var source = Read(Documents);
+
+        AssertInOrder(source,
+            One(source, method, Save),
+            One(source, method, Pattern(@"\bcatch \(Exception (?<caught>\w+)\)\s*\{\s*saveException = \k<caught>;")),
+            One(source, method, Pattern(
+                @"\bif \(!isSaved && saveException == null\)\s*\{\s*reservation\.NotSaved\(\);\s*explicitNumber\.MarkNotSaved\(\);")));
+        One(source, method, NotSaved);
+        One(source, method, Pattern(@"\bexplicitNumber\.MarkNotSaved\(\);"));
+    }
+
     /// <summary>A new endpoint that reserves a number belongs in <see cref="Sites"/>.</summary>
     [Fact]
     public void NothingElseReservesTheNextNumber()
