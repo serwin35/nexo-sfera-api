@@ -242,11 +242,40 @@ public sealed class BankSettlementRulesTests
         Assert.Equal(
             new[]
             {
+                CashAmountRefused,
                 "settlements: BP and BW only; KP and KW do not settle documents.",
                 "allowUnsettledRemainder: BP and BW only.",
                 "externalReference: BP and BW only.",
                 "dryRun: BP and BW only.",
                 "vatAmount: BP and BW only.",
+            },
+            BankSettlementRules.CheckCashRequest(request));
+    }
+
+    private const string CashAmountRefused =
+        "amount: KP and KW are not supported; the bridge cannot write the amount of a cash operation. Enter it in Subiekt.";
+
+    /// <summary>The write behind KP and KW never set the amount, so even a request with nothing else wrong is refused.</summary>
+    [Theory]
+    [InlineData(PaymentType.KP)]
+    [InlineData(PaymentType.KW)]
+    public void ACashPaymentIsRefusedForItsAmount(PaymentType type)
+    {
+        var request = new CreatePaymentRequest { Type = type, Amount = 10m, Title = "Wpłata" };
+
+        Assert.Equal(new[] { CashAmountRefused }, BankSettlementRules.CheckCashRequest(request));
+    }
+
+    [Fact]
+    public void ACashPaymentInAnotherCurrencyNamesTheCurrencyToo()
+    {
+        var request = new CreatePaymentRequest { Type = PaymentType.KP, Amount = 10m, Currency = "EUR" };
+
+        Assert.Equal(
+            new[]
+            {
+                CashAmountRefused,
+                "currency: EUR is not applied by KP and KW, which issues in PLN only; leave it out or send PLN.",
             },
             BankSettlementRules.CheckCashRequest(request));
     }

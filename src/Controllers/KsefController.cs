@@ -1067,6 +1067,7 @@ public class KsefController : ControllerBase
     /// for correction e-invoices (KOR/KOR_ZAL/KOR_ROZ), as a purchase correction (KFZ).
     /// Uses the SDK e-invoice import (ObslugaImportuEFaktur.WypelnijNaPodstawieDokumentuElektronicznego): the counterparty,
     /// items and VAT table are filled from the e-invoice content the same way the Subiekt UI does it.
+    /// An unknown <c>warehouseSymbol</c> is refused (400) before the document is created.
     /// </summary>
     [HttpPost("inbox/{id}/import")]
     [ProducesResponseType(typeof(ApiResponse<KsefImportResultDto>), StatusCodes.Status200OK)]
@@ -1094,7 +1095,14 @@ public class KsefController : ControllerBase
                     return ("notImported", null);
                 }
 
-                return ("ok", ImportElectronicDocument(eDokument, request?.WarehouseSymbol));
+                var refused = new KsefImportResultDto { ElectronicDocumentId = id };
+                var warehouse = CustomerOrderCreator.ResolveWarehouse(_sferaService.GetSfera(), request?.WarehouseSymbol, refused.Errors);
+                if (refused.Errors.Count > 0)
+                {
+                    return ("refused", refused);
+                }
+
+                return ("ok", ImportElectronicDocument(eDokument, warehouse));
             });
 
             if (result.status == "managerMissing")
@@ -1210,9 +1218,11 @@ public class KsefController : ControllerBase
     /// Import every received e-invoice with processing status "ToProcessInSubiekt" into Subiekt purchase documents.
     /// Intended for scheduled automation together with POST receive. Each e-invoice is processed independently;
     /// failures are reported per item and do not stop the batch. Use maxCount to limit one run.
+    /// An unknown <c>warehouseSymbol</c> refuses the whole run (400) before the first e-invoice.
     /// </summary>
     [HttpPost("inbox/import-pending")]
     [ProducesResponseType(typeof(ApiResponse<List<KsefImportResultDto>>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<List<KsefImportResultDto>>), StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<ApiResponse<List<KsefImportResultDto>>>> ImportPendingFromInbox(
         [FromQuery] int maxCount = 100,
         [FromQuery] string? warehouseSymbol = null)
@@ -1221,12 +1231,20 @@ public class KsefController : ControllerBase
         {
             if (maxCount < 1) maxCount = 1;
 
-            var result = await _sferaService.ExecuteWithLockAsync(() =>
+            var (result, refused) = await _sferaService.ExecuteWithLockAsync<(List<KsefImportResultDto>? Results, List<string>? Refused)>(() =>
             {
                 var dokumentyManager = _sferaService.GetManager("DokumentyElektroniczne");
                 if (dokumentyManager == null)
                 {
-                    return null;
+                    return (null, null);
+                }
+
+                // Once for the whole run: an unknown warehouse used to put every invoice in the default one.
+                var warehouseErrors = new List<string>();
+                var warehouse = CustomerOrderCreator.ResolveWarehouse(_sferaService.GetSfera(), warehouseSymbol, warehouseErrors);
+                if (warehouseErrors.Count > 0)
+                {
+                    return (null, warehouseErrors);
                 }
 
                 var pending = new List<object>();
@@ -1246,10 +1264,15 @@ public class KsefController : ControllerBase
                 var results = new List<KsefImportResultDto>();
                 foreach (var d in ordered)
                 {
-                    results.Add(ImportElectronicDocument(d, warehouseSymbol));
+                    results.Add(ImportElectronicDocument(d, warehouse));
                 }
-                return results;
+                return (results, null);
             });
+
+            if (refused != null)
+            {
+                return BadRequest(ApiResponse<List<KsefImportResultDto>>.Error("No e-invoice was imported", refused));
+            }
 
             if (result == null)
             {
@@ -1268,9 +1291,10 @@ public class KsefController : ControllerBase
 
     /// <summary>
     /// Imports one received e-invoice as FZ (or KFZ for corrections). Must run inside ExecuteWithLockAsync.
-    /// Mirrors the SDK sample PrzykladyKsef/Operacje/ImportOdebranejEFaktury.cs.
+    /// Mirrors the SDK sample PrzykladyKsef/Operacje/ImportOdebranejEFaktury.cs. <paramref name="warehouse"/>: the one the
+    /// request names, resolved by the caller; null keeps the warehouse Nexo chose.
     /// </summary>
-    private KsefImportResultDto ImportElectronicDocument(dynamic eDokument, string? warehouseSymbol)
+    private KsefImportResultDto ImportElectronicDocument(dynamic eDokument, InsERT.Moria.ModelDanych.Magazyn? warehouse)
     {
         var dto = new KsefImportResultDto
         {
@@ -1294,20 +1318,9 @@ public class KsefController : ControllerBase
             {
                 dokument.ObslugaImportuEFaktur.WypelnijNaPodstawieDokumentuElektronicznego(eDokument);
 
-                if (!string.IsNullOrEmpty(warehouseSymbol))
+                if (warehouse != null)
                 {
-                    var magazynyManager = _sferaService.GetManager("Magazyny");
-                    if (magazynyManager != null)
-                    {
-                        foreach (var m in DynamicPropertyHelper.SafeGetAll((object)magazynyManager))
-                        {
-                            if (string.Equals(DynamicPropertyHelper.GetString(m, "Symbol"), warehouseSymbol, StringComparison.OrdinalIgnoreCase))
-                            {
-                                dokument.Dane.Magazyn = m;
-                                break;
-                            }
-                        }
-                    }
+                    dokument.Dane.Magazyn = warehouse;
                 }
 
                 if ((bool)dokument.Zapisz())

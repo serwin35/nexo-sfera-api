@@ -3,7 +3,8 @@ using System.ComponentModel.DataAnnotations;
 namespace NexoSferaApi.Models.Requests;
 
 /// <summary>
-/// Request for payment document creation (KP, KW, BP, BW)
+/// Request for payment document creation (BP, BW). KP and KW are not supported: <c>POST /api/payments/cash/kp</c> and
+/// <c>/kw</c> refuse every request (400), because the bridge cannot write the amount of a cash operation.
 /// </summary>
 public class CreatePaymentRequest
 {

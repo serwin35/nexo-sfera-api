@@ -201,6 +201,10 @@ public class CreateReceiptRequest
     /// <summary>Term of the requested deferred payment in days (0-3650), with a form. Not with <c>dueDate</c>.</summary>
     public int? DueDays { get; set; }
 
+    /// <summary>The receipt is issued in PLN: leave it out or send PLN; any other currency is refused (400).</summary>
+    [MaxLength(3)]
+    public string? Currency { get; set; }
+
     /// <summary>
     /// Receipt items
     /// </summary>
@@ -320,7 +324,8 @@ public class CreateProformaRequest
 public class CreateAdvanceInvoiceRequest
 {
     /// <summary>
-    /// Related order ID (ZK) if creating advance for existing order
+    /// Refused (400): the bridge does not link the invoice to an order. An advance invoice of a ZK is
+    /// <c>POST /api/documents/realize-orders</c> with <c>targetDocumentType</c> 3.
     /// </summary>
     public int? OrderId { get; set; }
 
@@ -360,37 +365,37 @@ public class CreateAdvanceInvoiceRequest
     public DateTime? SaleDate { get; set; }
 
     /// <summary>
-    /// Advance payment amount
+    /// Refused (400): the bridge does not write the advance; the invoice is for the value of its lines.
     /// </summary>
     [Range(0.01, double.MaxValue)]
     public decimal? AdvanceAmount { get; set; }
 
     /// <summary>
-    /// Advance percentage of total (alternative to AdvanceAmount)
+    /// Refused (400), as <see cref="AdvanceAmount"/>.
     /// </summary>
     [Range(0.01, 100)]
     public decimal? AdvancePercentage { get; set; }
 
     /// <summary>
-    /// Payment method
+    /// Refused (400): the invoice takes Nexo's default payment.
     /// </summary>
     [MaxLength(50)]
     public string? PaymentMethod { get; set; }
 
     /// <summary>
-    /// Currency
+    /// Leave it out or send PLN; any other currency is refused (400).
     /// </summary>
     [MaxLength(3)]
     public string Currency { get; set; } = "PLN";
 
     /// <summary>
-    /// Notes
+    /// Refused (400): the bridge keeps notes off an advance invoice. Set them with <c>PATCH /api/documents/{id}</c>.
     /// </summary>
     [MaxLength(2000)]
     public string? Notes { get; set; }
 
     /// <summary>
-    /// Items (required if no OrderId)
+    /// Lines of the invoice
     /// </summary>
     public List<CreateDocumentItemRequest>? Items { get; set; }
 

@@ -5,7 +5,8 @@ using System.Text.Json.Serialization;
 namespace NexoSferaApi.Models.Requests;
 
 /// <summary>
-/// Request for warehouse document creation (WZ, PZ, RW, PW, MM)
+/// Request for warehouse document creation (WZ, PZ, RW, PW, MM). A field that WZ, PZ, RW or PW does not write is refused
+/// (400, nothing created), never ignored.
 /// </summary>
 public class CreateWarehouseDocumentRequest
 {
@@ -17,7 +18,7 @@ public class CreateWarehouseDocumentRequest
     public WarehouseDocumentType Type { get; set; }
 
     /// <summary>
-    /// Customer/Supplier ID (required for WZ, PZ)
+    /// Customer/Supplier ID of a WZ or PZ; an RW and a PW have no contractor and refuse it (400), as the NIP and the symbol
     /// </summary>
     public int? ContractorId { get; set; }
 
@@ -49,7 +50,7 @@ public class CreateWarehouseDocumentRequest
     public string? BranchSymbol { get; set; }
 
     /// <summary>
-    /// Target warehouse symbol (required for MM - inter-warehouse transfer)
+    /// Target warehouse symbol (required for MM - inter-warehouse transfer); refused (400) by WZ, PZ, RW and PW
     /// </summary>
     [MaxLength(20)]
     public string? TargetWarehouseSymbol { get; set; }
@@ -60,20 +61,19 @@ public class CreateWarehouseDocumentRequest
     public DateTime? IssueDate { get; set; }
 
     /// <summary>
-    /// Operation date (for stock movement)
+    /// Refused (400) by WZ, PZ, RW and PW: the stock moves on <see cref="IssueDate"/>
     /// </summary>
     public DateTime? OperationDate { get; set; }
 
     /// <summary>
-    /// Related document number (e.g., external invoice number for PZ)
+    /// Number of the supplier's document (<c>NumerZewnetrzny</c>), PZ only; refused (400) by WZ, RW and PW
     /// </summary>
     [MaxLength(50)]
     public string? RelatedDocumentNumber { get; set; }
 
     /// <summary>
-    /// External document date (e.g., supplier invoice date for PZ with VAT).
-    /// CRITICAL for PZ documents with financial aspect - this date is used for VAT settlement period.
-    /// If not provided, defaults to IssueDate.
+    /// Refused (400) by WZ, PZ, RW and PW, as by <c>PATCH /api/warehouse-documents/{id}</c>: the SDK has no known member for
+    /// the date of the contractor's document (<c>DocumentHeaderRules.ExternalDocumentDateRefused</c>).
     /// </summary>
     public DateTime? ExternalDocumentDate { get; set; }
 
@@ -99,7 +99,9 @@ public class CreateWarehouseDocumentRequest
 }
 
 /// <summary>
-/// Warehouse document item
+/// Warehouse document item. WZ, PZ, RW and PW do not write <see cref="BatchNumber"/>, <see cref="SerialNumber"/>,
+/// <see cref="ExpirationDate"/>, <see cref="ProductionDate"/>, <see cref="SourceLocation"/> and <see cref="TargetLocation"/>:
+/// a line that sends one refuses the document (400, nothing created).
 /// </summary>
 public class CreateWarehouseDocumentItemRequest
 {
@@ -219,18 +221,18 @@ public class CreateSupplierOrderRequest
     public DateTime? OrderDate { get; set; }
 
     /// <summary>
-    /// Expected delivery date
+    /// Refused (400): the bridge does not write it
     /// </summary>
     public DateTime? ExpectedDeliveryDate { get; set; }
 
     /// <summary>
-    /// Currency
+    /// Leave it out or send PLN; any other currency is refused (400)
     /// </summary>
     [MaxLength(3)]
     public string Currency { get; set; } = "PLN";
 
     /// <summary>
-    /// Payment method
+    /// Refused (400): the bridge does not write it
     /// </summary>
     [MaxLength(50)]
     public string? PaymentMethod { get; set; }
@@ -284,12 +286,12 @@ public class CreateCommercialOfferRequest
     public DateTime? IssueDate { get; set; }
 
     /// <summary>
-    /// Validity date (offer expires after)
+    /// Refused (400): the bridge does not write it; <c>POST /api/offers</c> takes <c>validFrom</c> and <c>validTo</c>
     /// </summary>
     public DateTime? ValidUntil { get; set; }
 
     /// <summary>
-    /// Currency
+    /// Leave it out or send PLN; any other currency is refused (400)
     /// </summary>
     [MaxLength(3)]
     public string Currency { get; set; } = "PLN";

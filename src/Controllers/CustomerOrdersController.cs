@@ -493,72 +493,20 @@ public class CustomerOrdersController : ControllerBase
     }
 
     /// <summary>
-    /// Close a customer order (mark as completed/cancelled)
+    /// Close a customer order: not supported, always 400
     /// </summary>
+    /// <remarks>
+    /// Nexo closes an order through its status (<c>StatusDokumentu.Zamkniety</c>), which the bridge does not set. The
+    /// endpoint used to assign <c>Dokument.Zamkniety</c>, which does not exist, swallow the failure, save the unchanged
+    /// order and answer 200. Nothing is changed now; close the order in Subiekt.
+    /// </remarks>
     [HttpPost("{id}/close")]
-    public async Task<ActionResult<ApiResponse<CustomerOrderDto>>> CloseCustomerOrder(int id)
-    {
-        try
+    [ProducesResponseType(typeof(ApiResponse<CustomerOrderDto>), StatusCodes.Status400BadRequest)]
+    public ActionResult<ApiResponse<CustomerOrderDto>> CloseCustomerOrder(int id) =>
+        BadRequest(ApiResponse<CustomerOrderDto>.Error($"Customer order {id} was not closed; nothing was changed", new List<string>
         {
-            var result = await _sferaService.ExecuteWithLockAsync(() =>
-            {
-                var zamowienia = _sferaService.GetManager("ZamowieniaOdKlientow");
-                if (zamowienia == null) return (false, "manager_null", (CustomerOrderDto?)null, new List<string>());
-
-                dynamic? zamowienieDane = DynamicPropertyHelper.FindById(zamowienia, id);
-
-                if (zamowienieDane == null) return (false, "not_found", (CustomerOrderDto?)null, new List<string>());
-
-                using (var zamowienie = zamowienia.Znajdz(zamowienieDane))
-                {
-                    if (zamowienie == null) return (false, "not_found", (CustomerOrderDto?)null, new List<string>());
-
-                    try
-                    {
-                        zamowienie.Dane.Zamkniety = true;
-                    }
-                    catch
-                    {
-                        try { zamowienie.Zamknij(); } catch { }
-                    }
-
-                    if ((bool)zamowienie.Zapisz())
-                    {
-                        var dto = MapToDto(zamowienie.Dane);
-                        return (true, "ok", (CustomerOrderDto?)dto, new List<string>());
-                    }
-                    else
-                    {
-                        var errors = GetBusinessObjectErrors(zamowienie);
-                        return (false, "save_failed", (CustomerOrderDto?)null, errors);
-                    }
-                }
-            });
-
-            var (success, code, dto, errors) = result;
-
-            if (code == "manager_null")
-            {
-                return StatusCode(500, ApiResponse<CustomerOrderDto>.Error("Failed to get ZamowieniaOdKlientow manager"));
-            }
-            if (code == "not_found")
-            {
-                return NotFound(ApiResponse<CustomerOrderDto>.Error($"Customer order with ID {id} not found"));
-            }
-            if (code == "save_failed")
-            {
-                return BadRequest(ApiResponse<CustomerOrderDto>.Error("Failed to close customer order", errors));
-            }
-
-            _logger.LogInformation("Closed customer order {Id}", id);
-            return Ok(ApiResponse<CustomerOrderDto>.Ok(dto!, "Customer order closed successfully"));
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error closing customer order {Id}", id);
-            return StatusCode(500, ApiResponse<CustomerOrderDto>.Error("Error closing customer order", ServerError.Details(HttpContext)));
-        }
-    }
+            "status: closing a customer order is not supported by the bridge. Close it in Subiekt.",
+        }));
 
     /// <summary>
     /// Get realization status of a customer order

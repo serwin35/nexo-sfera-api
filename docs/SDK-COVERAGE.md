@@ -145,9 +145,9 @@ Membership is `Podmiot.Grupy`, a many-to-many `ICollection<Grupa>`. `Podmiot.Gru
 | Capability | Bridge | Status | WolfFire |
 |---|---|---|---|
 | Read | `GET /api/documents`, `/{id}`, `/by-number` | partial: full scans; several DTO names wrong. False 404s were seen on 2026-10-06. `/by-number` is one typed query since 2026-12-09: exact full number, 409 when several, branch-scoped | H: every document sync |
-| Create FS / FZ / PA | `POST /api/documents/sales-invoice`, `purchase-invoice`, `receipt` | write. Payment method on documents is being fixed in another session. FZ lines are matched to cards first; a line that cannot be written refuses the request (2026-12-09) | H later (write flag) |
+| Create FS / FZ / PA | `POST /api/documents/sales-invoice`, `purchase-invoice`, `receipt` | write. Payment method on documents is being fixed in another session. FZ lines are matched to cards first; a line that cannot be written refuses the request (2026-12-09), FS and PA too (2026-12-30), as do an unknown warehouse, a currency other than PLN and a field the endpoint does not write | H later (write flag) |
 | Realise ZK into FS / PA | `POST /api/documents/realize-orders` | **broken: `WypelnijNaPodstawieZK(object[], ...)` cannot bind** (`List<object>`) | **H: `RealizeOrderInNexoJob`** (write flag) |
-| Advance / VAT margin invoice | `advance-invoice`, `vat-margin-invoice` | partial: 500 when a line price or discount is sent | L |
+| Advance / VAT margin invoice | `advance-invoice`, `vat-margin-invoice` | partial: the advance and the order link are not written and are refused (400), as is a line discount (2026-12-30) | L |
 | Corrections | `sales-invoice-correction`, `purchase-invoice-correction`, `receipt-return`, `/api/warehouse-documents/pz-correction` | typed with a corrected document: KFS/ZW (`SalesCorrectionWriter`), KFZ/KPZ (`PurchaseCorrectionWriter`, `validateOnly`; product swap unverified). The KFS path without an original still binds `PozycjeKorygowane` / `Koryguj`, which do not exist | M |
 | Edit header | `PATCH /api/documents/{id}` | write, typed, all or nothing with read-back (2026-12-09); `dueDate`, `description`, `wystawilaOsobaId`, `saleDate` outside ZK, a cancel status, one of another type or one that behaves differently are refused | L |
 | Associations | `POST /{id}/associate`, `DELETE ...` | write: a `Skojarzenie`, read back (2026-12-09); links Nexo keeps itself are refused | L |
@@ -157,7 +157,7 @@ Membership is `Podmiot.Grupy`, a many-to-many `ICollection<Grupa>`. `Podmiot.Gru
 
 | Capability | SDK | Bridge | Status | WolfFire |
 |---|---|---|---|---|
-| Create WZ / PZ / RW / PW | `IWydaniaZewnetrzne`, `IPrzyjeciaZewnetrzne`, `IRozchodyWewnetrzne`, `IPrzychodyWewnetrzne` | `POST /api/warehouse-documents/wz/pz/rw/pw`, `rw/from-order` | write (the PZ external date is dropped) | M: monthly RW/PW for shipping materials are typed by hand today |
+| Create WZ / PZ / RW / PW | `IWydaniaZewnetrzne`, `IPrzyjeciaZewnetrzne`, `IRozchodyWewnetrzne`, `IPrzychodyWewnetrzne` | `POST /api/warehouse-documents/wz/pz/rw/pw`, `rw/from-order` | write; fields it cannot write, the PZ external date among them, are refused (400, 2026-12-30) | M: monthly RW/PW for shipping materials are typed by hand today |
 | Create MM | `IPrzyjeciaMiedzymagazynowe.Utworz()` (one-step: `UtworzJakoPrzesuniecieJednokrokowe`, MMW in the same `UnitOfWork`) | `POST .../mm` | write, typed, all or nothing, read back (COD-5232) | M: WMS (write-free by design today) |
 | Read | `Dane`, `Pozycje` | `GET /api/warehouse-documents` | partial: only WZ/PZ are queried, no paging skip, empty dates and values. No `GET /{id}` (WolfFire uses `/api/documents/{id}`) | M |
 | Edit / delete / fill from ZK or ZD / corrections | `Znajdz` + `Zapisz`, `Usun()`, `WypelnijNaPodstawieZK/ZD`, `IKorekty*` | `PATCH` (header text fields of WZ, PZ, RW, PW, MMW, typed since 2026-12-09) | header only | L-M |
@@ -182,10 +182,10 @@ Membership is `Podmiot.Grupy`, a many-to-many `ICollection<Grupa>`. `Podmiot.Gru
 | ZK create | `POST /api/customer-orders` | partial: 500 when `issueDate` is sent (`DataWystawienia`); line price, discount and manual lines silently dropped | **H: `PushShopOrderToNexoJob`** (write flag) |
 | ZK header edit | `PUT /api/customer-orders/{id}` | partial: `statusId` accepted and ignored | M |
 | ZK delivery method | `deliveryMethodId` on `POST` / `PUT /api/customer-orders`, `deliveryMethodId` / `deliveryMethodName` in the ZK response, `GET /api/dictionary/delivery-methods` | **added in COD-3974** (not yet run against a database) | H: delivery method of shop orders in Subiekt (WolfFire COD-2795) |
-| ZK close | `POST /{id}/close` | **broken: returns 200 without closing** | M |
+| ZK close | `POST /{id}/close` | not supported: always 400 since 2026-12-30 (it returned 200 without closing) | M |
 | ZK delete | `DELETE /{id}` | write | L |
-| ZD create / read | `POST /api/orders/supplier`, `GET` | broken: 500 when a date or price is sent; read lines are empty | M-H: replenishment is exported to CSV and ordered by hand |
-| Offers | `POST /api/orders/offers`, `POST /api/offers`, accept, close | broken: always 500 / 500 with a price; accept and close work | M: OF to ZK is local only |
+| ZD create / read | `POST /api/orders/supplier`, `GET` | create: date, price and unit written since 2026-12-30, everything it cannot write refused (400), not yet run against a database; read lines are empty | M-H: replenishment is exported to CSV and ordered by hand |
+| Offers | `POST /api/orders/offers`, `POST /api/offers`, accept, close | create: as ZD, with the line discount (they were 500 always / with a price), not yet run against a database; accept and close work | M: OF to ZK is local only |
 
 ### 2.9 Editing lines of existing documents
 
@@ -218,7 +218,7 @@ WolfFire blocks this in the UI today: "Pozycje ZK z Nexo edytuje się w Subiekci
 | Capability | Bridge | Status | WolfFire |
 |---|---|---|---|
 | Receivables / settlement state | `GET /api/payments/receivables`, `/api/finance/settlements` | partial: full scans; WolfFire reports `/api/finance/settlements` empty and settlements without due date | **H: 1,007 of 1,020 FS look unpaid (about 5 mln zł "overdue"), so dunning is blocked** |
-| KP / KW | `POST /api/payments/cash/kp`, `kw` | **broken: the amount is never assigned**; 500 on `DataUtworzenia` | M (money: must not stay as is) |
+| KP / KW | `POST /api/payments/cash/kp`, `kw` | not supported: always 400 since 2026-12-30. The write behind it never assigns the amount and reads `DataUtworzenia`, which does not exist | M (money) |
 | BP / BW | `POST /api/payments/bank/bp`, `bw` | broken: 500 (`Dane.Podmiot`, `Dane.Opis` outside try) | M |
 | Settle | - | `documentIdsToSettle` returns 400 | M |
 | Transfer to and from the VAT account | `POST /api/payments/bank/vat-transfers`, `GET /api/payments/bank/vat-account` | typed; tried on an empty test company, Nexo 63.0.0.9652 (COD-6306) | H |
@@ -282,7 +282,7 @@ the database. Effort is S (under a day), M (1-3 days), L (more).
 | 15 | MM create fix (`WydanieMiedzymagazynowe`) and warehouse `GET /{id}` | M | S | M | |
 | 16 | Replace `SafeGetAll`/`FindById` scans in the hot read paths | M: fewer timeouts and queueing | M | L | |
 | 17 | Realise ZK into FS/PA with typed lists | H when enabled | S code, M test | **H (fiscal)** | after a joint test |
-| 18 | KP/KW amount and BP/BW fixes, then settling | M | S-M | **H (money)** | after a joint test. Until then the endpoints should refuse requests |
+| 18 | KP/KW amount and BP/BW fixes, then settling | M | S-M | **H (money)** | after a joint test. KP and KW refuse every request until then (2026-12-30) |
 | 19 | Corrections through `KorygujPozycjeWedlugId` | M | M | **H (fiscal)** | after a joint test |
 | 20 | KSeF generate/send typed rewrite | L for WolfFire | M | **H (fiscal)** | owner decision |
 | 21 | Product features, templates, photos, groups CRUD clean-up | L | S each | L | |
@@ -296,5 +296,5 @@ Do not "fix" `AssemblyController` custom components by calling the no-argument `
 - Whether WolfFire may approve additional price lists itself (`approve` / `PUT .../status`), or whether approval stays
   manual in Subiekt.
 - Whether `vatRate` on product create should keep setting the purchase VAT rate to the sales rate.
-- KP/KW and BP/BW write endpoints: fix them now (money) or switch them to 400 until a joint test.
+- KP/KW write endpoints: they answer 400 since 2026-12-30; fix them (money) after a joint test, or remove them.
 - Order of the H items 3, 4, 8 and 9 against WolfFire's write-flag rollout.

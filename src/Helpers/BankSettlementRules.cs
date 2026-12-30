@@ -208,12 +208,18 @@ public static class BankSettlementRules
     }
 
     /// <summary>
-    /// The fields a KP or KW request may not carry: only BP and BW settle documents or take a reference, a dry run or a
-    /// VAT amount.
+    /// The refusal of every KP and KW request, never empty: the write behind it does not put <c>amount</c> on the cash
+    /// operation (<c>docs/SDK-COVERAGE.md</c>), so a KP saved for nothing used to be answered with a success. The other
+    /// fields a KP or KW may not carry are named too: only BP and BW settle documents or take a reference, a dry run or a
+    /// VAT amount. Take the <c>amount</c> refusal away together with a write that sets the amount and reads it back.
     /// </summary>
     public static List<string> CheckCashRequest(CreatePaymentRequest request)
     {
-        var errors = new List<string>();
+        var errors = new List<string>
+        {
+            "amount: KP and KW are not supported; the bridge cannot write the amount of a cash operation. Enter it in Subiekt.",
+        };
+        errors.AddRange(UnappliedFields.Check("KP and KW", request.Currency));
         if (request.DocumentIdsToSettle is { Count: > 0 })
         {
             errors.Add("documentIdsToSettle: settling documents is not supported by this endpoint. Create the payment without " +

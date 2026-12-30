@@ -156,11 +156,26 @@ public class OrdersController : ControllerBase
     /// <summary>
     /// Create a supplier order (ZD - Zamówienie do dostawcy)
     /// </summary>
+    /// <remarks>
+    /// All or nothing: an unknown supplier, warehouse, product or unit, a currency other than PLN and the fields this
+    /// endpoint does not write (<c>paymentMethod</c>, <c>expectedDeliveryDate</c>) are refused with 400 and the field's name
+    /// before the order is created.
+    /// </remarks>
     [HttpPost("supplier")]
     public async Task<ActionResult<ApiResponse<SupplierOrderDto>>> CreateSupplierOrder([FromBody] CreateSupplierOrderRequest request)
     {
         try
         {
+            const string endpoint = "POST /api/orders/supplier";
+            var refused = UnappliedFields.Check(endpoint, request.Currency,
+                ("paymentMethod", request.PaymentMethod),
+                ("expectedDeliveryDate", request.ExpectedDeliveryDate));
+            refused.AddRange(DocumentLineProducts.CheckRequest(request.Items, endpoint));
+            if (refused.Count > 0)
+            {
+                return BadRequest(ApiResponse<SupplierOrderDto>.Error("Supplier order not created; nothing was saved", refused));
+            }
+
             var (success, dto, errors, id, managerMissing) = await _sferaService.ExecuteWithLockAsync(() =>
             {
                 var zamowienia = _sferaService.GetManager("ZamowieniaDoDostawcow");
@@ -169,67 +184,37 @@ public class OrdersController : ControllerBase
                     return (success: false, dto: (SupplierOrderDto?)null, errors: (List<string>?)null, id: 0, managerMissing: true);
                 }
 
+                // Everything the order names, before it is created: an unknown supplier, warehouse or product used to be
+                // left out and the order saved without it.
+                var sfera = _sferaService.GetSfera();
+                var unresolved = new List<string>();
+                var supplier = CustomerReader.ContractorByIdOrNip(sfera, request.SupplierId, request.SupplierNIP, "supplierId", "supplierNIP", unresolved);
+                var warehouse = CustomerOrderCreator.ResolveWarehouse(sfera, request.WarehouseSymbol, unresolved);
+                var lines = DocumentLineProducts.Resolve(sfera, request.Items, unresolved);
+                if (lines == null)
+                {
+                    return (success: false, dto: (SupplierOrderDto?)null, errors: (List<string>?)unresolved, id: 0, managerMissing: false);
+                }
+
                 var konfiguracje = _sferaService.GetManager("Konfiguracje");
                 var konfiguracja = konfiguracje?.DaneDomyslne?.ZamowienieDoDostawcy;
 
                 using (var zamowienie = konfiguracja != null ? zamowienia.Utworz(konfiguracja) : zamowienia.Utworz())
                 {
-                    var podmioty = _sferaService.GetManager("Podmioty");
-
-                    // supplierId and supplierNIP of two different cards: refused (the id used to win silently).
-                    if (CustomerReader.IdNipMismatch(_sferaService.GetSfera(), request.SupplierId, request.SupplierNIP, "supplierNIP") is { } supplierMismatch)
+                    if (supplier != null)
                     {
-                        return (success: false, dto: (SupplierOrderDto?)null, errors: (List<string>?)new List<string> { supplierMismatch }, id: 0, managerMissing: false);
-                    }
-
-                    // Set supplier
-                    if (request.SupplierId.HasValue && podmioty != null)
-                    {
-                        dynamic? podmiot = DynamicPropertyHelper.FindById(podmioty, request.SupplierId.Value);
-                        if (podmiot != null)
-                        {
-                            zamowienie.Dane.Podmiot = podmiot;
-                        }
-                    }
-                    else if (!string.IsNullOrEmpty(request.SupplierNIP))
-                    {
-                        // Compared normalised; the only card, or the only active one of several (CustomerReader.ContractorByNip).
-                        // No card or several: refused (it used to save the order without a supplier, or with the first card).
-                        var supplierErrors = new List<string>();
-                        var supplier = CustomerReader.ContractorByNip(_sferaService.GetSfera(), request.SupplierNIP, "supplierNIP", "supplierId", supplierErrors);
-                        if (supplier == null)
-                        {
-                            return (success: false, dto: (SupplierOrderDto?)null, errors: (List<string>?)supplierErrors, id: 0, managerMissing: false);
-                        }
-
                         zamowienie.Dane.Podmiot = supplier;
                     }
 
-                    // Set warehouse
-                    if (!string.IsNullOrEmpty(request.WarehouseSymbol))
+                    if (warehouse != null)
                     {
-                        var magazyny = _sferaService.GetManager("Magazyny");
-                        if (magazyny != null)
-                        {
-                            dynamic? magazyn = null;
-                            foreach (var m in DynamicPropertyHelper.SafeGetAll((object)magazyny))
-                            {
-                                if (DynamicPropertyHelper.GetString(m, "Symbol") == request.WarehouseSymbol)
-                                {
-                                    magazyn = m;
-                                    break;
-                                }
-                            }
-                            if (magazyn != null)
-                            {
-                                zamowienie.Dane.Magazyn = magazyn;
-                            }
-                        }
+                        zamowienie.Dane.Magazyn = warehouse;
                     }
 
                     if (request.OrderDate.HasValue)
                     {
-                        zamowienie.Dane.DataWystawienia = request.OrderDate.Value;
+                        // Dokument has no DataWystawienia: an order with a date always ended with 500.
+                        zamowienie.Dane.DataWydaniaWystawienia = request.OrderDate.Value;
                     }
 
                     if (!string.IsNullOrEmpty(request.Notes))
@@ -237,50 +222,11 @@ public class OrdersController : ControllerBase
                         zamowienie.Dane.Uwagi = request.Notes;
                     }
 
-                    // Add items
-                    var asortymenty = _sferaService.GetManager("Asortymenty");
-                    foreach (var item in request.Items)
+                    // A line Nexo did not take: nothing is saved.
+                    var lineErrors = DocumentLineProducts.Add((object)zamowienie, lines, purchase: true);
+                    if (lineErrors.Count > 0)
                     {
-                        dynamic? asortyment = null;
-
-                        if (asortymenty != null)
-                        {
-                            if (item.ProductId.HasValue)
-                            {
-                                foreach (var a in DynamicPropertyHelper.SafeGetAll((object)asortymenty))
-                                {
-                                    if (DynamicPropertyHelper.GetId(a) == item.ProductId.Value)
-                                    {
-                                        asortyment = a;
-                                        break;
-                                    }
-                                }
-                            }
-                            else if (!string.IsNullOrEmpty(item.ProductSymbol))
-                            {
-                                foreach (var a in DynamicPropertyHelper.SafeGetAll((object)asortymenty))
-                                {
-                                    if (DynamicPropertyHelper.GetString(a, "Symbol") == item.ProductSymbol)
-                                    {
-                                        asortyment = a;
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-
-                        if (asortyment != null)
-                        {
-                            var jednostkaZakupu = DynamicPropertyHelper.GetProperty(asortyment, "JednostkaZakupu");
-                            var jednostkaSprzedazy = DynamicPropertyHelper.GetProperty(asortyment, "JednostkaSprzedazy");
-                            var pozycja = zamowienie.Pozycje.Dodaj(asortyment, item.Quantity,
-                                jednostkaZakupu ?? jednostkaSprzedazy);
-
-                            if (item.PriceNet.HasValue && pozycja != null)
-                            {
-                                pozycja.Dane.CenaNetto = item.PriceNet.Value;
-                            }
-                        }
+                        return (success: false, dto: (SupplierOrderDto?)null, errors: (List<string>?)lineErrors, id: 0, managerMissing: false);
                     }
 
                     if ((bool)zamowienie.Zapisz())
@@ -413,11 +359,24 @@ public class OrdersController : ControllerBase
     /// <summary>
     /// Create a commercial offer (Oferta dla klienta)
     /// </summary>
+    /// <remarks>
+    /// All or nothing: an unknown customer, product or unit, a currency other than PLN and <c>validUntil</c>, which this
+    /// endpoint does not write (<c>POST /api/offers</c> has <c>validFrom</c> and <c>validTo</c>), are refused with 400 and the
+    /// field's name before the offer is created.
+    /// </remarks>
     [HttpPost("offers")]
     public async Task<ActionResult<ApiResponse<CommercialOfferDto>>> CreateCommercialOffer([FromBody] CreateCommercialOfferRequest request)
     {
         try
         {
+            const string endpoint = "POST /api/orders/offers";
+            var refused = UnappliedFields.Check(endpoint, request.Currency, ("validUntil", request.ValidUntil));
+            refused.AddRange(DocumentLineProducts.CheckRequest(request.Items, endpoint, new DocumentLineProducts.Applied(Discount: true)));
+            if (refused.Count > 0)
+            {
+                return BadRequest(ApiResponse<CommercialOfferDto>.Error("Commercial offer not created; nothing was saved", refused));
+            }
+
             var (success, dto, errors, managerMissing) = await _sferaService.ExecuteWithLockAsync(() =>
             {
                 var oferty = _sferaService.GetManager("OfertyDlaKlientow");
@@ -426,50 +385,36 @@ public class OrdersController : ControllerBase
                     return (success: false, dto: (CommercialOfferDto?)null, errors: (List<string>?)null, managerMissing: true);
                 }
 
+                // Everything the offer names, before it is created: an unknown customerId or product used to be left out.
+                var sfera = _sferaService.GetSfera();
+                var unresolved = new List<string>();
+                var customer = CustomerReader.ContractorByIdOrNip(sfera, request.CustomerId, request.CustomerNIP, "customerId", "customerNIP", unresolved);
+                var lines = DocumentLineProducts.Resolve(sfera, request.Items, unresolved);
+                if (lines == null)
+                {
+                    return (success: false, dto: (CommercialOfferDto?)null, errors: (List<string>?)unresolved, managerMissing: false);
+                }
+
+                // DaneDomyslne has no OfertaDlaKlienta: every request ended with 500.
                 var konfiguracje = _sferaService.GetManager("Konfiguracje");
-                var konfiguracja = konfiguracje?.DaneDomyslne?.OfertaDlaKlienta;
+                var konfiguracja = konfiguracje?.DaneDomyslne?.Oferta;
 
                 using (var oferta = konfiguracja != null ? oferty.Utworz(konfiguracja) : oferty.Utworz())
                 {
-                    var podmioty = _sferaService.GetManager("Podmioty");
-
-                    // customerId and customerNIP of two different cards: refused (the id used to win silently).
-                    if (CustomerReader.IdNipMismatch(_sferaService.GetSfera(), request.CustomerId, request.CustomerNIP, "customerNIP") is { } customerMismatch)
+                    if (customer != null)
                     {
-                        return (success: false, dto: (CommercialOfferDto?)null, errors: (List<string>?)new List<string> { customerMismatch }, managerMissing: false);
-                    }
-
-                    // Set customer
-                    if (request.CustomerId.HasValue && podmioty != null)
-                    {
-                        dynamic? podmiot = DynamicPropertyHelper.FindById(podmioty, request.CustomerId.Value);
-                        if (podmiot != null)
-                        {
-                            oferta.Dane.Podmiot = podmiot;
-                        }
-                    }
-                    else if (!string.IsNullOrEmpty(request.CustomerNIP))
-                    {
-                        // Compared normalised; the only card, or the only active one of several (CustomerReader.ContractorByNip).
-                        // No card or several: refused (it used to save the offer without a customer, or with the first card).
-                        var customerErrors = new List<string>();
-                        var customer = CustomerReader.ContractorByNip(_sferaService.GetSfera(), request.CustomerNIP, "customerNIP", "customerId", customerErrors);
-                        if (customer == null)
-                        {
-                            return (success: false, dto: (CommercialOfferDto?)null, errors: (List<string>?)customerErrors, managerMissing: false);
-                        }
-
                         oferta.Dane.Podmiot = customer;
                     }
 
                     if (request.IssueDate.HasValue)
                     {
-                        oferta.Dane.DataWystawienia = request.IssueDate.Value;
+                        // Dokument has no DataWystawienia.
+                        oferta.Dane.DataWydaniaWystawienia = request.IssueDate.Value;
                     }
 
-                    if (request.ValidUntil.HasValue)
+                    if (!string.IsNullOrEmpty(request.Title))
                     {
-                        oferta.Dane.DataWaznosci = request.ValidUntil.Value;
+                        oferta.Dane.Tytul = request.Title;
                     }
 
                     if (!string.IsNullOrEmpty(request.Notes))
@@ -477,53 +422,11 @@ public class OrdersController : ControllerBase
                         oferta.Dane.Uwagi = request.Notes;
                     }
 
-                    // Add items
-                    var asortymenty = _sferaService.GetManager("Asortymenty");
-                    foreach (var item in request.Items)
+                    // A line Nexo did not take: nothing is saved.
+                    var lineErrors = DocumentLineProducts.Add((object)oferta, lines);
+                    if (lineErrors.Count > 0)
                     {
-                        dynamic? asortyment = null;
-
-                        if (asortymenty != null)
-                        {
-                            if (item.ProductId.HasValue)
-                            {
-                                foreach (var a in DynamicPropertyHelper.SafeGetAll((object)asortymenty))
-                                {
-                                    if (DynamicPropertyHelper.GetId(a) == item.ProductId.Value)
-                                    {
-                                        asortyment = a;
-                                        break;
-                                    }
-                                }
-                            }
-                            else if (!string.IsNullOrEmpty(item.ProductSymbol))
-                            {
-                                foreach (var a in DynamicPropertyHelper.SafeGetAll((object)asortymenty))
-                                {
-                                    if (DynamicPropertyHelper.GetString(a, "Symbol") == item.ProductSymbol)
-                                    {
-                                        asortyment = a;
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-
-                        if (asortyment != null)
-                        {
-                            var jednostka = DynamicPropertyHelper.GetProperty(asortyment, "JednostkaSprzedazy");
-                            var pozycja = oferta.Pozycje.Dodaj(asortyment, item.Quantity, jednostka);
-
-                            if (item.PriceNet.HasValue && pozycja != null)
-                            {
-                                pozycja.Dane.CenaNetto = item.PriceNet.Value;
-                            }
-
-                            if (item.DiscountPercent.HasValue && pozycja != null)
-                            {
-                                pozycja.Dane.RabatProcent = item.DiscountPercent.Value;
-                            }
-                        }
+                        return (success: false, dto: (CommercialOfferDto?)null, errors: (List<string>?)lineErrors, managerMissing: false);
                     }
 
                     if ((bool)oferta.Zapisz())

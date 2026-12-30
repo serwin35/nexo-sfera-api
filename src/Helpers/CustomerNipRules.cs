@@ -76,6 +76,27 @@ public static class CustomerNipRules
     public static string NipNotFoundMessage(string field, string nip) => $"{field}: no contractor with NIP {nip.Trim()}.";
 
     /// <summary>
+    /// The refusal of a contractor symbol held by the cards <paramref name="owners"/>: no card, not the card
+    /// <paramref name="contractorId"/> the request names by id or NIP, or several cards when it names none. Null when one
+    /// card is meant.
+    /// </summary>
+    public static string? SymbolRefusal(string symbolField, string idField, string symbol, IReadOnlyCollection<int> owners, int? contractorId)
+    {
+        if (owners.Count == 0) return $"{symbolField}: no contractor with symbol {symbol}.";
+
+        if (contractorId is int id)
+        {
+            return owners.Contains(id)
+                ? null
+                : $"{symbolField}: {symbol} is not the symbol of contractor {id}; send the id, the NIP or the symbol of one card. Nothing was saved.";
+        }
+
+        return owners.Count == 1
+            ? null
+            : $"{symbolField}: {symbol} is the symbol of several contractors ({string.Join(", ", owners)}); send {idField}.";
+    }
+
+    /// <summary>
     /// The refusal of a resolved contractor that Nexo would not put on the document (its <c>Ustaw*WedlugId</c> threw, e.g.
     /// <c>NieUdaloSieUstawicPodmiotuException</c> for an inactive card or a card blocked for documents). Nothing is saved:
     /// the bridge does not assign <c>Dokument.Podmiot</c> past Nexo's refusal.

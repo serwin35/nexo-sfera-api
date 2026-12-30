@@ -1,3 +1,4 @@
+using InsERT.Moria.ModelDanych;
 using NexoSferaApi.Helpers;
 using NexoSferaApi.Models.Requests;
 using Xunit;
@@ -6,9 +7,9 @@ using Card = NexoSferaApi.Helpers.DocumentLineProducts.Card;
 namespace NexoSferaApi.Tests;
 
 /// <summary>
-/// The lines of <c>POST /api/documents/purchase-invoice</c> (FZ) and <c>POST /api/documents/customer-order</c> (ZK)
-/// without the SDK (<see cref="DocumentLineProducts"/>): a line that cannot be written refuses the request, it is never
-/// skipped.
+/// The lines and the warehouse of the endpoints that create a document, without the SDK
+/// (<see cref="DocumentLineProducts"/>, <see cref="CustomerOrderCreator.FindWarehouse"/>): a line that cannot be written and
+/// an unknown warehouse refuse the request, they are never skipped or replaced.
 /// </summary>
 public sealed class DocumentLineProductsTests
 {
@@ -71,6 +72,77 @@ public sealed class DocumentLineProductsTests
         item.DiscountPercent = 0m;
 
         Assert.Empty(DocumentLineProducts.CheckRequest(new[] { item }, Endpoint));
+    }
+
+    [Fact]
+    public void OnlyTheFieldsTheEndpointWritesAreAccepted()
+    {
+        var item = Line(id: 5);
+        item.PriceGross = 12.30m;
+        item.DiscountPercent = 10m;
+        item.VatRate = "8";
+        item.WarehouseSymbol = "MAG2";
+
+        Assert.Empty(DocumentLineProducts.CheckRequest(new[] { item }, Endpoint,
+            new DocumentLineProducts.Applied(VatRate: true, Warehouse: true, GrossOfBothPrices: true, Discount: true)));
+        Assert.Equal(new[] { "items[0]: send priceNet or priceGross, not both." }, DocumentLineProducts.CheckRequest(new[] { item }, Endpoint,
+            new DocumentLineProducts.Applied(VatRate: true, Warehouse: true, Discount: true)));
+    }
+
+    [Fact]
+    public void FiguresTheModelsOfOffersAndMcpToolsDoNotCheckAreRefused()
+    {
+        var item = new CreateDocumentItemRequest { ProductId = 0, Quantity = 0m, PriceNet = -1m, DiscountPercent = 100.01m };
+
+        Assert.Equal(new[]
+        {
+            "items[0].productId: must be greater than 0.",
+            "items[0].quantity: must be greater than 0.",
+            "items[0]: a price must not be negative.",
+            "items[0].discountPercent: must be between 0 and 100.",
+        }, DocumentLineProducts.CheckRequest(new[] { item }, Endpoint, new DocumentLineProducts.Applied(Discount: true)));
+    }
+
+    [Fact]
+    public void AnEarlierErrorRefusesADocumentWithoutLinesToo()
+    {
+        // Without lines nothing is read from Nexo, so no SDK handle is needed. By reflection: this project does not
+        // reference the assembly of its type.
+        var resolve = typeof(DocumentLineProducts).GetMethod(nameof(DocumentLineProducts.Resolve))!;
+        object? Lines(params string[] errors) => resolve.Invoke(null, new object?[] { null, null, errors.ToList() });
+
+        Assert.Empty(Assert.IsType<List<DocumentLineProducts.Line>>(Lines()));
+        Assert.Null(Lines("warehouseSymbol: warehouse MAG9 not found."));
+    }
+
+    [Fact]
+    public void AWarehouseIsTakenByItsSymbolAndAnUnknownOneIsRefused()
+    {
+        var warehouses = new[] { new Magazyn { Id = 1, Symbol = "MG" }, new Magazyn { Id = 2, Symbol = "MAG2" } }.AsQueryable();
+        var errors = new List<string>();
+
+        Assert.Equal(2, CustomerOrderCreator.FindWarehouse(warehouses, " MAG2 ", errors, "warehouseSymbol")?.Id);
+        Assert.Empty(errors);
+
+        Assert.Null(CustomerOrderCreator.FindWarehouse(warehouses, "MAG9", errors, "warehouseSymbol"));
+        Assert.Null(CustomerOrderCreator.FindWarehouse(warehouses, "MAG8", errors, "items[3].warehouseSymbol"));
+        Assert.Equal(new[]
+        {
+            "warehouseSymbol: warehouse MAG9 not found.",
+            "items[3].warehouseSymbol: warehouse MAG8 not found.",
+        }, errors);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  ")]
+    public void NoWarehouseKeepsTheDefault(string? symbol)
+    {
+        var errors = new List<string>();
+
+        Assert.Null(CustomerOrderCreator.FindWarehouse(new[] { new Magazyn { Id = 1, Symbol = "MG" } }.AsQueryable(), symbol, errors, "warehouseSymbol"));
+        Assert.Empty(errors);
     }
 
     [Fact]

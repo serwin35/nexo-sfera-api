@@ -48,6 +48,7 @@
     <Compile Include="../../src/Helpers/AssemblyProductionRules.cs" Link="Linked/AssemblyProductionRules.cs" />
     <Compile Include="../../src/Models/Dto/AssemblyProductionDto.cs" Link="Linked/AssemblyProductionDto.cs" />
     <Compile Include="../../src/Models/Requests/AssemblyProductionRequest.cs" Link="Linked/AssemblyProductionRequest.cs" />
+    <Compile Include="../../src/Helpers/UnappliedFields.cs" Link="Linked/UnappliedFields.cs" />
   </ItemGroup>
 
 </Project>

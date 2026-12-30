@@ -593,9 +593,9 @@ porównują `GET /api/customers/by-nip/{nip}`, kontrola duplikatu w `POST` i `PU
   nieaktywne). `409`, gdy kilka kartotek ma ten NIP i nie dokładnie jedna jest aktywna: `data` to lista wszystkich
   (`id`, `symbol`, `shortName`, zapisany `nip`, `isActive`), most żadnej nie wybiera. Pusty NIP: `400`.
 - `POST`: NIP, który ma już jakakolwiek kartoteka (także nieaktywna), daje `409`; kartoteka dostaje NIP po normalizacji.
-- Dokumenty (FS, ZK, FZ, korekty bez oryginału, paragon imienny, zaliczkowa, VAT marża, WZ, PZ, ZD, oferta, KP/KW):
-  kontrahent po `id` albo NIP-ie tą samą regułą; nieznane `id`, NIP bez kartoteki albo z kilkoma daje `400`, nic nie
-  jest zapisywane (wcześniej dokument szedł bez kontrahenta albo z pierwszą kartoteką). `id` i NIP wysłane razem muszą
+- Dokumenty (FS, ZK, FZ, korekty bez oryginału, paragon imienny, zaliczkowa, VAT marża, WZ, PZ, ZD, oferty):
+  kontrahent po `id` albo NIP-ie tą samą regułą (WZ i PZ także po `contractorSymbol`); nieznane `id`, NIP albo symbol bez
+  kartoteki albo z kilkoma daje `400`, nic nie jest zapisywane (wcześniej dokument szedł bez kontrahenta albo z pierwszą kartoteką). `id` i NIP wysłane razem muszą
   wskazywać tę samą kartotekę (NIP po normalizacji); inaczej `400` „…: contractor N has NIP X, not Y”, nic nie jest
   zapisywane. Wcześniej `id` wygrywało bez słowa, a NIP innej kartoteki był pomijany. BP/BW (`settlements`) przyjmują
   tylko jedno z nich, jak dotąd. Gdy nexo odmówi ustawienia
@@ -690,6 +690,50 @@ Scalanie duplikatu z dokumentami: skopiuj brakujące dane na kartotekę, którą
 dezaktywuj (`PUT` z `isActive: false`); `by-nip` zwraca wtedy aktywną kartotekę. SDK 62 ma „Połącz klientów”
 (`IPodmioty.Dolacz`), ale łączenie usuwa dołączane kartoteki, a nexo nie usuwa kartoteki użytej na dokumentach.
 
+### Odmowa zamiast cichej zmiany
+
+Żądanie utworzenia dokumentu, którego most nie wykona dokładnie tak, jak je wysłano, kończy się `400` z nazwą pola w
+`errors`, zanim cokolwiek zostanie zapisane. Do 30.12.2026 most pomijał takie pole albo pozycję, zapisywał resztę i
+odpowiadał `201`. Pole pominięte, puste albo `false` znaczy to, co dotąd: wartość domyślną. Nazwy `sales-invoice`,
+`receipt`, `customer-order`, `purchase-invoice`, `advance-invoice`, `vat-margin-invoice` i `realize-orders` to
+`POST /api/documents/…` (w tabelach `/api/documents/…` znaczy tylko te ścieżki), `wz`, `pz`, `rw`, `pw` to
+`POST /api/warehouse-documents/…`.
+
+**Magazyn, waluta, pozycje i kontrahent**
+
+| Co wysłano | Gdzie | `errors` |
+|---|---|---|
+| Nieznany magazyn dokumentu | wszystkie powyższe, `rw/from-order`, `/api/orders/supplier`, import e-Faktur (`import`, `import-pending`: cały przebieg) | `warehouseSymbol: warehouse MAG9 not found.` |
+| Waluta inna niż PLN | `/api/documents/…` poza `realize-orders`, `/api/orders/supplier`, `/api/orders/offers`, KP/KW | `currency: EUR is not applied by POST …` |
+| Pozycja bez produktu | jw. bez KP/KW oraz `/api/offers`: potrzebne `productId` albo `productSymbol`; `wz`, `pz`, `rw`, `pw`: może być samo `productEan` | `items[1]: productId or productSymbol is required …` |
+| Nieznany produkt, jednostka spoza karty, pozycja, której nexo nie dodało | każdy dokument z pozycjami | `items[1].productId: product 5 not found.`, `items[1].unit: opak is not a unit of product A.` |
+| `priceNet` razem z `priceGross` | `/api/documents/…`, `/api/orders/…`; `sales-invoice` i `receipt` z `calculatePricesFromGross` biorą brutto | `items[1]: send priceNet or priceGross, not both.` |
+| Rabat pozycji (`discountPercent` różny od 0) | `/api/documents/…`, `/api/orders/supplier`; `/api/orders/offers` i `/api/offers` go zapisują (0–100) | `items[1].discountPercent: not applied by …` |
+| `name`, `description`, `vatRate`, `warehouseSymbol` pozycji | `/api/documents/…`, `/api/orders/…`; wyjątki: `vatRate` zapisują `sales-invoice` i `receipt`, `warehouseSymbol` pozycji `sales-invoice` | `items[1].name: not applied by …` |
+| Nieznany kontrahent | każdy dokument z kontrahentem, od teraz także `wz`, `pz`, `/api/orders/supplier`, `/api/orders/offers`, `/api/offers` | `customerId: contractor 77 not found.` |
+
+**Pola nagłówka, których endpoint nie zapisuje** (`notes: not applied by …; leave it out.`)
+
+| Endpoint | Odmawiane pola |
+|---|---|
+| `receipt` z `type` innym niż `1` (imienny) | `customerId`, `customerNIP` |
+| `customer-order` | `paymentMethodId`, `paymentMethod`, `isDeferredPayment`, `dueDate`, `saleDate`, `statusId`, `calculatePricesFromGross` |
+| `purchase-invoice` | jak `customer-order`; `notes`, gdy `type` to 1, 2, 4, 10 albo 11 |
+| `advance-invoice` | `orderId`, `advanceAmount`, `advancePercentage`, `paymentMethod`, `notes` |
+| `vat-margin-invoice` | `paymentMethodId`, `paymentMethod`, `isDeferredPayment`, `dueDate`, `statusId`, `calculatePricesFromGross`, `notes` |
+| `/api/orders/supplier` | `paymentMethod`, `expectedDeliveryDate` |
+| `/api/orders/offers` | `validUntil` |
+| `/api/offers` | `salesRepId` |
+| `wz`, `pz`, `rw`, `pw` | `targetWarehouseSymbol`, `operationDate`, `externalDocumentDate`; na pozycji `batchNumber`, `serialNumber`, `expirationDate`, `productionDate`, `sourceLocation`, `targetLocation`. `wz` także `relatedDocumentNumber`, a `rw` i `pw` także `relatedDocumentNumber`, `contractorId`, `contractorNIP`, `contractorSymbol` |
+
+**Zawsze `400`:** `POST /api/payments/cash/kp` i `/kw` (most nie zapisuje kwoty operacji kasowej; BP i BW działają) oraz
+`POST /api/customer-orders/{id}/close` (wcześniej `200` bez zamknięcia zamówienia; zamknij je w Subiekcie).
+
+- `sales-invoice`: `saleDate`, której nexo nie przyjmie → `400`; wcześniej faktura powstawała z inną datą.
+- `pz`: `relatedDocumentNumber`, którego nexo nie przyjmie → `400`.
+- Klucz API z `DefaultWarehouse`, którego nie ma w nexo, nie utworzy dokumentu z podanym `branchSymbol` (`400`).
+- `POST /api/customer-orders` działa jak dotąd, także z `currency`.
+
 ### Utworzenie faktury sprzedaży
 
 ```bash
@@ -781,12 +825,6 @@ curl -X POST http://localhost:5000/api/documents/sales-invoice \
   żądana (forma, rodzaj, kwota do zapłaty, termin).
 - `isDeferredPayment: true`, `dueDate` albo `dueDays` bez formy → `400` (wcześniej były po cichu pomijane). `dueDays` w
   `customer-order`, `purchase-invoice` i `vat-margin-invoice` → `400`.
-- `POST /api/documents/purchase-invoice` (FZ) i `POST /api/documents/customer-order` (ZK) dopasowują każdą pozycję do
-  kartoteki przed utworzeniem dokumentu. Pozycja bez `productId`/`productSymbol` (samo `productEan`), nieznany produkt,
-  symbol kilku kartotek, `productId` z innym symbolem niż `productSymbol`, jednostka spoza karty, `priceNet` razem z
-  `priceGross` oraz pola, których te ścieżki nigdy nie zapisywały (`discountPercent` różny od 0, `vatRate`, `name`,
-  `description`, `warehouseSymbol`) → `400` z indeksem pozycji, nic nie jest zapisane. Wcześniej taka pozycja była
-  pomijana, a dokument zapisywany z resztą.
 - Odpowiedź `201` podaje `payments` i `settlement` odczytane z bazy po zapisie (kształt jak w `GET /api/documents/{id}`)
   oraz `dueDate`, `paymentDays`, `isPaid` i `isOverdue` wyliczone z nich.
 
@@ -844,6 +882,10 @@ dostaje cenę i rabat z nexo.
 
 Dla RW ceny mogą być ignorowane — system wycenia rozchód wg metody FIFO/LIFO/średniej ważonej skonfigurowanej w Nexo.
 
+WZ, PZ, RW i PW odmawiają (`400`, dokument nie powstaje) nieznanego magazynu, pozycji, której nie da się dodać, i każdego
+pola, którego nie zapisują: lista w „Odmowa zamiast cichej zmiany”. Kontrahenta mają tylko WZ i PZ (`contractorId`,
+`contractorNIP` albo `contractorSymbol`); nieznany albo odrzucony przez nexo → `400`.
+
 ### Przesunięcie międzymagazynowe (MM)
 
 `POST /api/warehouse-documents/mm` z `warehouseSymbol` (magazyn, z którego towar schodzi) i `targetWarehouseSymbol`
@@ -869,7 +911,7 @@ jednym wywołaniu towar jest na magazynie docelowym, bez ręcznego MMP w Subiekc
 
 Pole `unit` na pozycji jest opcjonalne — brak = domyślna jednostka sprzedaży/zakupu produktu. Gdy podane, ilość jest
 interpretowana **w tej jednostce** (SDK `Pozycje.Dodaj(asortyment, ilosc, JednostkaMiaryAsortymentu)`), a nieznana
-jednostka kończy się `400` z listą jednostek dostępnych na produkcie. W odpowiedzi każda pozycja ma `unit`,
+jednostka kończy się `400` z indeksem pozycji i symbolem produktu, na każdym dokumencie z pozycjami. W odpowiedzi każda pozycja ma `unit`,
 `quantityInBaseUnit` (ilość w jednostce magazynowej) i `baseUnit`. Jednostki produktu (z przelicznikami) są w
 `GET /api/products/{id}` (`units`) i zarządzane przez `POST/DELETE /api/products/{id}/units`.
 
@@ -933,7 +975,7 @@ curl -X POST http://localhost:5000/api/assembly/from-order-line -H "Content-Type
   `customFlagId`, `relatedProductId`, `recServiceId`, `fundId` czytają nawigacje `FlagaWlasna`, `AsortymentPowiazany`,
   `UslugaRec`, `Fundusz` (wcześniej zawsze `null`).
 - `POST /api/payments/*` z niepustym `documentIdsToSettle` → `400`. BP/BW rozliczają dokumenty przez `settlements`
-  (niżej), KP/KW nie rozliczają.
+  (niżej). KP i KW most nie tworzy wcale (zawsze `400`).
 - Cache danych SDK między żądaniami tylko przez `ISferaService.GetTenantState` (per baza + operator + magazyn + oddział).
 
 ### Oddział dokumentu i jednostki organizacyjne
@@ -1768,6 +1810,9 @@ curl -X POST "http://localhost:5000/api/ksef/inbox/import-pending?maxCount=50" -
 
 `POST /api/ksef/receive/{numerKSeF}` pobiera pojedynczą fakturę po numerze KSeF.
 
+Nieznany `warehouseSymbol` w `import` i `import-pending` → `400`, nic nie jest importowane (`import-pending`: żadna z
+oczekujących). Wcześniej faktura trafiała do magazynu domyślnego.
+
 #### Powiązanie e-Faktury z istniejącą FZ/KFZ (`POST /api/ksef/inbox/{id}/link`)
 
 Gdy FZ już jest (np. z PZ przez `POST /api/documents/purchase-invoice/from-receipts`), e-Faktury z bufora nie importuje
@@ -1798,6 +1843,8 @@ curl -X POST http://localhost:5000/api/warehouse-documents/rw/from-order \
   -d '{ "orderId": 5120, "lineIds": [9001, 9002], "warehouseSymbol": "MG", "consolidationMethod": 0 }'
 ```
 
+Nieznany `warehouseSymbol` → `400`; bez pola RW powstaje w magazynie zamówienia.
+
 ### Powiązanie dokumentów (np. RW z PW)
 
 Skojarzenie (`Skojarzenie`, „Dokumenty skojarzone”), to samo co `POST /api/documents/{id}/associate`: odczytane z bazy po
@@ -1810,19 +1857,11 @@ curl -X POST http://localhost:5000/api/warehouse-documents/109622/associate \
   -d '{ "targetDocumentId": 109623, "relationType": "related" }'
 ```
 
-### Operacja kasowa KP
+### Operacje kasowe KP i KW: nieobsługiwane
 
-```bash
-curl -X POST http://localhost:5000/api/payments/cash/kp \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer your-api-key" \
-  -d '{
-    "amount": 1000.00,
-    "description": "Wplata gotowki",
-    "customerNIP": "1234567890",
-    "cashRegisterSymbol": "KASA1"
-  }'
-```
+`POST /api/payments/cash/kp` i `/kw` odpowiadają zawsze `400` („amount: KP and KW are not supported…”) i niczego nie
+tworzą: most nie umie zapisać kwoty operacji kasowej, a wcześniej mógł zapisać ją bez kwoty i odpowiedzieć `201`. KP i KW wystaw w
+Subiekcie. Odczyt (`GET /api/payments/cash`) działa jak dotąd; BP i BW opisuje następny punkt.
 
 ### Wpłata bankowa BP rozliczająca faktury (BW: zakupowe)
 
@@ -2275,9 +2314,11 @@ każdej karty magazynu stan na **koniec** dnia `date`, policzony z ruchu magazyn
 { "id": 12345, "number": "FS/2026/01/123", "statusId": 3, "status": "Zrealizowano", "statusSymbol": "ZREAL" }
 ```
 
-### Pomijanie uwag importowych
+### Uwagi (`notes`) na nowych dokumentach
 
-Pole `notes` jest **ignorowane** (i logowane) przy tworzeniu FS, FZ, PA, korekt, faktur zaliczkowych i VAT marża; działa normalnie dla dokumentów magazynowych i zamówień. Wyjątek: korekty zakupu (KFZ, KPZ) zapisują `notes` w uwagach.
+Zapisują je FS, PA, ZK, ZD, oferty, dokumenty magazynowe i korekty zakupu (KFZ, KPZ). Faktura zaliczkowa, VAT marża i
+`POST /api/documents/purchase-invoice` z `type` 1, 2, 4, 10 albo 11 odmawiają pola (`400`, nic nie jest zapisane; wcześniej
+było pomijane): uwagi ustawia potem `PATCH /api/documents/{id}`. Korekta FS i zwrot do paragonu nadal je pomijają (i logują).
 
 ## 📄 Licencja
 

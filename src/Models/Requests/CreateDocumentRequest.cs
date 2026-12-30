@@ -5,6 +5,13 @@ using NexoSferaApi.Models.Dto;
 
 namespace NexoSferaApi.Models.Requests;
 
+/// <summary>
+/// Request of <c>POST /api/documents/sales-invoice</c>, <c>customer-order</c>, <c>purchase-invoice</c> and
+/// <c>vat-margin-invoice</c>. A field the called endpoint does not write is refused (400, nothing created), never ignored.
+/// Every one but <c>sales-invoice</c> refuses the payment (<see cref="PaymentMethodId"/>, <see cref="PaymentMethod"/>,
+/// <see cref="IsDeferredPayment"/>, <see cref="DueDate"/>), <see cref="StatusId"/> and
+/// <see cref="CalculatePricesFromGross"/>; <c>customer-order</c> and <c>purchase-invoice</c> also <see cref="SaleDate"/>.
+/// </summary>
 public class CreateDocumentRequest
 {
     [Required]
@@ -65,9 +72,18 @@ public class CreateDocumentRequest
     /// </summary>
     public bool? IsDeferredPayment { get; set; }
 
+    /// <summary>
+    /// The documents are issued in PLN: leave it out or send PLN; any other currency is refused (400), never ignored.
+    /// </summary>
     [MaxLength(3)]
     public string Currency { get; set; } = "PLN";
 
+    /// <summary>
+    /// Notes (<c>Dokument.Uwagi</c>) of a sales invoice or a customer order. Refused (400) by
+    /// <c>POST /api/documents/vat-margin-invoice</c>, and by <c>POST /api/documents/purchase-invoice</c> when <c>type</c> is an
+    /// invoice, a correction or a receipt (1, 2, 4, 10, 11): the bridge keeps notes off those documents. Set them with
+    /// <c>PATCH /api/documents/{id}</c>.
+    /// </summary>
     [MaxLength(2000)]
     public string? Notes { get; set; }
 

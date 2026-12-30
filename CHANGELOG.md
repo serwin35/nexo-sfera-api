@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (2026-12-30) - a request the bridge cannot carry out as sent is refused, never changed
+**Breaking for API clients.** These requests answered 201 (or 200) with a document that differed from the request. They
+now answer 400 with the field in `errors`, before `Zapisz()`; nothing is saved. A field left out, blank or `false` still
+means the default. `FS`, `PA`, `ZK`, `FZ`, advance and VAT margin are `POST /api/documents/sales-invoice`, `receipt`,
+`customer-order`, `purchase-invoice`, `advance-invoice` and `vat-margin-invoice`; ZD is `POST /api/orders/supplier`.
+- **Lines** (FS, PA, advance, VAT margin, ZD, `POST /api/orders/offers`, `POST /api/offers`; FZ and ZK did so already): a
+  line without `productId` or `productSymbol` (a `productEan` alone is not looked up), an unknown product, a symbol of
+  several cards, a unit the card does not have, `priceNet` with `priceGross`, `discountPercent`, `name`, `description`,
+  `vatRate` and the line's `warehouseSymbol`, and a line Nexo does not take. Written, so accepted: `vatRate` on FS and PA,
+  the line's `warehouseSymbol` on FS, both prices on FS and PA with `calculatePricesFromGross`, the discount on both offers.
+- **Lines of WZ, PZ, RW, PW**: a line without `productId`, `productSymbol` or `productEan`, or one Nexo does not take:
+  "Not every line could be added - document not created".
+- **Unknown `warehouseSymbol`**: FS, PA, ZK, FZ, advance, VAT margin, `realize-orders`, WZ, PZ, RW, PW, `rw/from-order`, ZD,
+  `POST /api/ksef/inbox/{id}/import` and `import-pending` (the whole run). The document used to go to the default warehouse.
+  An API key whose `DefaultWarehouse` is not in Nexo no longer creates a document in a named branch.
+- **`currency` other than PLN**: FS, PA, ZK, FZ, advance, VAT margin, ZD, `POST /api/orders/offers`, KP and KW. The
+  document was issued in PLN with the same figures. `POST /api/customer-orders` keeps its documented behaviour.
+- **Header fields that were never written**: ZK and FZ `paymentMethodId`, `paymentMethod`, `isDeferredPayment`, `dueDate`,
+  `saleDate`, `statusId`, `calculatePricesFromGross`, and FZ `notes` when `type` is 1, 2, 4, 10 or 11; VAT margin the same
+  without `saleDate`, with `notes`; advance `orderId`, `advanceAmount`, `advancePercentage`, `paymentMethod`, `notes`; PA
+  `customerId` and `customerNIP` unless `type` is 1 (named); ZD `paymentMethod`, `expectedDeliveryDate`;
+  `POST /api/orders/offers` `validUntil`; `POST /api/offers` `salesRepId`. FS `saleDate` when Nexo does not take it.
+- **WZ, PZ, RW, PW fields**: `targetWarehouseSymbol`, `operationDate`, `externalDocumentDate`, and on a line `batchNumber`,
+  `serialNumber`, `expirationDate`, `productionDate`, `sourceLocation`, `targetLocation`. `relatedDocumentNumber` on WZ, RW
+  and PW, and on a PZ when Nexo does not take it. `contractorId`, `contractorNIP`, `contractorSymbol` on RW and PW.
+- **Contractor**: an unknown id, NIP or symbol on WZ, PZ, ZD and both offers (it was logged, and the document saved
+  without a contractor), an id and a symbol of different cards on WZ and PZ. A contractor Nexo refuses on a WZ or PZ is no
+  longer assigned to `Dokument.Podmiot` past that refusal.
+- **`POST /api/payments/cash/kp`, `/kw`**: always 400. The bridge never wrote the amount of a cash operation.
+- **`POST /api/customer-orders/{id}/close`**: always 400. It answered 200 without closing the order.
+- **MCP `CreateSalesInvoice`, `CreateReceipt`, `CreateCustomerOrder`**: all or nothing. An unknown product was skipped and
+  `priceNet` never reached the line (`PozycjaDokumentu` has no `Dane`), with `success: true`. Another item field and a
+  `paymentMethod` that is not the exact name of a payment form are refused too.
+
+### Fixed (2026-12-30) - dates, prices and notes of orders and offers
+- ZD and `POST /api/orders/offers` with a date, and ZD and both offers with a line price or discount, no longer end with
+  500: the date goes to `DataWydaniaWystawienia`, price and discount to `PozycjaDokumentu.Cena`.
+  `POST /api/orders/offers` creates the offer from `DaneDomyslne.Oferta`. A line's `unit` is applied. Not tried on a live
+  Nexo yet.
+- `POST /api/documents/customer-order` writes `notes` whatever `type` says; with an invoice or receipt type they were
+  skipped.
+
 ### Added (2026-12-26) - transfers between a main bank account and its VAT account (COD-6291)
 - `POST /api/payments/bank/vat-transfers`: moves an amount between a main account and the VAT account Nexo links to it
   (`direction`: `to_vat`, `from_vat`). Two linked bank operations in one `Zapisz()`, both or neither; 201 has both ids and

@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using NexoSferaApi.Models.Dto;
+using NexoSferaApi.Models.Requests;
 using NexoSferaApi.Models.Responses;
 using NexoSferaApi.Services;
 using NexoSferaApi.Helpers;
@@ -350,10 +351,11 @@ public class OffersController : ControllerBase
     /// <remarks>
     /// IMPORTANT: This endpoint requires WindowsFormsSynchronizationContext on the SDK thread.
     /// The document creation pattern is:
-    /// 1. Set customer on Dane.Podmiot
-    /// 2. Call ZarezerwujNumer() to reserve document number
-    /// 3. Add items using Pozycje.Dodaj(towarId)
-    /// 4. Call Zapisz() to save
+    /// 1. Resolve the customer and every product; an unknown one is refused (400) and nothing is created
+    /// 2. Set customer on Dane.Podmiot
+    /// 3. Call ZarezerwujNumer() to reserve document number
+    /// 4. Add items (IPozycjeDokumentu.Dodaj, price and discount on Cena); a line Nexo does not take is refused (400)
+    /// 5. Call Zapisz() to save
     /// </remarks>
     [HttpPost]
     [ProducesResponseType(typeof(ApiResponse<OfferDto>), StatusCodes.Status201Created)]
@@ -362,39 +364,44 @@ public class OffersController : ControllerBase
     {
         try
         {
+            const string notCreated = "Offer not created; nothing was saved";
+            const string endpoint = "POST /api/offers";
+            var items = request.Items?.Select(item => item == null ? null! : new CreateDocumentItemRequest
+            {
+                ProductId = item.ProductId,
+                Quantity = item.Quantity,
+                PriceNet = item.UnitPriceNet,
+                DiscountPercent = item.DiscountPercent,
+            }).ToList();
+            var refused = UnappliedFields.Check(endpoint, null, ("salesRepId", request.SalesRepId));
+            refused.AddRange(DocumentLineProducts.CheckRequest(items, endpoint, new DocumentLineProducts.Applied(Discount: true)));
+            if (refused.Count > 0)
+            {
+                return BadRequest(ApiResponse<OfferDto>.Error(notCreated, refused));
+            }
+
             // Use thread-safe execution - EF6 is NOT thread-safe
             var result = await _sferaService.ExecuteWithLockAsync<(bool Success, OfferDto? Data, string Message, List<string> Errors)>(() =>
             {
                 var ofertyManager = _sferaService.GetManager("Oferty");
-                var podmiotyManager = _sferaService.GetManager("Podmioty");
-                var asortymentyManager = _sferaService.GetManager("Asortymenty");
                 if (ofertyManager == null)
                 {
                     return (false, null, "Failed to get Oferty manager", new List<string>());
                 }
 
+                // Before the offer is created and its number reserved: an unknown product used to be left out of the offer.
+                var sfera = _sferaService.GetSfera();
+                var unresolved = new List<string>();
+                var customer = CustomerReader.ContractorByIdOrNip(sfera, request.CustomerId, null, "customerId", "customerNIP", unresolved);
+                var lines = DocumentLineProducts.Resolve(sfera, items, unresolved);
+                if (customer == null || lines == null)
+                {
+                    return (false, null, notCreated, unresolved);
+                }
+
                 using (var oferta = ofertyManager.Utwórz())
                 {
-                    // Set customer
-                    dynamic? podmiot = null;
-                    if (podmiotyManager != null)
-                    {
-                        foreach (dynamic p in DynamicPropertyHelper.SafeGetAll((object)podmiotyManager))
-                        {
-                            if ((int)p.Id == request.CustomerId)
-                            {
-                                podmiot = p;
-                                break;
-                            }
-                        }
-                    }
-
-                    if (podmiot == null)
-                    {
-                        return (false, null, $"Customer with ID {request.CustomerId} not found", new List<string>());
-                    }
-
-                    oferta.Dane.Podmiot = podmiot;
+                    oferta.Dane.Podmiot = customer;
 
                     // Reserve number - only if ReserveNumber flag is true
                     // Otherwise number is auto-assigned during Zapisz()
@@ -431,43 +438,17 @@ public class OffersController : ControllerBase
                         oferta.Dane.OpisKrotki = request.Description;
                     }
 
-                    // Add items using product ID pattern
-                    if (asortymentyManager != null)
+                    // PozycjaDokumentu has no CenaNetto or RabatProcent (they are on Cena): an offer with a price ended with 500.
+                    var lineErrors = DocumentLineProducts.Add((object)oferta, lines);
+                    if (lineErrors.Count > 0)
                     {
-                        foreach (var item in request.Items)
+                        // Nothing will be saved, so a number reserved above is given back.
+                        if (request.ReserveNumber && (object)oferta is InsERT.Moria.Numeracja.IObiektNumerowany numbered)
                         {
-                            dynamic? asortyment = null;
-                            foreach (dynamic a in DynamicPropertyHelper.SafeGetAll((object)asortymentyManager))
-                            {
-                                if ((int)a.Id == item.ProductId)
-                                {
-                                    asortyment = a;
-                                    break;
-                                }
-                            }
-
-                            if (asortyment != null)
-                            {
-                                int towarId = (int)asortyment.Id;
-                                // CRITICAL: Use Pozycje.Dodaj(towarId) pattern for EF6 compatibility
-                                var pozycja = oferta.Pozycje.Dodaj(towarId);
-
-                                if (pozycja != null)
-                                {
-                                    pozycja.Ilosc = item.Quantity;
-
-                                    if (item.UnitPriceNet.HasValue)
-                                    {
-                                        pozycja.CenaNetto = item.UnitPriceNet.Value;
-                                    }
-
-                                    if (item.DiscountPercent.HasValue)
-                                    {
-                                        pozycja.RabatProcent = item.DiscountPercent.Value;
-                                    }
-                                }
-                            }
+                            numbered.ZwolnijNumer();
                         }
+
+                        return (false, null, notCreated, lineErrors);
                     }
 
                     if (oferta.Zapisz())
